@@ -6,7 +6,8 @@ recovery sound -- any attempt still ``prepared`` or ``running`` when a new
 writable store opens cannot belong to a live process, so the gateway can
 fail closed by treating it as an unknown outcome instead of re-dispatching.
 
-Schema version 1 is the first durable schema.  Unknown versions, failed
+Schema version 3 adds signed-envelope nonce, webhook-event, and ops
+records; version 1/2 stores are migrated in place by a writable open.  Unknown versions, failed
 integrity checks, malformed JSON payloads, and broken audit chains all
 fail closed with :class:`StorageError`.
 """
@@ -17,11 +18,13 @@ import fcntl
 import json
 import os
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .canonical import canonical_json, digest, jsonable
 from .errors import StorageError
@@ -38,7 +41,7 @@ from .models import (
     SideEffect,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS metadata (
@@ -104,9 +107,44 @@ CREATE TABLE IF NOT EXISTS demo_notes (
     note_id TEXT PRIMARY KEY,
     text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS orchestration_plans (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orchestration_tasks (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS human_tasks (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    assignee TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS capability_health (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS signed_nonces (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ops_events (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_attempts_status ON attempts(status);
 CREATE INDEX IF NOT EXISTS idx_cases_attempt ON reconciliation_cases(attempt_id, status);
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
+CREATE INDEX IF NOT EXISTS idx_orch_tasks_plan ON orchestration_tasks(plan_id, status);
+CREATE INDEX IF NOT EXISTS idx_human_tasks_assignee ON human_tasks(assignee, status);
 """
 
 _TABLES = {
@@ -123,6 +161,13 @@ _TABLES = {
     "audit_events",
     "demo_notes",
     "metadata",
+    "orchestration_plans",
+    "orchestration_tasks",
+    "human_tasks",
+    "capability_health",
+    "signed_nonces",
+    "webhook_events",
+    "ops_events",
 }
 
 
@@ -146,6 +191,61 @@ def _dumps(value: Any) -> str:
     return canonical_json(jsonable(value))
 
 
+def _bad(what: str, field: str) -> StorageError:
+    return StorageError(f"corrupt {what} payload in state store: invalid {field}")
+
+
+def _req_str(data: dict[str, Any], field: str, what: str) -> str:
+    value = data.get(field)
+    if not isinstance(value, str):
+        raise _bad(what, field)
+    return value
+
+
+def _opt_str(data: dict[str, Any], field: str, what: str, default: str = "") -> str:
+    value = data.get(field, default)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise _bad(what, field)
+    return value
+
+
+def _req_bool(data: dict[str, Any], field: str, what: str, default: bool = False) -> bool:
+    value = data.get(field, default)
+    if not isinstance(value, bool):
+        raise _bad(what, field)
+    return value
+
+
+def _req_int(data: dict[str, Any], field: str, what: str, default: int | None = None) -> int:
+    value = data.get(field, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _bad(what, field)
+    return value
+
+
+def _str_list(data: dict[str, Any], field: str, what: str) -> list[str]:
+    value = data.get(field, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise _bad(what, field)
+    return list(value)
+
+
+def _parse_datetime_strict(value: Any, what: str, field: str) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _bad(what, field)
+    try:
+        parsed = _parse_datetime(value)
+    except ValueError as exc:
+        raise _bad(what, field) from exc
+    if parsed is None or parsed.tzinfo is None:
+        raise _bad(what, field)
+    return parsed
+
+
 class SQLiteStore:
     """Single-writer SQLite state store with explicit schema versioning."""
 
@@ -154,22 +254,29 @@ class SQLiteStore:
         self.read_only = read_only
         self._lock_handle: Any | None = None
         self._transaction_depth = 0
+        self._transaction_owner: int | None = None
+        self._lock = threading.RLock()
         self._closed = False
 
         if read_only:
             if not self.path.is_file():
                 raise StorageError(f"state store does not exist: {self.path}")
-            uri = f"file:{self.path.resolve()}?mode=ro"
+            uri = f"file:{quote(str(self.path.resolve()))}?mode=ro"
             try:
-                self._conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
+                self._conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None, check_same_thread=False)
             except sqlite3.Error as exc:
                 raise StorageError(f"cannot open state store {self.path}: {exc}") from exc
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._acquire_lock()
+            if not self.path.exists():
+                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(fd)
+            self._secure_files()
             try:
                 self._conn = sqlite3.connect(
-                    str(self.path), timeout=5.0, isolation_level=None
+                    str(self.path), timeout=5.0, isolation_level=None,
+                    check_same_thread=False,
                 )
             except sqlite3.Error as exc:
                 self._release_lock()
@@ -188,20 +295,31 @@ class SQLiteStore:
                     f"state store is corrupt or not SQLite: {exc}"
                 ) from exc
             self._initialise_or_validate()
-            if not read_only:
-                try:
-                    os.chmod(self.path, 0o600)
-                except OSError:
-                    pass
+            self._secure_files()
         except Exception:
             self._conn.close()
             self._release_lock()
             raise
 
     # -- lifecycle -----------------------------------------------------
+    def _secure_files(self) -> None:
+        """DB/WAL/SHM/lock are owner-only whenever they exist."""
+        for suffix in ("", "-wal", "-shm", ".lock"):
+            candidate = Path(str(self.path) + suffix)
+            try:
+                if candidate.is_file() and not candidate.is_symlink():
+                    os.chmod(candidate, 0o600)
+            except OSError:
+                pass
+
     def _acquire_lock(self) -> None:
         lock_path = self.path.with_name(self.path.name + ".lock")
-        handle = open(lock_path, "a+", encoding="utf-8")
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        handle = os.fdopen(fd, "a+", encoding="utf-8")
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
@@ -241,6 +359,7 @@ class SQLiteStore:
             raise StorageError("state store is read-only")
         try:
             self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._secure_files()
         except sqlite3.Error as exc:
             raise StorageError(f"state store checkpoint failed: {exc}") from exc
 
@@ -292,12 +411,6 @@ class SQLiteStore:
                 self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
 
-        missing = _TABLES - tables
-        if missing:
-            raise StorageError(
-                "state store schema is incomplete; missing tables: "
-                + ", ".join(sorted(missing))
-            )
         try:
             row = self._conn.execute(
                 "SELECT value FROM metadata WHERE key='schema_version'"
@@ -310,6 +423,31 @@ class SQLiteStore:
             version = int(row[0])
         except (TypeError, ValueError) as exc:
             raise StorageError("state store schema version is corrupt") from exc
+        if version in (1, 2) and user_version == version and not self.read_only:
+            # v1/v2 -> v3: additive tables only; existing rows are untouched.
+            with self.transaction():
+                for statement in _SCHEMA.split(";"):
+                    if statement.strip():
+                        self._conn.execute(statement)
+                self._conn.execute(
+                    "UPDATE metadata SET value=? WHERE key='schema_version'",
+                    (str(SCHEMA_VERSION),),
+                )
+                self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            version = SCHEMA_VERSION
+            user_version = SCHEMA_VERSION
+            tables = {
+                row[0]
+                for row in self._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+        missing = _TABLES - tables
+        if missing:
+            raise StorageError(
+                "state store schema is incomplete; missing tables: "
+                + ", ".join(sorted(missing))
+            )
         if version != SCHEMA_VERSION or user_version != SCHEMA_VERSION:
             raise StorageError(
                 f"unsupported state schema version: metadata={version}, "
@@ -322,35 +460,44 @@ class SQLiteStore:
         self._ensure_open()
         if self.read_only:
             raise StorageError("state store is read-only")
-        if self._transaction_depth:
+        ident = threading.get_ident()
+        if self._transaction_depth and self._transaction_owner == ident:
             self._transaction_depth += 1
             try:
                 yield
             finally:
                 self._transaction_depth -= 1
             return
-        try:
-            self._conn.execute("BEGIN IMMEDIATE")
-        except sqlite3.Error as exc:
-            raise StorageError(f"cannot begin state transaction: {exc}") from exc
-        self._transaction_depth = 1
-        try:
-            yield
-        except BaseException:
-            self._transaction_depth = 0
-            self._conn.execute("ROLLBACK")
-            raise
-        else:
-            self._transaction_depth = 0
+        # One in-process writer at a time; the RLock is held for the whole
+        # transaction so concurrent gateway threads cannot interleave rows.
+        with self._lock:
             try:
-                self._conn.execute("COMMIT")
+                self._conn.execute("BEGIN IMMEDIATE")
             except sqlite3.Error as exc:
-                raise StorageError(f"cannot commit state transaction: {exc}") from exc
+                raise StorageError(f"cannot begin state transaction: {exc}") from exc
+            self._transaction_depth = 1
+            self._transaction_owner = ident
+            try:
+                yield
+            except BaseException:
+                self._transaction_depth = 0
+                self._transaction_owner = None
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._transaction_depth = 0
+                self._transaction_owner = None
+                try:
+                    self._conn.execute("COMMIT")
+                except sqlite3.Error as exc:
+                    raise StorageError(f"cannot commit state transaction: {exc}") from exc
+                self._secure_files()
 
     def _execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
         self._ensure_open()
         try:
-            return self._conn.execute(sql, params)
+            with self._lock:
+                return self._conn.execute(sql, params)
         except sqlite3.IntegrityError:
             raise
         except sqlite3.Error as exc:
@@ -364,7 +511,33 @@ class SQLiteStore:
                 (entity_id, _dumps(value)),
             )
 
+    def _insert_simple(self, table: str, entity_id: str, value: Any) -> None:
+        with self.transaction():
+            try:
+                self._execute(
+                    f"INSERT INTO {table}(id, payload_json) VALUES(?, ?)",
+                    (entity_id, _dumps(value)),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StorageError(
+                    f"{table} record already exists: {entity_id}"
+                ) from exc
+
     def _load_simple(self, table: str, what: str) -> list[dict[str, Any]]:
+        rows = self._execute(
+            f"SELECT id, payload_json FROM {table} ORDER BY id"
+        ).fetchall()
+        out = []
+        for row_id, payload_json in rows:
+            data = _loads(payload_json, what=what)
+            if data.get("id") != row_id:
+                raise StorageError(
+                    f"corrupt {what} payload in state store: id column mismatch"
+                )
+            out.append(data)
+        return out
+
+    def _load_simple_legacy(self, table: str, what: str) -> list[dict[str, Any]]:
         rows = self._execute(f"SELECT payload_json FROM {table} ORDER BY id").fetchall()
         return [_loads(row[0], what=what) for row in rows]
 
@@ -372,8 +545,15 @@ class SQLiteStore:
     def save_provider(self, provider: Provider) -> None:
         self._save_simple("providers", provider.id, provider)
 
+    def insert_provider(self, provider: Provider) -> None:
+        self._insert_simple("providers", provider.id, provider)
+
     def load_providers(self) -> list[Provider]:
-        return [Provider(**data) for data in self._load_simple("providers", "provider")]
+        return [
+            Provider(id=_req_str(d, "id", "provider"),
+                     name=_req_str(d, "name", "provider"))
+            for d in self._load_simple("providers", "provider")
+        ]
 
     def save_component(self, component: Component) -> None:
         with self.transaction():
@@ -389,46 +569,91 @@ class SQLiteStore:
                 ),
             )
 
+    def insert_component(self, component: Component) -> None:
+        with self.transaction():
+            try:
+                self._execute(
+                    "INSERT INTO components(id, version, state, payload_json) "
+                    "VALUES(?, ?, ?, ?)",
+                    (component.id, component.version,
+                     component.state.value, _dumps(component)),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StorageError(
+                    f"component already exists: {component.id}@{component.version}"
+                ) from exc
+
     def load_components(self) -> list[Component]:
         rows = self._execute(
-            "SELECT payload_json FROM components ORDER BY id, version"
+            "SELECT id, version, state, payload_json FROM components ORDER BY id, version"
         ).fetchall()
         components: list[Component] = []
-        for row in rows:
-            data = _loads(row[0], what="component")
+        for row_id, row_version, row_state, payload_json in rows:
+            data = _loads(payload_json, what="component")
             try:
+                if (data.get("id"), data.get("version"), data.get("state")) != (
+                    row_id, row_version, row_state
+                ):
+                    raise _bad("component", "id/version/state columns")
+                raw_ops = data.get("operations", [])
+                if not isinstance(raw_ops, list) or not all(
+                    isinstance(op, dict) for op in raw_ops
+                ):
+                    raise _bad("component", "operations")
                 operations = tuple(
                     Operation(
-                        id=op["id"],
-                        component_id=op["component_id"],
-                        name=op["name"],
-                        side_effect=SideEffect(op["side_effect"]),
-                        required_scopes=frozenset(op.get("required_scopes", [])),
-                        approval_required=bool(op.get("approval_required", False)),
-                        idempotency_required=bool(op.get("idempotency_required", True)),
-                        reversible=bool(op.get("reversible", False)),
+                        id=_req_str(op, "id", "operation"),
+                        component_id=_req_str(op, "component_id", "operation"),
+                        name=_req_str(op, "name", "operation"),
+                        side_effect=SideEffect(_req_str(op, "side_effect", "operation")),
+                        required_scopes=frozenset(_str_list(op, "required_scopes", "operation")),
+                        approval_required=_req_bool(op, "approval_required", "operation"),
+                        idempotency_required=_req_bool(op, "idempotency_required", "operation", True),
+                        reversible=_req_bool(op, "reversible", "operation"),
+                        approval_mode=_opt_str(op, "approval_mode", "operation"),
+                        dual_approval_required=_req_bool(op, "dual_approval_required", "operation"),
+                        manifest_side_effect=_opt_str(op, "manifest_side_effect", "operation"),
+                        resource_patterns=tuple(_str_list(op, "resource_patterns", "operation")),
+                        data_classes=tuple(_str_list(op, "data_classes", "operation")),
                     )
-                    for op in data.get("operations", [])
+                    for op in raw_ops
                 )
+                manifest = data.get("manifest", {})
+                if not isinstance(manifest, dict):
+                    raise _bad("component", "manifest")
+                history_raw = data.get("history", [])
+                if not isinstance(history_raw, list) or not all(
+                    isinstance(item, list) and len(item) == 3
+                    and all(isinstance(x, str) for x in item)
+                    for item in history_raw
+                ):
+                    raise _bad("component", "history")
+                events_raw = data.get("lifecycle_events", [])
+                if not isinstance(events_raw, list) or not all(
+                    isinstance(item, dict) for item in events_raw
+                ):
+                    raise _bad("component", "lifecycle_events")
                 components.append(
                     Component(
-                        id=data["id"],
-                        kind=ComponentKind(data["kind"]),
-                        name=data["name"],
-                        version=data["version"],
-                        provider_id=data.get("provider_id", "local"),
-                        owner=data.get("owner", "local"),
-                        description=data.get("description", ""),
+                        id=_req_str(data, "id", "component"),
+                        kind=ComponentKind(_req_str(data, "kind", "component")),
+                        name=_req_str(data, "name", "component"),
+                        version=_req_str(data, "version", "component"),
+                        provider_id=_opt_str(data, "provider_id", "component", "local"),
+                        owner=_opt_str(data, "owner", "component", "local"),
+                        description=_opt_str(data, "description", "component"),
                         operations=operations,
-                        state=LifecycleState(data["state"]),
-                        source_ref=data.get("source_ref", "local"),
-                        manifest_digest=data.get("manifest_digest", ""),
-                        submitted_by=data.get("submitted_by", ""),
-                        manifest=data.get("manifest", {}) or {},
-                        history=[tuple(item) for item in data.get("history", [])],
-                        lifecycle_events=list(data.get("lifecycle_events", [])),
+                        state=LifecycleState(_req_str(data, "state", "component")),
+                        source_ref=_opt_str(data, "source_ref", "component", "local"),
+                        manifest_digest=_opt_str(data, "manifest_digest", "component"),
+                        submitted_by=_opt_str(data, "submitted_by", "component"),
+                        manifest=manifest,
+                        history=[tuple(item) for item in history_raw],
+                        lifecycle_events=list(events_raw),
                     )
                 )
+            except StorageError:
+                raise
             except (KeyError, TypeError, ValueError) as exc:
                 raise StorageError(f"corrupt component payload in state store: {exc}") from exc
         return components
@@ -436,45 +661,82 @@ class SQLiteStore:
     def save_deployment(self, deployment: Deployment) -> None:
         self._save_simple("deployments", deployment.id, deployment)
 
+    def insert_deployment(self, deployment: Deployment) -> None:
+        self._insert_simple("deployments", deployment.id, deployment)
+
     def load_deployments(self) -> list[Deployment]:
         out = []
         for data in self._load_simple("deployments", "deployment"):
-            data = dict(data)
-            data["state"] = LifecycleState(data["state"])
-            out.append(Deployment(**data))
+            try:
+                out.append(Deployment(
+                    id=_req_str(data, "id", "deployment"),
+                    component_id=_req_str(data, "component_id", "deployment"),
+                    component_version=_req_str(data, "component_version", "deployment"),
+                    environment=_opt_str(data, "environment", "deployment", "local"),
+                    state=LifecycleState(_opt_str(data, "state", "deployment", "DISCOVERED")),
+                ))
+            except (TypeError, ValueError) as exc:
+                raise StorageError(f"corrupt deployment payload: {exc}") from exc
         return out
 
     def save_endpoint(self, endpoint: Endpoint) -> None:
         self._save_simple("endpoints", endpoint.id, endpoint)
 
+    def insert_endpoint(self, endpoint: Endpoint) -> None:
+        self._insert_simple("endpoints", endpoint.id, endpoint)
+
     def load_endpoints(self) -> list[Endpoint]:
-        return [Endpoint(**data) for data in self._load_simple("endpoints", "endpoint")]
+        return [
+            Endpoint(
+                id=_req_str(d, "id", "endpoint"),
+                deployment_id=_req_str(d, "deployment_id", "endpoint"),
+                protocol=_req_str(d, "protocol", "endpoint"),
+                address_ref=_req_str(d, "address_ref", "endpoint"),
+            )
+            for d in self._load_simple("endpoints", "endpoint")
+        ]
 
     def save_claim(self, claim: CapabilityClaim) -> None:
         self._save_simple("capability_claims", claim.id, claim)
 
+    def insert_claim(self, claim: CapabilityClaim) -> None:
+        self._insert_simple("capability_claims", claim.id, claim)
+
     def load_claims(self) -> list[CapabilityClaim]:
-        out = []
-        for data in self._load_simple("capability_claims", "capability claim"):
-            data = dict(data)
-            data["evidence_refs"] = tuple(data.get("evidence_refs", []))
-            out.append(CapabilityClaim(**data))
-        return out
+        return [
+            CapabilityClaim(
+                id=_req_str(d, "id", "claim"),
+                component_id=_req_str(d, "component_id", "claim"),
+                component_version=_req_str(d, "component_version", "claim"),
+                operation_id=_req_str(d, "operation_id", "claim"),
+                compatibility_level=_opt_str(d, "compatibility_level", "claim", "L1"),
+                evidence_refs=tuple(_str_list(d, "evidence_refs", "claim")),
+            )
+            for d in self._load_simple("capability_claims", "capability claim")
+        ]
 
     def save_credential_ref(self, credential: CredentialRef) -> None:
         self._save_simple("credential_refs", credential.id, credential)
 
+    def insert_credential_ref(self, credential: CredentialRef) -> None:
+        self._insert_simple("credential_refs", credential.id, credential)
+
     def load_credential_refs(self) -> list[CredentialRef]:
-        out = []
-        for data in self._load_simple("credential_refs", "credential ref"):
-            data = dict(data)
-            data["scopes"] = frozenset(data.get("scopes", []))
-            out.append(CredentialRef(**data))
-        return out
+        return [
+            CredentialRef(
+                id=_req_str(d, "id", "credential ref"),
+                vault_ref=_req_str(d, "vault_ref", "credential ref"),
+                scopes=frozenset(_str_list(d, "scopes", "credential ref")),
+            )
+            for d in self._load_simple("credential_refs", "credential ref")
+        ]
 
     # -- grants / approvals --------------------------------------------
     def save_grant(self, grant: Any) -> None:
-        self._save_simple("grants", grant.id, grant)
+        record = jsonable(grant)
+        if isinstance(record, dict):
+            record.pop("parent_grant", None)  # ancestry is by id only
+        self._save_simple("grants", grant.id, record)
 
     def load_grants(self) -> list[Any]:
         from .security import DelegationGrant
@@ -482,27 +744,46 @@ class SQLiteStore:
         grants = []
         for data in self._load_simple("grants", "grant"):
             try:
-                grants.append(
-                    DelegationGrant(
-                        id=data["id"],
-                        issuer=data["issuer"],
-                        subject=data["subject"],
-                        operations=frozenset(data["operations"]),
-                        resources=tuple(data["resources"]),
-                        scopes=frozenset(data.get("scopes", [])),
-                        expires_at=_parse_datetime(data["expires_at"]),
-                        max_calls=int(data["max_calls"]),
-                        depth_remaining=int(data["depth_remaining"]),
-                        tenant_id=data.get("tenant_id", "tenant-local"),
-                        deployment_id=data.get("deployment_id", "deployment-local"),
-                        context_pack_id=data.get("context_pack_id", ""),
-                        parent_grant_id=data.get("parent_grant_id"),
-                        budget_units=int(data.get("budget_units", 100)),
-                        status=data.get("status", "active"),
-                        issued_at=_parse_datetime(data.get("issued_at")),
-                        calls_used=int(data.get("calls_used", 0)),
-                    )
+                status = _opt_str(data, "status", "grant", "active")
+                if status not in {"active", "revoked", "exhausted"}:
+                    raise _bad("grant", "status")
+                parent_id = data.get("parent_grant_id")
+                if parent_id is not None and not isinstance(parent_id, str):
+                    raise _bad("grant", "parent_grant_id")
+                expires = _parse_datetime_strict(data.get("expires_at"), "grant", "expires_at")
+                issued = _parse_datetime_strict(data.get("issued_at"), "grant", "issued_at")
+                if expires is None or issued is None:
+                    raise _bad("grant", "timestamps")
+                grant = DelegationGrant(
+                    id=_req_str(data, "id", "grant"),
+                    issuer=_req_str(data, "issuer", "grant"),
+                    subject=_req_str(data, "subject", "grant"),
+                    operations=frozenset(_str_list(data, "operations", "grant")),
+                    resources=tuple(_str_list(data, "resources", "grant")),
+                    scopes=frozenset(_str_list(data, "scopes", "grant")),
+                    expires_at=expires,
+                    max_calls=_req_int(data, "max_calls", "grant"),
+                    depth_remaining=_req_int(data, "depth_remaining", "grant"),
+                    tenant_id=_opt_str(data, "tenant_id", "grant", "tenant-local"),
+                    deployment_id=_opt_str(data, "deployment_id", "grant", "deployment-local"),
+                    context_pack_id=_opt_str(data, "context_pack_id", "grant"),
+                    parent_grant_id=parent_id,
+                    budget_units=_req_int(data, "budget_units", "grant", 100),
+                    status=status,
+                    issued_at=issued,
+                    calls_used=_req_int(data, "calls_used", "grant", 0),
+                    budget_used=_req_int(data, "budget_used", "grant", 0),
                 )
+                if (
+                    grant.max_calls <= 0 or grant.budget_units <= 0
+                    or grant.calls_used < 0 or grant.budget_used < 0
+                    or grant.depth_remaining < 0 or not grant.operations
+                    or not grant.resources
+                ):
+                    raise _bad("grant", "limits")
+                grants.append(grant)
+            except StorageError:
+                raise
             except (KeyError, TypeError, ValueError) as exc:
                 raise StorageError(f"corrupt grant payload in state store: {exc}") from exc
         return grants
@@ -533,24 +814,45 @@ class SQLiteStore:
 
         approvals = []
         rows = self._execute(
-            "SELECT payload_json FROM approvals ORDER BY id"
+            "SELECT id, status, action_digest, payload_json FROM approvals ORDER BY id"
         ).fetchall()
-        for row in rows:
-            data = _loads(row[0], what="approval")
+        for row_id, row_status, row_digest, payload_json in rows:
+            data = _loads(payload_json, what="approval")
             try:
-                approvals.append(
-                    Approval(
-                        id=data["id"],
-                        action_digest=data["action_digest"],
-                        requested_by=data["requested_by"],
-                        summary=data.get("summary", ""),
-                        expires_at=_parse_datetime(data["expires_at"]),
-                        approver=data.get("approver"),
-                        status=data.get("status", "pending"),
-                        created_at=_parse_datetime(data.get("created_at")),
-                        consumed_at=_parse_datetime(data.get("consumed_at")),
-                    )
-                )
+                if (data.get("id"), data.get("status"), data.get("action_digest")) != (
+                    row_id, row_status, row_digest
+                ):
+                    raise _bad("approval", "id/status/action_digest columns")
+                status = _opt_str(data, "status", "approval", "pending")
+                if status not in {"pending", "approved", "consumed", "rejected"}:
+                    raise _bad("approval", "status")
+                approver = data.get("approver")
+                if approver is not None and not isinstance(approver, str):
+                    raise _bad("approval", "approver")
+                expires = _parse_datetime_strict(data.get("expires_at"), "approval", "expires_at")
+                created = _parse_datetime_strict(data.get("created_at"), "approval", "created_at")
+                if expires is None or created is None:
+                    raise _bad("approval", "timestamps")
+                required = _req_int(data, "required_approvals", "approval", 1)
+                if required not in {1, 2}:
+                    raise _bad("approval", "required_approvals")
+                approvals.append(Approval(
+                    id=_req_str(data, "id", "approval"),
+                    action_digest=_req_str(data, "action_digest", "approval"),
+                    requested_by=_req_str(data, "requested_by", "approval"),
+                    summary=_opt_str(data, "summary", "approval"),
+                    expires_at=expires,
+                    approver=approver,
+                    approvers=tuple(_str_list(data, "approvers", "approval")),
+                    required_approvals=required,
+                    status=status,
+                    created_at=created,
+                    consumed_at=_parse_datetime_strict(
+                        data.get("consumed_at"), "approval", "consumed_at"
+                    ),
+                ))
+            except StorageError:
+                raise
             except (KeyError, TypeError, ValueError) as exc:
                 raise StorageError(f"corrupt approval payload in state store: {exc}") from exc
         return approvals
@@ -590,26 +892,54 @@ class SQLiteStore:
 
         out: list[tuple[str, Any]] = []
         rows = self._execute(
-            "SELECT scoped_idempotency_key, payload_json FROM attempts ORDER BY id"
+            "SELECT id, scoped_idempotency_key, action_digest, status, payload_json "
+            "FROM attempts ORDER BY id"
         ).fetchall()
-        for scoped_key, payload_json in rows:
+        for row_id, scoped_key, row_digest, row_status, payload_json in rows:
             data = _loads(payload_json, what="attempt")
             try:
+                if (data.get("id"), data.get("action_digest"), data.get("status")) != (
+                    row_id, row_digest, row_status
+                ):
+                    raise _bad("attempt", "id/action_digest/status columns")
+                status = _opt_str(data, "status", "attempt", "prepared")
+                if status not in {"prepared", "running", "succeeded", "failed",
+                                  "unknown_outcome", "reconciled"}:
+                    raise _bad("attempt", "status")
+                result = data.get("result")
+                if result is not None and not isinstance(result, dict):
+                    raise _bad("attempt", "result")
+                for field_name in ("error", "policy_decision_id", "approval_id"):
+                    if data.get(field_name) is not None and not isinstance(
+                        data.get(field_name), str
+                    ):
+                        raise _bad("attempt", field_name)
+                created = _parse_datetime_strict(data.get("created_at"), "attempt", "created_at")
+                updated = _parse_datetime_strict(data.get("updated_at"), "attempt", "updated_at")
+                if created is None or updated is None:
+                    raise _bad("attempt", "timestamps")
                 attempt = ToolCallAttempt(
-                    id=data["id"],
-                    actor=data["actor"],
-                    operation_key=data["operation_key"],
-                    resource=data["resource"],
-                    action_digest=data["action_digest"],
-                    idempotency_key=data["idempotency_key"],
-                    status=data.get("status", "prepared"),
-                    result=data.get("result"),
+                    id=_req_str(data, "id", "attempt"),
+                    actor=_req_str(data, "actor", "attempt"),
+                    operation_key=_req_str(data, "operation_key", "attempt"),
+                    resource=_req_str(data, "resource", "attempt"),
+                    action_digest=_req_str(data, "action_digest", "attempt"),
+                    idempotency_key=_req_str(data, "idempotency_key", "attempt"),
+                    status=status,
+                    result=result,
                     error=data.get("error"),
                     policy_decision_id=data.get("policy_decision_id"),
                     approval_id=data.get("approval_id"),
-                    created_at=_parse_datetime(data.get("created_at")),
-                    updated_at=_parse_datetime(data.get("updated_at")),
+                    created_at=created,
+                    updated_at=updated,
                 )
+                expected_scoped = (
+                    f"{attempt.actor}|{attempt.operation_key}|{attempt.idempotency_key}"
+                )
+                if scoped_key != expected_scoped:
+                    raise _bad("attempt", "scoped_idempotency_key column")
+            except StorageError:
+                raise
             except (KeyError, TypeError, ValueError) as exc:
                 raise StorageError(f"corrupt attempt payload in state store: {exc}") from exc
             out.append((scoped_key, attempt))
@@ -629,24 +959,41 @@ class SQLiteStore:
 
         cases = []
         rows = self._execute(
-            "SELECT payload_json FROM reconciliation_cases ORDER BY id"
+            "SELECT id, attempt_id, status, payload_json "
+            "FROM reconciliation_cases ORDER BY id"
         ).fetchall()
-        for row in rows:
-            data = _loads(row[0], what="reconciliation case")
+        for row_id, row_attempt, row_status, payload_json in rows:
+            data = _loads(payload_json, what="reconciliation case")
             try:
-                cases.append(
-                    ReconciliationCase(
-                        id=data["id"],
-                        attempt_id=data["attempt_id"],
-                        status=data.get("status", "open"),
-                        owner=data.get("owner", "operator"),
-                        evidence_refs=tuple(data.get("evidence_refs", [])),
-                        resolution=data.get("resolution"),
-                        opened_at=_parse_datetime(data.get("opened_at")),
-                        due_at=_parse_datetime(data.get("due_at")),
-                        resolved_at=_parse_datetime(data.get("resolved_at")),
-                    )
-                )
+                if (data.get("id"), data.get("attempt_id"), data.get("status")) != (
+                    row_id, row_attempt, row_status
+                ):
+                    raise _bad("reconciliation case", "id/attempt_id/status columns")
+                status = _opt_str(data, "status", "case", "open")
+                if status not in {"open", "resolved_succeeded", "resolved_failed"}:
+                    raise _bad("case", "status")
+                resolution = data.get("resolution")
+                if resolution is not None and resolution not in {"succeeded", "failed"}:
+                    raise _bad("case", "resolution")
+                opened = _parse_datetime_strict(data.get("opened_at"), "case", "opened_at")
+                due = _parse_datetime_strict(data.get("due_at"), "case", "due_at")
+                if opened is None or due is None:
+                    raise _bad("case", "timestamps")
+                cases.append(ReconciliationCase(
+                    id=_req_str(data, "id", "case"),
+                    attempt_id=_req_str(data, "attempt_id", "case"),
+                    status=status,
+                    owner=_opt_str(data, "owner", "case", "operator"),
+                    evidence_refs=tuple(_str_list(data, "evidence_refs", "case")),
+                    resolution=resolution,
+                    opened_at=opened,
+                    due_at=due,
+                    resolved_at=_parse_datetime_strict(
+                        data.get("resolved_at"), "case", "resolved_at"
+                    ),
+                ))
+            except StorageError:
+                raise
             except (KeyError, TypeError, ValueError) as exc:
                 raise StorageError(
                     f"corrupt reconciliation payload in state store: {exc}"
@@ -666,23 +1013,34 @@ class SQLiteStore:
 
         events = []
         rows = self._execute(
-            "SELECT payload_json FROM audit_events ORDER BY sequence"
+            "SELECT sequence, event_digest, payload_json FROM audit_events ORDER BY sequence"
         ).fetchall()
-        for row in rows:
-            data = _loads(row[0], what="audit event")
+        for row_sequence, row_digest, payload_json in rows:
+            data = _loads(payload_json, what="audit event")
             try:
-                events.append(
-                    AuditEvent(
-                        sequence=int(data["sequence"]),
-                        event_type=data["event_type"],
-                        actor=data["actor"],
-                        subject=data["subject"],
-                        payload=data.get("payload", {}),
-                        previous_digest=data["previous_digest"],
-                        event_digest=data["event_digest"],
-                        occurred_at=_parse_datetime(data.get("occurred_at")),
-                    )
+                sequence = _req_int(data, "sequence", "audit event")
+                if sequence != row_sequence or data.get("event_digest") != row_digest:
+                    raise _bad("audit event", "sequence/event_digest columns")
+                payload = data.get("payload", {})
+                if not isinstance(payload, dict):
+                    raise _bad("audit event", "payload")
+                occurred = _parse_datetime_strict(
+                    data.get("occurred_at"), "audit event", "occurred_at"
                 )
+                if occurred is None:
+                    raise _bad("audit event", "occurred_at")
+                events.append(AuditEvent(
+                    sequence=sequence,
+                    event_type=_req_str(data, "event_type", "audit event"),
+                    actor=_req_str(data, "actor", "audit event"),
+                    subject=_req_str(data, "subject", "audit event"),
+                    payload=payload,
+                    previous_digest=_req_str(data, "previous_digest", "audit event"),
+                    event_digest=_req_str(data, "event_digest", "audit event"),
+                    occurred_at=occurred,
+                ))
+            except StorageError:
+                raise
             except (KeyError, TypeError, ValueError) as exc:
                 raise StorageError(f"corrupt audit payload in state store: {exc}") from exc
         return events
@@ -717,7 +1075,12 @@ class SQLiteStore:
         row = self._execute(
             "SELECT value FROM metadata WHERE key='demo_note_counter'"
         ).fetchone()
-        counter = int(row[0]) if row else 0
+        try:
+            counter = int(row[0]) if row else 0
+        except (TypeError, ValueError) as exc:
+            raise StorageError("corrupt demo note counter") from exc
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in notes.items()):
+            raise StorageError("corrupt demo notes payload")
         return notes, counter
 
     def save_demo_note(self, note_id: str, text: str, counter: int) -> None:
@@ -737,6 +1100,115 @@ class SQLiteStore:
         with self.transaction():
             cursor = self._execute("DELETE FROM demo_notes WHERE note_id=?", (note_id,))
             return cursor.rowcount == 1
+
+    # -- orchestration / human tasks / health (schema v2) ----------------
+    def save_record(self, table: str, record: dict[str, Any]) -> None:
+        """Persist a JSON record in one of the v2 record tables."""
+        if table not in {
+            "orchestration_plans", "orchestration_tasks",
+            "human_tasks", "capability_health",
+            "signed_nonces", "webhook_events", "ops_events",
+        }:
+            raise StorageError(f"unknown record table: {table}")
+        if not isinstance(record, dict) or not isinstance(record.get("id"), str) \
+                or not record["id"]:
+            raise StorageError("record id must be a non-empty string")
+        record_id = record["id"]
+        with self.transaction():
+            if table == "orchestration_tasks":
+                self._execute(
+                    "INSERT INTO orchestration_tasks(id, plan_id, status, payload_json) "
+                    "VALUES(?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                    "plan_id=excluded.plan_id, status=excluded.status, "
+                    "payload_json=excluded.payload_json",
+                    (record_id, _req_str(record, "plan_id", table), _req_str(record, "status", table), _dumps(record)),
+                )
+            elif table == "human_tasks":
+                self._execute(
+                    "INSERT INTO human_tasks(id, status, assignee, payload_json) "
+                    "VALUES(?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                    "status=excluded.status, assignee=excluded.assignee, "
+                    "payload_json=excluded.payload_json",
+                    (record_id, _req_str(record, "status", table), _req_str(record, "assignee", table), _dumps(record)),
+                )
+            elif table == "orchestration_plans":
+                self._execute(
+                    "INSERT INTO orchestration_plans(id, status, payload_json) "
+                    "VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                    "status=excluded.status, payload_json=excluded.payload_json",
+                    (record_id, _req_str(record, "status", table), _dumps(record)),
+                )
+            else:
+                # signed_nonces/webhook_events/ops_events/capability_health
+                # share the (id, payload_json) shape; write to the named
+                # table (previously nonces landed in capability_health
+                # and replay protection vanished across restarts).
+                self._execute(
+                    f"INSERT INTO {table}(id, payload_json) VALUES(?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json",
+                    (record_id, _dumps(record)),
+                )
+
+    def insert_record(self, table: str, record: dict[str, Any]) -> None:
+        """Insert-only variant (e.g. signed nonces must never overwrite)."""
+        if table not in {
+            "orchestration_plans", "orchestration_tasks",
+            "human_tasks", "capability_health",
+            "signed_nonces", "webhook_events", "ops_events",
+        }:
+            raise StorageError(f"unknown record table: {table}")
+        if not isinstance(record, dict) or not isinstance(record.get("id"), str):
+            raise StorageError("record id must be a string")
+        columns = {
+            "orchestration_tasks": ("id", "plan_id", "status", "payload_json"),
+            "human_tasks": ("id", "status", "assignee", "payload_json"),
+            "orchestration_plans": ("id", "status", "payload_json"),
+        }.get(table, ("id", "payload_json"))
+        values: list[Any] = [record["id"]]
+        for column in columns[1:-1]:
+            values.append(_req_str(record, column, table))
+        values.append(_dumps(record))
+        placeholders = ", ".join("?" for _ in columns)
+        with self.transaction():
+            try:
+                self._execute(
+                    f"INSERT INTO {table}({', '.join(columns)}) VALUES({placeholders})",
+                    tuple(values),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise StorageError(f"{table} record already exists: {record['id']}") from exc
+
+    def load_records(self, table: str) -> list[dict[str, Any]]:
+        if table not in {
+            "orchestration_plans", "orchestration_tasks",
+            "human_tasks", "capability_health",
+            "signed_nonces", "webhook_events", "ops_events",
+        }:
+            raise StorageError(f"unknown record table: {table}")
+        extra = {
+            "orchestration_tasks": ("plan_id", "status"),
+            "human_tasks": ("status", "assignee"),
+            "orchestration_plans": ("status",),
+        }.get(table, ())
+        columns = ("id", *extra, "payload_json")
+        rows = self._execute(
+            f"SELECT {', '.join(columns)} FROM {table} ORDER BY id"
+        ).fetchall()
+        out = []
+        for row in rows:
+            data = _loads(row[-1], what=table)
+            if data.get("id") != row[0] or any(
+                data.get(column) != row[1 + i] for i, column in enumerate(extra)
+            ):
+                raise StorageError(
+                    f"corrupt {table} payload in state store: column mismatch"
+                )
+            out.append(data)
+        return out
+
+    def load_record(self, table: str, record_id: str) -> dict[str, Any] | None:
+        records = [r for r in self.load_records(table) if r.get("id") == record_id]
+        return records[0] if records else None
 
     # -- summary --------------------------------------------------------
     def summary(self) -> dict[str, Any]:
@@ -773,4 +1245,13 @@ class SQLiteStore:
             "audit_events": count("audit_events"),
             "audit_chain_valid": self.verify_audit_chain(),
             "demo_notes": count("demo_notes"),
+            "orchestration_plans": count("orchestration_plans"),
+            "orchestration_plans_by_status": by_status("orchestration_plans"),
+            "orchestration_tasks": count("orchestration_tasks"),
+            "human_tasks": count("human_tasks"),
+            "human_tasks_by_status": by_status("human_tasks"),
+            "capability_health_records": count("capability_health"),
+            "signed_nonces": count("signed_nonces"),
+            "webhook_events": count("webhook_events"),
+            "ops_events": count("ops_events"),
         }

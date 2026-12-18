@@ -1,0 +1,680 @@
+"""Stronger local execution isolation (standard library only).
+
+This is policy enforcement around subprocesses and HTTP, not a container
+or VM sandbox.  It cannot stop trusted local code from using the host;
+it does make adapter-declared execution fail closed on executable,
+working-directory, environment, resource, output, origin, DNS/SSRF, and
+redirect escapes.  Untrusted code still needs a real sandbox/microVM.
+"""
+
+from __future__ import annotations
+
+import http.client
+import ipaddress
+import json
+import math
+import os
+import resource
+import selectors
+import signal
+import socket
+import ssl
+import subprocess
+import threading
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .canonical import scrub_text
+from .errors import IsolationError, ValidationError
+
+
+@dataclass(frozen=True)
+class ResourceLimits:
+    timeout_seconds: float = 10.0
+    cpu_seconds: int = 10
+    memory_bytes: int = 512 * 1024 * 1024
+    max_output_bytes: int = 1_000_000
+    max_input_bytes: int = 1_000_000
+    max_file_bytes: int = 16 * 1024 * 1024
+    max_open_files: int = 64
+    max_processes: int = 32
+
+    def validate(self) -> None:
+        values = (
+            self.timeout_seconds, self.cpu_seconds, self.memory_bytes,
+            self.max_output_bytes, self.max_input_bytes, self.max_file_bytes,
+            self.max_open_files, self.max_processes,
+        )
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values):
+            raise ValidationError("resource limits must be finite numbers")
+        if not 0 < self.timeout_seconds <= 3600 or not 0 < self.cpu_seconds <= 3600:
+            raise ValidationError("resource time limits out of range")
+        caps = {
+            "memory_bytes": 64 * 1024**3, "max_output_bytes": 64_000_000,
+            "max_input_bytes": 64_000_000, "max_file_bytes": 1024**3,
+            "max_open_files": 4096, "max_processes": 1024,
+        }
+        for name, cap in caps.items():
+            if not 0 < getattr(self, name) <= cap:
+                raise ValidationError(f"resource limit {name} out of range")
+
+
+@dataclass(frozen=True)
+class FilePolicy:
+    """Working-directory jail and readable/writable roots for an adapter."""
+
+    work_root: str | Path
+    readable_roots: tuple[str | Path, ...] = ()
+    writable_roots: tuple[str | Path, ...] = ()
+
+    def resolve_workdir(self, cwd: str | Path | None = None) -> Path:
+        root = Path(self.work_root).expanduser().resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        target = Path(cwd).expanduser() if cwd else root
+        if not target.is_absolute():
+            target = root / target
+        target = target.resolve()
+        if target != root and root not in target.parents:
+            raise IsolationError("subprocess working directory escapes its jail")
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def check_path(self, path: str | Path, *, write: bool = False) -> Path:
+        target = Path(path).expanduser()
+        if not target.is_absolute():
+            target = Path(self.work_root).expanduser() / target
+        target = target.resolve()
+        roots = self.writable_roots if write else (self.readable_roots or (self.work_root,))
+        for root_value in roots:
+            root = Path(root_value).expanduser().resolve()
+            if target == root or root in target.parents:
+                return target
+        raise IsolationError(
+            f"path escapes {'writable' if write else 'readable'} roots: {target}"
+        )
+
+
+@dataclass(frozen=True)
+class NetworkPolicy:
+    allowed_origins: frozenset[str]
+    allow_private: bool = False
+    timeout_seconds: float = 10.0
+    max_response_bytes: int = 1_000_000
+    max_request_bytes: int = 1_000_000
+    allowed_methods: frozenset[str] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+    allowed_path_prefixes: tuple[str, ...] = ("/",)
+
+    def validate(self) -> None:
+        if not self.allowed_origins:
+            raise ValidationError("network policy requires an origin allowlist")
+        for origin in self.allowed_origins:
+            _canonical_origin(origin)  # raises on malformed/credentialed origins
+        if isinstance(self.timeout_seconds, bool) or not math.isfinite(self.timeout_seconds) or not 0 < self.timeout_seconds <= 300:
+            raise ValidationError("network timeout out of range")
+        if not 0 < self.max_response_bytes <= 64_000_000 or not 0 < self.max_request_bytes <= 64_000_000:
+            raise ValidationError("network byte limits out of range")
+        if not self.allowed_methods or not self.allowed_methods.issubset({"GET", "POST", "PUT", "PATCH", "DELETE"}):
+            raise ValidationError("network methods out of range")
+        if not self.allowed_path_prefixes:
+            raise ValidationError("network path allowlist is required")
+        for prefix in self.allowed_path_prefixes:
+            _checked_path(prefix)
+
+
+
+def _canonical_origin(value: str) -> str:
+    if not isinstance(value, str) or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+        raise ValidationError("invalid network origin")
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValidationError("invalid network origin")
+    if parsed.username or parsed.password or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        raise ValidationError("network origin must contain only scheme and authority")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValidationError("invalid network origin port") from exc
+    host = parsed.hostname.rstrip(".").lower()
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValidationError("invalid network origin host") from exc
+    if ":" in host:
+        host = f"[{host}]"
+    default = 443 if parsed.scheme.lower() == "https" else 80
+    suffix = f":{port}" if port and port != default else ""
+    return f"{parsed.scheme.lower()}://{host}{suffix}"
+
+
+def _checked_path(path: str) -> str:
+    """Reject traversal in raw or repeatedly percent-encoded form."""
+    if not isinstance(path, str) or not path.startswith("/") or "\\" in path:
+        raise IsolationError("HTTP path must be a clean absolute path")
+    if any(ord(c) <= 32 or ord(c) == 127 for c in path):
+        raise IsolationError("HTTP path contains control characters")
+    decoded = path
+    for _ in range(4):
+        nxt = urllib.parse.unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if "\\" in decoded or "\x00" in decoded:
+        raise IsolationError("HTTP path contains encoded separators")
+    segments = decoded.split("/")
+    if any(segment in {".", ".."} for segment in segments):
+        raise IsolationError("HTTP path traversal refused")
+    # Encoded slash/backslash changes segment structure at many origins.
+    lowered = path.lower()
+    if "%2f" in lowered or "%5c" in lowered or "%00" in lowered:
+        raise IsolationError("HTTP path contains encoded separators")
+    return path
+
+
+def _path_allowed(path: str, prefixes: tuple[str, ...]) -> bool:
+    for prefix in prefixes:
+        clean = prefix.rstrip("/") or "/"
+        if clean == "/" or path == clean or path.startswith(clean + "/"):
+            return True
+    return False
+
+def _ip_is_private(ip_text: str) -> bool:
+    ip = ipaddress.ip_address(ip_text)
+    # is_global is the fail-closed test: it also excludes CGNAT
+    # 100.64.0.0/10, documentation, benchmarking and other special ranges
+    # that is_private alone has historically missed.
+    return not ip.is_global
+
+
+def resolve_host_checked(
+    host: str, port: int, *, allow_private: bool, timeout_seconds: float = 5.0
+) -> list[str]:
+    """Resolve once, within a deadline, and reject non-global answers.
+
+    The HTTP client connects to a checked address (not a second DNS
+    lookup), closing the usual DNS-rebinding/TOCTOU gap for this call.
+    ``getaddrinfo`` has no timeout parameter, so it runs in a daemon
+    thread; a late answer is discarded and never connected to.
+    """
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise IsolationError("DNS deadline exceeded")
+    if not isinstance(host, str) or not host or any(ord(c) <= 32 or ord(c) == 127 for c in host):
+        raise IsolationError("invalid host")
+    normalized = host.rstrip(".").lower()
+    if normalized in {"localhost"} or normalized.endswith(".localhost") or normalized.endswith(".local"):
+        if not allow_private:
+            raise IsolationError("private/local host requires explicit allow_private")
+        return ["127.0.0.1"]
+    try:
+        ip = ipaddress.ip_address(normalized)
+        addresses = [str(ip)]
+    except ValueError:
+        try:
+            normalized = normalized.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise IsolationError("invalid DNS host") from exc
+        result: dict[str, Any] = {}
+        def lookup() -> None:
+            try:
+                result["infos"] = socket.getaddrinfo(
+                    normalized, port, type=socket.SOCK_STREAM
+                )
+            except BaseException as exc:  # surfaced below, bounded by deadline
+                result["error"] = exc
+        thread = threading.Thread(target=lookup, daemon=True)
+        thread.start()
+        thread.join(timeout_seconds)
+        if thread.is_alive():
+            raise IsolationError("DNS resolution deadline exceeded")
+        if "error" in result:
+            raise IsolationError(
+                f"DNS resolution failed for {host}: {result['error']}"
+            ) from result["error"]
+        addresses = sorted({str(info[4][0]) for info in result.get("infos", [])})
+    if not addresses:
+        raise IsolationError(f"DNS returned no addresses for {host}")
+    if not allow_private and any(_ip_is_private(address) for address in addresses):
+        raise IsolationError("DNS answer contains a non-global address (SSRF guard)")
+    return addresses
+
+class SafeHttpClient:
+    """Allowlisted HTTP(S) with checked DNS, no redirects, capped bodies."""
+
+    def __init__(self, policy: NetworkPolicy) -> None:
+        policy.validate()
+        self.policy = policy
+
+    def request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        body: dict[str, Any] | None = None,
+        body_bytes: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        """One total deadline covers DNS, connect, TLS, send and read."""
+        deadline = time.monotonic() + self.policy.timeout_seconds
+        def remaining() -> float:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise IsolationError("HTTP total deadline exceeded")
+            return left
+        method = method.upper()
+        if method not in self.policy.allowed_methods:
+            raise IsolationError(f"HTTP method not allowed by policy: {method}")
+        if body is not None and body_bytes is not None:
+            raise IsolationError("HTTP body and body_bytes are mutually exclusive")
+        if not isinstance(url, str) or any(ord(c) <= 32 or ord(c) == 127 for c in url) or "\\" in url:
+            raise IsolationError("invalid HTTP URL")
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise IsolationError(f"invalid HTTP URL: {url}")
+        if parsed.username or parsed.password or parsed.fragment:
+            raise IsolationError("credentials/fragment in URL are forbidden")
+        try:
+            parsed_port = parsed.port
+        except ValueError as exc:
+            raise IsolationError("invalid HTTP URL port") from exc
+        origin = _canonical_origin(
+            f"{parsed.scheme.lower()}://{parsed.netloc}"
+        )
+        allowed = {_canonical_origin(item) for item in self.policy.allowed_origins}
+        if origin not in allowed:
+            raise IsolationError(f"origin not allowlisted: {origin}")
+        path = _checked_path(parsed.path or "/")
+        if not _path_allowed(path, self.policy.allowed_path_prefixes):
+            raise IsolationError(f"path not allowed by network policy: {path}")
+        if parsed.query:
+            if any(ord(c) <= 32 or ord(c) == 127 for c in parsed.query):
+                raise IsolationError("HTTP query contains control characters")
+            path += "?" + parsed.query
+        port = parsed_port or (443 if parsed.scheme.lower() == "https" else 80)
+        addresses = resolve_host_checked(
+            parsed.hostname, port, allow_private=self.policy.allow_private,
+            timeout_seconds=remaining(),
+        )
+        payload = b""
+        request_headers = {"Accept": "application/json"}  # conn closed explicitly below
+        if body is not None or body_bytes is not None:
+            payload = body_bytes if body_bytes is not None else json.dumps(
+                body, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            ).encode("utf-8")
+            if len(payload) > self.policy.max_request_bytes:
+                raise IsolationError("HTTP request exceeded cap")
+            request_headers["Content-Type"] = "application/json"
+            request_headers["Content-Length"] = str(len(payload))
+        forbidden = {"host", "content-length", "connection", "transfer-encoding", "te", "trailer"}
+        for name, value in (headers or {}).items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise IsolationError("HTTP headers must be strings")
+            if name.lower() in forbidden:
+                raise IsolationError(f"HTTP header may not be overridden: {name}")
+            if not name or any(not (c.isalnum() or c in "!#$%&'*+-.^_`|~") for c in name):
+                raise IsolationError("invalid HTTP header name")
+            if any(ord(c) < 32 or ord(c) == 127 for c in value):
+                raise IsolationError("HTTP header contains control characters")
+            request_headers[name] = value
+        host_header = parsed.hostname.rstrip(".").lower()
+        if ":" in host_header:
+            host_header = f"[{host_header}]"
+        if parsed_port:
+            host_header = f"{host_header}:{parsed_port}"
+        request_headers["Host"] = host_header
+
+        request_headers["Connection"] = "close"
+        request_line = f"{method} {path} HTTP/1.1\r\n"
+        header_blob = "".join(
+            f"{name}: {value}\r\n" for name, value in request_headers.items()
+        )
+        request_bytes = (request_line + header_blob + "\r\n").encode("utf-8") + payload
+        last_error: Exception | None = None
+        for address in addresses:
+            raw_sock: socket.socket | None = None
+            sock: socket.socket | None = None
+            try:
+                raw_sock = socket.create_connection((address, port), timeout=remaining())
+                sock = raw_sock
+                if parsed.scheme.lower() == "https":
+                    sock.settimeout(remaining())
+                    sock = ssl.create_default_context().wrap_socket(
+                        raw_sock, server_hostname=parsed.hostname
+                    )
+                sock.settimeout(remaining())
+                sock.sendall(request_bytes)
+                buffer = bytearray()
+                def recv_more() -> bool:
+                    assert sock is not None
+                    sock.settimeout(remaining())
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        return False
+                    buffer.extend(chunk)
+                    if len(buffer) > self.policy.max_response_bytes + 65536:
+                        raise IsolationError("HTTP response exceeded cap")
+                    return True
+                while b"\r\n\r\n" not in buffer:
+                    if len(buffer) > 65536:
+                        raise IsolationError("HTTP response headers too large")
+                    if not recv_more():
+                        raise IsolationError("HTTP response truncated")
+                head, _, rest = bytes(buffer).partition(b"\r\n\r\n")
+                buffer = bytearray(rest)
+                lines = head.decode("iso-8859-1").split("\r\n")
+                status_parts = lines[0].split(" ", 2)
+                if len(status_parts) < 2 or not status_parts[0].startswith("HTTP/"):
+                    raise IsolationError("invalid HTTP response")
+                status = int(status_parts[1])
+                response_headers: dict[str, str] = {}
+                lengths: list[str] = []
+                for line in lines[1:]:
+                    if ":" not in line:
+                        raise IsolationError("invalid HTTP response header")
+                    name, value = line.split(":", 1)
+                    name, value = name.strip().lower(), value.strip()
+                    if name == "content-length":
+                        lengths.append(value)
+                    response_headers[name] = value
+                if 300 <= status < 400:
+                    raise IsolationError(
+                        f"HTTP redirect refused ({status} to {response_headers.get('location', '')})"
+                    )
+                body_bytes_out = bytearray()
+                transfer = response_headers.get("transfer-encoding", "").lower()
+                if transfer:
+                    if transfer != "chunked":
+                        raise IsolationError("unsupported HTTP transfer encoding")
+                    while True:
+                        while b"\r\n" not in buffer:
+                            if not recv_more():
+                                raise IsolationError("HTTP chunked response truncated")
+                        line, _, rest = bytes(buffer).partition(b"\r\n")
+                        buffer = bytearray(rest)
+                        try:
+                            size = int(line.split(b";", 1)[0].strip(), 16)
+                        except ValueError as exc:
+                            raise IsolationError("invalid HTTP chunk size") from exc
+                        if size == 0:
+                            break
+                        if len(body_bytes_out) + size > self.policy.max_response_bytes:
+                            raise IsolationError("HTTP response exceeded cap")
+                        while len(buffer) < size + 2:
+                            if not recv_more():
+                                raise IsolationError("HTTP chunked response truncated")
+                        body_bytes_out.extend(buffer[:size])
+                        if bytes(buffer[size:size + 2]) != b"\r\n":
+                            raise IsolationError("invalid HTTP chunk terminator")
+                        buffer = bytearray(buffer[size + 2:])
+                elif lengths:
+                    if len(set(lengths)) != 1:
+                        raise IsolationError("conflicting HTTP content lengths")
+                    try:
+                        length = int(lengths[0])
+                    except ValueError as exc:
+                        raise IsolationError("invalid HTTP content length") from exc
+                    if length < 0 or length > self.policy.max_response_bytes:
+                        raise IsolationError("HTTP response exceeded cap")
+                    while len(buffer) < length:
+                        if not recv_more():
+                            raise IsolationError("HTTP response truncated")
+                    body_bytes_out.extend(buffer[:length])
+                else:
+                    body_bytes_out.extend(buffer)
+                    while recv_more():
+                        body_bytes_out.extend(buffer)
+                        buffer.clear()
+                        if len(body_bytes_out) > self.policy.max_response_bytes:
+                            raise IsolationError("HTTP response exceeded cap")
+                raw = bytes(body_bytes_out)
+                if status >= 400:
+                    raise IsolationError(scrub_text(
+                        f"HTTP {status} from {origin}{parsed.path}: "
+                        + raw.decode("utf-8", "replace")[:300]
+                    ))
+                try:
+                    result = json.loads(raw.decode("utf-8") or "{}")
+                except ValueError as exc:
+                    raise IsolationError("HTTP response is not JSON") from exc
+                if not isinstance(result, dict):
+                    result = {"value": result}
+                return status, result, response_headers
+            except IsolationError:
+                raise
+            except (OSError, ssl.SSLError, ValueError) as exc:
+                if time.monotonic() >= deadline:
+                    raise IsolationError("HTTP total deadline exceeded") from exc
+                last_error = exc
+                continue
+            finally:
+                for item in (sock, raw_sock):
+                    if item is not None:
+                        try: item.close()
+                        except OSError: pass
+        raise IsolationError(scrub_text(f"HTTP call failed: {last_error}"))
+
+@dataclass
+class SubprocessPolicy:
+    allowed_executables: frozenset[str]
+    limits: ResourceLimits = field(default_factory=ResourceLimits)
+    file_policy: FilePolicy | None = None
+    env_allowlist: frozenset[str] = frozenset({"PATH", "LANG", "LC_ALL", "TZ"})
+    fixed_env: dict[str, str] = field(default_factory=dict)
+
+    def validate_argv(self, argv: list[str]) -> list[str]:
+        if not argv or not all(isinstance(part, str) for part in argv):
+            raise ValidationError("subprocess argv is required")
+        if any("\x00" in part for part in argv):
+            raise ValidationError("argv contains NUL")
+        # Full canonical paths only.  A basename allowlist would let PATH or
+        # a same-named file in another directory supply the executable.
+        allowed: set[str] = set()
+        for item in self.allowed_executables:
+            candidate = Path(item).expanduser()
+            if not candidate.is_absolute():
+                raise ValidationError(
+                    "allowed_executables must contain full absolute paths, not names"
+                )
+            allowed.add(str(candidate.resolve()))
+        executable = Path(argv[0]).expanduser()
+        if not executable.is_absolute():
+            raise ValidationError("subprocess executable must be a full absolute path")
+        target = executable.resolve()
+        if str(target) not in allowed:
+            raise ValidationError(f"executable not allowlisted: {argv[0]}")
+        if not target.is_file() or not os.access(target, os.X_OK):
+            raise IsolationError(f"executable is not an executable file: {argv[0]}")
+        return [str(target), *argv[1:]]
+
+
+def _apply_limits(limits: ResourceLimits) -> Callable[[], None]:
+    def apply() -> None:
+        os.setsid()
+        resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_seconds, limits.cpu_seconds + 1))
+        resource.setrlimit(resource.RLIMIT_AS, (limits.memory_bytes, limits.memory_bytes))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limits.max_file_bytes, limits.max_file_bytes))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (limits.max_open_files, limits.max_open_files))
+        try:
+            resource.setrlimit(
+                resource.RLIMIT_NPROC, (limits.max_processes, limits.max_processes)
+            )
+        except (ValueError, OSError):
+            pass
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    return apply
+
+
+def _prepare_subprocess(
+    argv: list[str], *, policy: SubprocessPolicy,
+    secret_env: dict[str, str] | None, cwd: str | Path | None,
+) -> tuple[list[str], str | None, dict[str, str]]:
+    policy.limits.validate()
+    checked = policy.validate_argv(argv)
+    if policy.file_policy is not None:
+        workdir: str | None = str(policy.file_policy.resolve_workdir(cwd))
+    elif cwd is not None:
+        raise IsolationError("subprocess cwd requires a FilePolicy jail")
+    else:
+        workdir = None
+    env: dict[str, str] = {}
+    for name in policy.env_allowlist:
+        if name in os.environ:
+            env[name] = os.environ[name]
+    env.setdefault("PATH", "/usr/bin:/bin")
+    env.setdefault("LANG", "C.UTF-8")
+    for source in (policy.fixed_env, secret_env or {}):
+        for name, value in source.items():
+            if not isinstance(name, str) or not name.replace("_", "").isalnum() or name[:1].isdigit():
+                raise IsolationError(f"invalid env name: {name}")
+            if not isinstance(value, str) or "\x00" in value:
+                raise IsolationError(f"invalid env value for {name}")
+            env[name] = value
+    return checked, workdir, env
+
+
+def _run_process_bytes(
+    argv: list[str], *, policy: SubprocessPolicy, payload: bytes,
+    secret_env: dict[str, str] | None = None, cwd: str | Path | None = None,
+) -> tuple[int, bytes, bytes]:
+    """Interleave stdin/stdout/stderr under one deadline and output caps.
+
+    Writing all stdin before reading (or communicate() without a streaming
+    cap) lets a child that never reads stdin, or floods stdout, defeat the
+    timeout/memory bound.  Every descriptor here is non-blocking.
+    """
+    if len(payload) > policy.limits.max_input_bytes:
+        raise IsolationError("subprocess input exceeded cap")
+    checked, workdir, env = _prepare_subprocess(
+        argv, policy=policy, secret_env=secret_env, cwd=cwd
+    )
+    try:
+        proc = subprocess.Popen(
+            checked, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, shell=False, env=env, cwd=workdir,
+            preexec_fn=_apply_limits(policy.limits),
+        )
+    except OSError as exc:
+        raise IsolationError(scrub_text(f"subprocess failed to start: {exc}")) from exc
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    deadline = time.monotonic() + policy.limits.timeout_seconds
+    stdout, stderr = bytearray(), bytearray()
+    selector = selectors.DefaultSelector()
+    for stream, label in ((proc.stdout, "stdout"), (proc.stderr, "stderr")):
+        os.set_blocking(stream.fileno(), False)
+        selector.register(stream, selectors.EVENT_READ, label)
+    pending = memoryview(payload)
+    stdin_open = True
+    if pending:
+        os.set_blocking(proc.stdin.fileno(), False)
+        selector.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+    else:
+        proc.stdin.close(); stdin_open = False
+    def kill() -> None:
+        try: os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            try: proc.kill()
+            except ProcessLookupError: pass
+        try: proc.wait(timeout=5)
+        except subprocess.TimeoutExpired: pass
+    try:
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                kill()
+                raise IsolationError(
+                    f"subprocess timed out after {policy.limits.timeout_seconds}s"
+                )
+            for key, _mask in selector.select(timeout=min(remaining, 0.05)):
+                stream = key.fileobj
+                if key.data == "stdin":
+                    try:
+                        written = os.write(stream.fileno(), pending[:65536])
+                        pending = pending[written:]
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except (BrokenPipeError, OSError):
+                        pending = memoryview(b"")
+                    if not pending:
+                        selector.unregister(stream); stream.close(); stdin_open = False
+                    continue
+                try:
+                    chunk = os.read(stream.fileno(), 65536)
+                except (BlockingIOError, InterruptedError):
+                    continue
+                if not chunk:
+                    selector.unregister(stream); continue
+                target = stdout if key.data == "stdout" else stderr
+                target.extend(chunk)
+                if len(target) > policy.limits.max_output_bytes:
+                    kill()
+                    raise IsolationError("subprocess output exceeded cap")
+            if proc.poll() is not None and not selector.get_map():
+                break
+    finally:
+        selector.close()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try: stream.close()
+            except OSError: pass
+    remaining = deadline - time.monotonic()
+    try:
+        returncode = proc.wait(timeout=max(0.0, remaining))
+    except subprocess.TimeoutExpired:
+        kill()
+        raise IsolationError(
+            f"subprocess timed out after {policy.limits.timeout_seconds}s"
+        ) from None
+    return returncode, bytes(stdout), bytes(stderr)
+
+
+def run_restricted_subprocess(
+    argv: list[str], *, policy: SubprocessPolicy,
+    input_json: dict[str, Any], secret_env: dict[str, str] | None = None,
+    cwd: str | Path | None = None,
+) -> dict[str, Any]:
+    payload = json.dumps(input_json, allow_nan=False).encode("utf-8")
+    returncode, stdout, stderr = _run_process_bytes(
+        argv, policy=policy, payload=payload, secret_env=secret_env, cwd=cwd
+    )
+    if returncode != 0:
+        raise IsolationError(scrub_text(
+            f"subprocess exited {returncode}: " + stderr.decode("utf-8", "replace")[:500]
+        ))
+    try:
+        result = json.loads(stdout.decode("utf-8") or "{}")
+    except ValueError as exc:
+        raise IsolationError("subprocess stdout is not JSON") from exc
+    if not isinstance(result, dict):
+        raise IsolationError("subprocess must return a JSON object")
+    return result
+
+
+def run_jsonrpc_subprocess(
+    argv: list[str], *, policy: SubprocessPolicy,
+    requests: list[dict[str, Any]], secret_env: dict[str, str] | None = None,
+    cwd: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    payload = b"".join(
+        json.dumps(request, allow_nan=False).encode("utf-8") + b"\n"
+        for request in requests
+    )
+    returncode, stdout, stderr = _run_process_bytes(
+        argv, policy=policy, payload=payload, secret_env=secret_env, cwd=cwd
+    )
+    if returncode != 0:
+        raise IsolationError(scrub_text(
+            f"subprocess exited {returncode}: " + stderr.decode("utf-8", "replace")[:500]
+        ))
+    responses: list[dict[str, Any]] = []
+    for line in stdout.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError as exc:
+            raise IsolationError("JSON-RPC subprocess stdout is not JSON lines") from exc
+        if not isinstance(value, dict):
+            raise IsolationError("JSON-RPC response must be an object")
+        responses.append(value)
+    return responses

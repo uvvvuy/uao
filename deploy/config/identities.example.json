@@ -1,0 +1,7 @@
+{
+  "viewer-1": {"key": "REPLACE-with-a-long-random-local-key-1", "roles": ["viewer"]},
+  "operator-1": {"key": "REPLACE-with-a-long-random-local-key-2", "roles": ["operator"]},
+  "approver-1": {"key": "REPLACE-with-a-long-random-local-key-3", "roles": ["approver"]},
+  "human-1": {"key": "REPLACE-with-a-long-random-local-key-4", "roles": ["human"]},
+  "company.example-ops": {"key": "REPLACE-with-a-long-random-local-key-5", "roles": ["company"]}
+}

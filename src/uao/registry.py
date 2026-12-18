@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections import Counter
 from typing import Any
 
@@ -21,6 +22,7 @@ from .models import (
 class CapabilityRegistry:
     def __init__(self, store: Any | None = None) -> None:
         self.store = store
+        self._lock = threading.RLock()
         self.providers: dict[str, Provider] = {}
         self.components: dict[tuple[str, str], Component] = {}
         self.deployments: dict[str, Deployment] = {}
@@ -42,28 +44,43 @@ class CapabilityRegistry:
                 self.credential_refs[credential.id] = credential
 
     def add_provider(self, provider: Provider) -> Provider:
-        if self.store is not None:
-            self.store.save_provider(provider)
-        self.providers[provider.id] = provider
-        return provider
+        with self._lock:
+            if provider.id in self.providers:
+                raise RegistryError(f"provider already registered: {provider.id}")
+            if self.store is not None:
+                insert = getattr(self.store, "insert_provider", None)
+                if insert is not None:
+                    insert(provider)
+                else:
+                    self.store.save_provider(provider)
+            self.providers[provider.id] = provider
+            return provider
 
     def register(self, component: Component) -> Component:
-        if component.registry_key in self.components:
-            raise RegistryError(
-                f"component already registered: {component.id}@{component.version}"
-            )
-        if self.store is not None:
-            self.store.save_component(component)
-        self.components[component.registry_key] = component
-        return component
+        with self._lock:
+            if component.registry_key in self.components:
+                raise RegistryError(
+                    f"component already registered: {component.id}@{component.version}"
+                )
+            if self.store is not None:
+                # Insert-only: a second writer/process must not silently
+                # overwrite an existing component version.
+                insert = getattr(self.store, "insert_component", None)
+                if insert is not None:
+                    insert(component)
+                else:
+                    self.store.save_component(component)
+            self.components[component.registry_key] = component
+            return component
 
     def get(self, component_id: str, version: str | None = None) -> Component | None:
-        if version is not None:
-            return self.components.get((component_id, version))
-        matches = [c for (cid, _), c in self.components.items() if cid == component_id]
-        if len(matches) > 1:
-            raise RegistryError(f"ambiguous component id {component_id}; specify version")
-        return matches[0] if matches else None
+        with self._lock:
+            if version is not None:
+                return self.components.get((component_id, version))
+            matches = [c for (cid, _), c in self.components.items() if cid == component_id]
+            if len(matches) > 1:
+                raise RegistryError(f"ambiguous component id {component_id}; specify version")
+            return matches[0] if matches else None
 
     def transition(
         self,
@@ -73,27 +90,52 @@ class CapabilityRegistry:
         actor: str,
         reason: str = "",
         version: str | None = None,
+        _via_inbox_gate: bool = False,
+    ) -> Component:
+        with self._lock:
+            component = self.get(component_id, version)
+            if component is None:
+                raise RegistryError(f"unknown component: {component_id}")
+            if component.manifest and not _via_inbox_gate:
+                raise RegistryError(
+                    "inbox components may only transition through the "
+                    "governed inbox gates (inspect/test/approve/enable)"
+                )
+            if not str(actor).strip():
+                raise RegistryError("transition actor is required")
+            previous_state = component.state
+            previous_history = list(component.history)
+            previous_events = list(component.lifecycle_events)
+            component.transition(target, actor=actor, reason=reason)
+            if self.store is not None:
+                try:
+                    self.store.save_component(component)
+                except Exception:
+                    component.state = previous_state
+                    component.history = previous_history
+                    component.lifecycle_events = previous_events
+                    raise
+            return component
+
+    def promote_to_enabled(self, component_id: str, *, actor: str, version: str | None = None) -> Component:
+        """Walk every lifecycle gate in order; used only for trusted local demo parts."""
+        with self._lock:
+            return self._promote_locked(component_id, actor=actor, version=version)
+
+    def _promote_locked(
+        self, component_id: str, *, actor: str, version: str | None = None
     ) -> Component:
         component = self.get(component_id, version)
         if component is None:
             raise RegistryError(f"unknown component: {component_id}")
-        previous_state = component.state
-        previous_history = list(component.history)
-        component.transition(target, actor=actor, reason=reason)
-        if self.store is not None:
-            try:
-                self.store.save_component(component)
-            except Exception:
-                component.state = previous_state
-                component.history = previous_history
-                raise
-        return component
-
-    def promote_to_enabled(self, component_id: str, *, actor: str, version: str | None = None) -> Component:
-        """Walk every lifecycle gate in order; used only for trusted local demo parts."""
-        component = self.get(component_id, version)
-        if component is None:
-            raise RegistryError(f"unknown component: {component_id}")
+        if component.manifest:
+            raise RegistryError(
+                "promote_to_enabled is only for trusted local components "
+                "without an inbox manifest; inbox components must pass "
+                "inspect/test/approve/enable gates"
+            )
+        if not str(actor).strip():
+            raise RegistryError("promote actor is required")
         chain = [
             LifecycleState.DISCOVERED,
             LifecycleState.QUARANTINED,
@@ -106,6 +148,7 @@ class CapabilityRegistry:
             raise RegistryError(f"cannot promote component from {component.state.value}")
         previous_state = component.state
         previous_history = list(component.history)
+        previous_events = list(component.lifecycle_events)
         for target in chain[chain.index(component.state) + 1 :]:
             component.transition(target, actor=actor, reason="local walking skeleton gate")
         if self.store is not None and component.state is not previous_state:
@@ -114,41 +157,62 @@ class CapabilityRegistry:
             except Exception:
                 component.state = previous_state
                 component.history = previous_history
+                component.lifecycle_events = previous_events
                 raise
         return component
 
     def add_deployment(self, deployment: Deployment) -> Deployment:
-        if (deployment.component_id, deployment.component_version) not in self.components:
-            raise RegistryError("deployment references an unregistered component version")
-        if self.store is not None:
-            self.store.save_deployment(deployment)
-        self.deployments[deployment.id] = deployment
-        return deployment
+        with self._lock:
+            if deployment.id in self.deployments:
+                raise RegistryError(f"deployment already registered: {deployment.id}")
+            if (deployment.component_id, deployment.component_version) not in self.components:
+                raise RegistryError("deployment references an unregistered component version")
+            if self.store is not None:
+                insert = getattr(self.store, "insert_deployment", None)
+                insert(deployment) if insert else self.store.save_deployment(deployment)
+            self.deployments[deployment.id] = deployment
+            return deployment
 
     def add_endpoint(self, endpoint: Endpoint) -> Endpoint:
-        if endpoint.deployment_id not in self.deployments:
-            raise RegistryError("endpoint references an unknown deployment")
-        if self.store is not None:
-            self.store.save_endpoint(endpoint)
-        self.endpoints[endpoint.id] = endpoint
-        return endpoint
+        with self._lock:
+            if endpoint.id in self.endpoints:
+                raise RegistryError(f"endpoint already registered: {endpoint.id}")
+            if endpoint.deployment_id not in self.deployments:
+                raise RegistryError("endpoint references an unknown deployment")
+            if self.store is not None:
+                insert = getattr(self.store, "insert_endpoint", None)
+                insert(endpoint) if insert else self.store.save_endpoint(endpoint)
+            self.endpoints[endpoint.id] = endpoint
+            return endpoint
 
     def add_claim(self, claim: CapabilityClaim) -> CapabilityClaim:
-        component = self.get(claim.component_id, claim.component_version)
-        if component is None or component.operation(claim.operation_id) is None:
-            raise RegistryError("capability claim references an unknown operation")
-        if self.store is not None:
-            self.store.save_claim(claim)
-        self.claims[claim.id] = claim
-        return claim
+        with self._lock:
+            if claim.id in self.claims:
+                raise RegistryError(f"capability claim already registered: {claim.id}")
+            component = self.get(claim.component_id, claim.component_version)
+            if component is None or component.operation(claim.operation_id) is None:
+                raise RegistryError("capability claim references an unknown operation")
+            if self.store is not None:
+                insert = getattr(self.store, "insert_claim", None)
+                insert(claim) if insert else self.store.save_claim(claim)
+            self.claims[claim.id] = claim
+            return claim
 
     def add_credential_ref(self, credential: CredentialRef) -> CredentialRef:
-        if self.store is not None:
-            self.store.save_credential_ref(credential)
-        self.credential_refs[credential.id] = credential
-        return credential
+        with self._lock:
+            if credential.id in self.credential_refs:
+                raise RegistryError(f"credential ref already registered: {credential.id}")
+            if self.store is not None:
+                insert = getattr(self.store, "insert_credential_ref", None)
+                insert(credential) if insert else self.store.save_credential_ref(credential)
+            self.credential_refs[credential.id] = credential
+            return credential
 
     def counts(self) -> dict[str, object]:
+        with self._lock:
+            return self._counts_locked()
+
+    def _counts_locked(self) -> dict[str, object]:
         by_kind = Counter(component.kind.value for component in self.components.values())
         by_state = Counter(component.state.value for component in self.components.values())
         operations = sum(len(component.operations) for component in self.components.values())
@@ -170,6 +234,10 @@ class CapabilityRegistry:
         }
 
     def list_components(self) -> list[dict[str, object]]:
+        with self._lock:
+            return self._list_components_locked()
+
+    def _list_components_locked(self) -> list[dict[str, object]]:
         return [
             {
                 "id": c.id,

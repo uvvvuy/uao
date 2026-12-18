@@ -1,0 +1,431 @@
+"""One-command local release check for UAO (standard library only).
+
+Runs the full unit suite, the golden/adversarial evaluation, the
+local scale proof, the reference benchmark, the chaos/load suite,
+and the gate report, then emits one Arabic summary + JSON report.
+Everything is local and temporary-state only: no network, no real
+provider, no distributed-production claim.  A failing stage fails
+the whole check (exit non-zero via the CLI/script wrapper).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from .benchmark import run_benchmark
+from .canonical import scrub_text
+from .chaos import write_report_json
+from .evaluation import run_evaluation
+from .ops import gate_report
+from .scale import run_scale_test
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _run_unit_tests() -> dict[str, Any]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(PROJECT_ROOT / "src")
+    started = time.perf_counter()
+    proc = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
+        cwd=PROJECT_ROOT, env=env, capture_output=True, text=True,
+        timeout=1800,
+    )
+    elapsed = round((time.perf_counter() - started) * 1000, 1)
+    tail = [scrub_text(line) for line in (proc.stderr or proc.stdout).strip().splitlines()[-3:]]
+    count = None
+    for line in (proc.stderr or "").splitlines():
+        if line.startswith("Ran ") and " test" in line:
+            try:
+                count = int(line.split()[1])
+            except (IndexError, ValueError):
+                count = None
+    return {
+        "ok": proc.returncode == 0,
+        "tests_run": count,
+        "elapsed_ms": elapsed,
+        "tail": tail,
+    }
+
+
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _audit_ok(value: Any, _depth: int = 0) -> bool:
+    """Any audit_chain_valid present anywhere must be exactly True."""
+    if _depth > 12:
+        return False
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "audit_chain_valid" and item is not True:
+                return False
+            if not _audit_ok(item, _depth + 1):
+                return False
+    elif isinstance(value, (list, tuple)):
+        return all(_audit_ok(item, _depth + 1) for item in value)
+    return True
+
+
+def _benchmark_ok(report: Any) -> bool:
+    if not isinstance(report, dict) or report.get("ok") is not True:
+        return False
+    totals = report.get("totals")
+    if not isinstance(totals, dict):
+        return False
+    runs, successes, failures = (
+        totals.get("task_runs"), totals.get("successes"), totals.get("failures"))
+    return bool(
+        _is_count(runs) and _is_count(successes) and _is_count(failures)
+        and runs > 0 and successes == runs and failures == 0
+        and totals.get("audit_chain_valid") is True
+    )
+
+
+def _scale_ok(report: Any, *, agents: int | None = None,
+              tools: int | None = None, tasks: int | None = None) -> bool:
+    if not isinstance(report, dict):
+        return False
+    total = report.get("tasks")
+    succeeded = report.get("tasks_succeeded")
+    injected = report.get("injected_failures")
+    failed = report.get("tasks_failed")
+    if not all(_is_count(v) for v in (total, succeeded, injected, failed)):
+        return False
+    if total <= 0 or succeeded + injected != total or failed != injected:
+        return False
+    if tasks is not None and total != tasks:
+        return False
+    if agents is not None and not (
+        _is_count(report.get("registered_agents"))
+        and report["registered_agents"] >= agents
+    ):
+        return False
+    if tools is not None and not (
+        _is_count(report.get("registered_tools"))
+        and report["registered_tools"] >= tools
+    ):
+        return False
+    return report.get("audit_chain_valid") is True
+
+
+def _gate_ok(report: Any, *, test_count: Any = None,
+             benchmark: Any = None, scale: Any = None) -> bool:
+    """Gate stage: every check must be an explicit pass.
+
+    ``not_run``/``fail``/unknown statuses, a non-dict report, an empty
+    check list, an unverified/absurd test count, or benchmark/scale
+    evidence that does not itself validate (e.g. 0/0 benchmark, 0/500
+    scale) all fail the stage -- ops.gate_report's own check statuses
+    are not trusted blindly.
+    """
+    if not isinstance(report, dict):
+        return False
+    checks = report.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return False
+    for check in checks:
+        if not isinstance(check, dict) or check.get("status") != "pass":
+            return False
+    names = {check.get("name") for check in checks}
+    if "audit_chain" not in names:
+        return False
+    if not (_is_count(test_count) and test_count > 0):
+        return False
+    if benchmark is not None and not _benchmark_ok(benchmark):
+        return False
+    if scale is not None and not _scale_ok(scale):
+        return False
+    return _audit_ok(report)
+
+
+def _report_ok(name: str, report: Any, **expected: Any) -> bool:
+    """Fail-closed stage verdict.  Unknown stage / non-dict / missing or
+    inconsistent evidence is a failure, never a pass."""
+    if not isinstance(report, dict):
+        return False
+    if not _audit_ok(report):
+        return False
+    if name == "unit_tests":
+        return bool(
+            report.get("ok") is True
+            and _is_count(report.get("tests_run"))
+            and report["tests_run"] > 0
+        )
+    if name == "evaluation":
+        summary = report.get("summary")
+        if report.get("ok") is not True or not isinstance(summary, dict):
+            return False
+        total, passed = summary.get("total_cases"), summary.get("passed_cases")
+        return bool(
+            _is_count(total) and _is_count(passed) and total > 0
+            and passed == total
+            and summary.get("audit_chain_valid") is True
+            and summary.get("undetected_hallucinations") == 0
+        )
+    if name == "scale":
+        return _scale_ok(
+            report, agents=expected.get("agents"),
+            tools=expected.get("tools"), tasks=expected.get("tasks"),
+        )
+    if name == "benchmark":
+        return _benchmark_ok(report)
+    if name == "chaos_load":
+        total, passed = report.get("total"), report.get("passed")
+        scenarios = report.get("scenarios")
+        return bool(
+            report.get("ok") is True
+            and _is_count(total) and _is_count(passed)
+            and total > 0 and passed == total
+            and isinstance(scenarios, list) and len(scenarios) == total
+            and all(isinstance(sc, dict) and sc.get("passed") is True
+                    and not sc.get("error") for sc in scenarios)
+        )
+    if name == "cluster":
+        checks = report.get("checks")
+        load_tasks, load_done = report.get("load_tasks"), report.get("load_completed")
+        return bool(
+            report.get("ok") is True
+            and isinstance(checks, dict) and checks
+            and all(value is True for value in checks.values())
+            and _is_count(load_tasks) and _is_count(load_done)
+            and load_tasks > 0 and load_done == load_tasks
+        )
+    if name == "gate_report":
+        return _gate_ok(
+            report, test_count=expected.get("test_count"),
+            benchmark=expected.get("benchmark"), scale=expected.get("scale"),
+        )
+    return False  # unknown stage: never green by default
+
+
+def _stage(name: str, fn: Any, **expected: Any) -> dict[str, Any]:
+    started = time.perf_counter()
+    try:
+        report = fn()
+        ok = _report_ok(name, report, **expected)
+        return {
+            "name": name, "ok": ok,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+            "report": report,
+        }
+    except Exception as exc:  # a crashed stage is a failed release
+        return {
+            "name": name, "ok": False,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+            "error": scrub_text(f"{type(exc).__name__}: {exc}")[:500],
+        }
+
+
+def _version() -> str:
+    try:
+        import tomllib
+
+        data = tomllib.loads(
+            (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        return str(data["project"]["version"])
+    except Exception:
+        return "0.2.0"
+
+
+def run_release_check(
+    *,
+    scale_agents: int = 1000,
+    scale_tools: int = 1000,
+    scale_tasks: int = 500,
+    benchmark_iterations: int = 20,
+    run_tests: bool = True,
+) -> dict[str, Any]:
+    """Run every local release gate; return the combined report."""
+    __version__ = _version()
+
+    for label, value in (("scale_agents", scale_agents),
+                         ("scale_tools", scale_tools),
+                         ("scale_tasks", scale_tasks),
+                         ("benchmark_iterations", benchmark_iterations)):
+        if not _is_count(value) or value <= 0:
+            raise ValueError(f"{label} must be a positive integer")
+
+    stages: list[dict[str, Any]] = []
+    if run_tests:
+        stages.append(_stage("unit_tests", _run_unit_tests))
+    else:
+        # Skipping tests can never produce a green release: the stage is
+        # present, explicitly not_run, and fails the whole check.
+        stages.append({
+            "name": "unit_tests", "ok": False, "status": "not_run",
+            "elapsed_ms": 0.0,
+            "report": {"ok": False, "tests_run": None,
+                       "skipped": True},
+            "error": "unit tests skipped (--skip-tests); release cannot pass",
+        })
+
+    evaluation = _stage("evaluation", lambda: _evaluation_summary())
+    stages.append(evaluation)
+    scale = _stage(
+        "scale",
+        lambda: run_scale_test(
+            agents=scale_agents, tools=scale_tools, tasks=scale_tasks),
+        agents=scale_agents, tools=scale_tools, tasks=scale_tasks,
+    )
+    stages.append(scale)
+    benchmark = _stage(
+        "benchmark", lambda: run_benchmark(benchmark_iterations))
+    stages.append(benchmark)
+
+    def _chaos() -> dict[str, Any]:
+        from .chaos import run_chaos_suite
+
+        return run_chaos_suite()
+
+    stages.append(_stage("chaos_load", _chaos))
+
+    def _cluster() -> dict[str, Any]:
+        from .cluster import run_cluster_test
+
+        return run_cluster_test(tasks=24, nodes=3)
+
+    stages.append(_stage("cluster", _cluster))
+
+    test_count = None
+    if stages and stages[0]["name"] == "unit_tests":
+        test_count = (stages[0].get("report") or {}).get("tests_run")
+
+    def _gate() -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="uao-release-") as tmp:
+            state = str(Path(tmp) / "state.db")
+            from .scenarios import run_acceptance
+
+            acceptance = run_acceptance(state)
+            return gate_report(
+                state_path=state, test_count=test_count,
+                benchmark=benchmark.get("report"),
+                scale=scale.get("report"), acceptance=acceptance,
+            )
+
+    stages.append(_stage(
+        "gate_report", _gate, test_count=test_count,
+        benchmark=benchmark.get("report"), scale=scale.get("report"),
+    ))
+
+    ok = bool(stages) and all(stage["ok"] is True for stage in stages)
+    return {
+        "kind": "uao_release_check",
+        "version": __version__,
+        "ok": ok,
+        "passed": ok,
+        "verdict": "pass" if ok else "fail",
+        "tests_skipped": not run_tests,
+        "scope": "local-single-host",
+        "scope_ar": (
+            "فحص إصدار محلي على مضيف واحد: اختبارات وتقييم وحجم وفوضى وعنقود "
+            "وبوابة. ليس إنتاجًا موزعًا ولا يغلق S0-013 ولا بوابات "
+            "الإنتاج؛ المزود الحقيقي وKMS/HSM وIdP وعزل الحاويات "
+            "والتوزيع عبر أجهزة ما تزال خارج هذا الإصدار."
+        ),
+        "stages": stages,
+    }
+
+
+def _evaluation_summary() -> dict[str, Any]:
+    report = run_evaluation()
+    summary = report.get("summary") if isinstance(report, dict) else None
+    if not isinstance(summary, dict):
+        return {"ok": False, "summary": {}}
+    total, passed = summary.get("total_cases"), summary.get("passed_cases")
+    return {
+        "ok": bool(
+            isinstance(report, dict) and report.get("passed") is True
+            and _is_count(total) and _is_count(passed)
+            and total > 0 and passed == total
+            and summary.get("audit_chain_valid") is True
+            and summary.get("undetected_hallucinations") == 0
+        ),
+        "summary": summary,
+    }
+
+
+def format_release_ar(report: dict[str, Any]) -> str:
+    lines = [
+        f"فحص إصدار UAO {report['version']} المحلي: "
+        + ("ناجح ✓" if report["ok"] else "فاشل ✗"),
+        report["scope_ar"],
+    ]
+    names_ar = {
+        "unit_tests": "الاختبارات الآلية",
+        "evaluation": "التقييم الذهبي/العدائي",
+        "scale": "إثبات الحجم المحلي",
+        "benchmark": "القياس المرجعي",
+        "chaos_load": "الفوضى والحمل",
+        "cluster": "عنقود متعدد العقد محلي",
+        "gate_report": "تقرير البوابة",
+    }
+    for stage in report["stages"]:
+        mark = "✓" if stage["ok"] else "✗"
+        detail = ""
+        rep = stage.get("report") or {}
+        if stage["name"] == "unit_tests":
+            detail = f" ({rep.get('tests_run')} اختبارًا)"
+        elif stage["name"] == "evaluation":
+            s = rep.get("summary", {})
+            detail = f" ({s.get('passed_cases')}/{s.get('total_cases')} حالة)"
+        elif stage["name"] == "scale":
+            detail = (
+                f" ({rep.get('registered_components')} مكوّنًا، "
+                f"{rep.get('tasks_succeeded')}/{rep.get('tasks')} مهمة)"
+            )
+        elif stage["name"] == "cluster":
+            detail = (
+                f" ({rep.get('load_completed')}/{rep.get('load_tasks')} مهمة، "
+                f"p95={rep.get('latency_ms', {}).get('p95')}ms)"
+            )
+        elif stage["name"] == "chaos_load":
+            detail = (
+                f" ({rep.get('passed')}/{rep.get('total')} سيناريو)"
+                if rep.get("total") is not None else ""
+            )
+        elif "error" in stage:
+            detail = f" ({stage['error']})"
+        lines.append(
+            f"- {mark} {names_ar.get(stage['name'], stage['name'])}{detail}"
+            f" — {stage['elapsed_ms']}ms"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="uao-release-check")
+    parser.add_argument("--json", action="store_true", help="إخراج JSON كامل")
+    parser.add_argument("--out", help="حفظ تقرير JSON في هذا المسار")
+    parser.add_argument("--skip-tests", action="store_true",
+                        help="تخطي الاختبارات (للتطوير فقط؛ النتيجة لن تكون ناجحة أبدًا)")
+    args = parser.parse_args(argv)
+    try:
+        report = run_release_check(run_tests=not args.skip_tests)
+        if args.out:
+            write_report_json(args.out, report)
+    except Exception as exc:
+        print(json.dumps(
+            {"ok": False,
+             "error": scrub_text(f"{type(exc).__name__}: {exc}")[:500],
+             "message_ar": "فشل فحص الإصدار؛ لا نتيجة خضراء"},
+            ensure_ascii=False))
+        return 1
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(format_release_ar(report))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

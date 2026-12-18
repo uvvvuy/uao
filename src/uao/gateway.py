@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
+from contextvars import ContextVar
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from .canonical import digest, redact
+from .canonical import digest, redact, scrub_text, scrub_value
 from .errors import (
     ApprovalError,
+    HandlerError,
     IdempotencyConflict,
     PolicyDenied,
     UnknownOutcomeBlocked,
@@ -19,9 +22,26 @@ from .errors import (
 )
 from .models import ContextPack, Identity, utcnow
 from .registry import CapabilityRegistry
-from .security import ApprovalStore, AuditLog, DelegationGrant, PolicyEngine
+from .security import ApprovalStore, AuditLog, DelegationGrant, PolicyEngine, grant_chain
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
+
+_CURRENT_ACTOR: ContextVar[Identity | None] = ContextVar(
+    "uao_gateway_actor", default=None
+)
+
+
+def current_gateway_actor() -> Identity | None:
+    """Authenticated actor for the handler currently running, if any.
+
+    Set by the gateway around handler dispatch only.  Handlers must treat
+    identity fields inside ``arguments`` as untrusted data, never authority.
+    """
+    return _CURRENT_ACTOR.get()
+
+
+class _WaitForAttempt(Exception):
+    """Internal: a duplicate call must wait for the in-flight attempt."""
 
 
 @dataclass
@@ -87,12 +107,16 @@ class ToolGateway:
         self.approvals = approvals or ApprovalStore(store)
         self.audit = audit or AuditLog(store)
         self._handlers: dict[str, Handler] = {}
+        self._active_attempts: set[str] = set()
+        self._prepare_lock = threading.RLock()
+        self._condition = threading.Condition()
         self.attempts: dict[str, ToolCallAttempt] = {}
         self.reconciliation_cases: dict[str, ReconciliationCase] = {}
         self._idempotency: dict[str, str] = {}  # scoped key -> attempt id
         if store is not None:
             for scoped_key, attempt in store.load_attempts():
                 self.attempts[attempt.id] = attempt
+                self._active_attempts.add(attempt.id)
                 self._idempotency[scoped_key] = attempt.id
             for case in store.load_cases():
                 self.reconciliation_cases[case.id] = case
@@ -168,7 +192,16 @@ class ToolGateway:
         component = self.registry.get(component_id)
         if component is None or component.operation(operation_id) is None:
             raise ValidationError(f"handler for unknown operation: {operation_key}")
-        self._handlers[operation_key] = handler
+        if not callable(handler):
+            raise ValidationError("handler must be callable")
+        with self._prepare_lock:
+            replaced = operation_key in self._handlers
+            self._handlers[operation_key] = handler
+            if replaced:
+                self.audit.append(
+                    "tool_call.handler_replaced", actor="system",
+                    subject=operation_key, payload={"operation_key": operation_key},
+                )
 
     @staticmethod
     def compute_action_digest(
@@ -181,23 +214,97 @@ class ToolGateway:
         resource: str,
         arguments: dict[str, Any],
         idempotency_key: str,
+        manifest_digest: str | None = None,
+        operation_definition: dict[str, Any] | None = None,
+        handler_identity: str | None = None,
+        policy_version: str | None = None,
     ) -> str:
-        return digest(
-            {
-                "actor": actor.id,
-                "tenant_id": actor.tenant_id,
-                "deployment_id": actor.deployment_id,
-                "context_digest": context.context_digest,
-                "component_id": component_id,
-                "component_version": component_version,
-                "operation_id": operation_id,
-                "resource": resource,
-                "arguments": redact(arguments),
-                "idempotency_key": idempotency_key,
-            }
+        """Digest over the *real* argument values.
+
+        Redacting before digesting (the old behaviour) made every
+        password/token interchangeable after approval.  Only this
+        digest is stored/audited; the values themselves never are.
+        Callers that can supply manifest/operation/handler/policy
+        binding should: it is included whenever provided.
+        """
+        payload: dict[str, Any] = {
+            "actor": actor.id,
+            "tenant_id": actor.tenant_id,
+            "deployment_id": actor.deployment_id,
+            "context_digest": context.context_digest,
+            "component_id": component_id,
+            "component_version": component_version,
+            "operation_id": operation_id,
+            "resource": resource,
+            "arguments": arguments,
+            "idempotency_key": idempotency_key,
+        }
+        if manifest_digest is not None:
+            payload["manifest_digest"] = manifest_digest
+        if operation_definition is not None:
+            payload["operation_definition"] = operation_definition
+        if handler_identity is not None:
+            payload["handler_identity"] = handler_identity
+        if policy_version is not None:
+            payload["policy_version"] = policy_version
+        return digest(payload)
+
+    def _enriched_action_digest(
+        self, *, actor: Identity, context: ContextPack, component: Any,
+        operation_id: str, resource: str, arguments: dict[str, Any],
+        idempotency_key: str,
+    ) -> str:
+        operation = component.operation(operation_id) if component else None
+        handler = self._handlers.get(f"{component.id}:{operation_id}") if component else None
+        handler_identity = None
+        if handler is not None:
+            handler_identity = (
+                f"{getattr(handler, '__module__', type(handler).__module__)}."
+                f"{getattr(handler, '__qualname__', type(handler).__qualname__)}"
+            )
+        return self.compute_action_digest(
+            actor=actor, context=context,
+            component_id=component.id if component else "unknown",
+            component_version=component.version if component else "unknown",
+            operation_id=operation_id, resource=resource,
+            arguments=arguments, idempotency_key=idempotency_key,
+            manifest_digest=component.manifest_digest if component else "",
+            operation_definition={
+                "side_effect": operation.side_effect if operation else None,
+                "required_scopes": operation.required_scopes if operation else None,
+                "approval_required": operation.approval_required if operation else None,
+                "approval_mode": operation.approval_mode if operation else None,
+                "dual_approval_required": operation.dual_approval_required if operation else None,
+                "manifest_side_effect": operation.manifest_side_effect if operation else None,
+                "resource_patterns": operation.resource_patterns if operation else None,
+                "data_classes": operation.data_classes if operation else None,
+                "reversible": operation.reversible if operation else None,
+                "idempotency_required": operation.idempotency_required if operation else None,
+            },
+            handler_identity=handler_identity,
+            policy_version=getattr(self.policy, "policy_version", "uao-policy-0.1"),
         )
 
-    def execute(
+    def execute(self, **kwargs: Any) -> GatewayResult:
+        """Thread-safe entry: reservation is serialised, handlers run parallel.
+
+        A concurrent duplicate with the same idempotency key waits for the
+        in-flight attempt and then replays its recorded result instead of
+        dispatching a second effect.
+        """
+        while True:
+            self._prepare_lock.acquire()
+            try:
+                return self._execute_inner(**kwargs)
+            except _WaitForAttempt:
+                pass
+            finally:
+                if self._prepare_lock._is_owned():  # type: ignore[attr-defined]
+                    self._prepare_lock.release()
+            with self._condition:
+                self._condition.wait(timeout=5.0)
+
+    def _execute_inner(
         self,
         *,
         actor: Identity,
@@ -209,13 +316,18 @@ class ToolGateway:
         resource: str,
         idempotency_key: str,
         approval_id: str | None = None,
+        budget_cost: int = 1,
     ) -> GatewayResult:
-        if not idempotency_key.strip():
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
             raise ValidationError("idempotency_key is required")
+        if not isinstance(arguments, dict):
+            raise ValidationError("arguments must be an object")
+        if not isinstance(resource, str) or not resource.strip():
+            raise ValidationError("resource is required")
         component = self.registry.get(component_id)
         component_version = component.version if component else "unknown"
         operation_key = f"{component_id}:{operation_id}"
-        action_digest = self.compute_action_digest(
+        basic_digest = self.compute_action_digest(
             actor=actor,
             context=context,
             component_id=component_id,
@@ -225,19 +337,64 @@ class ToolGateway:
             arguments=arguments,
             idempotency_key=idempotency_key,
         )
+        enriched_digest = self._enriched_action_digest(
+            actor=actor, context=context, component=component,
+            operation_id=operation_id, resource=resource,
+            arguments=arguments, idempotency_key=idempotency_key,
+        ) if component is not None else basic_digest
+        # Prefer the manifest/handler/policy-bound digest.  The basic
+        # digest is accepted only when an existing approval/attempt was
+        # created with it by a legacy caller that could not supply the
+        # binding; both bind the real argument values.
+        action_digest = enriched_digest
+        if approval_id:
+            existing = self.approvals.approvals.get(approval_id)
+            if existing is not None and existing.action_digest == basic_digest:
+                action_digest = basic_digest
         scoped_key = self.scoped_idempotency_key(actor.id, operation_key, idempotency_key)
         previous_id = self._idempotency.get(scoped_key)
         if previous_id is not None:
             previous = self.attempts[previous_id]
-            if previous.action_digest != action_digest:
+            if previous.action_digest not in {basic_digest, enriched_digest}:
                 raise IdempotencyConflict(
                     "idempotency key was already used for a different action"
                 )
+            action_digest = previous.action_digest
             if previous.status == "unknown_outcome":
                 raise UnknownOutcomeBlocked(
                     "previous attempt has unknown outcome; reconcile before any retry"
                 )
             if previous.status in {"succeeded", "reconciled"} and previous.result is not None:
+                # Replay is not a policy bypass: component, context,
+                # grant and every ancestor are rechecked now.  Only
+                # call/budget exhaustion (which the original call itself
+                # may have caused) does not block returning its result.
+                replay_decision = self.policy.decide(
+                    registry=self.registry, actor=actor, context=context,
+                    grant=grant, component_id=component_id,
+                    operation_id=operation_id, resource=resource,
+                    arguments=arguments, budget_cost=budget_cost,
+                )
+                budget_only = replay_decision.effect == "deny" and all(
+                    "exhausted" in reason for reason in replay_decision.reasons
+                )
+                if replay_decision.effect == "deny" and not budget_only:
+                    self.audit.append(
+                        "tool_call.replay_denied", actor=actor.id,
+                        subject=operation_key,
+                        payload={"attempt_id": previous.id,
+                                 "reasons": list(replay_decision.reasons)},
+                    )
+                    raise PolicyDenied("; ".join(replay_decision.reasons))
+                if (
+                    replay_decision.effect == "require_approval"
+                    and not previous.approval_id
+                ):
+                    raise PolicyDenied(
+                        "operation now requires approval; replay refused"
+                    )
+                if operation_key not in self._handlers:
+                    raise PolicyDenied("no registered handler for operation")
                 self.audit.append(
                     "tool_call.replayed",
                     actor=actor.id,
@@ -253,10 +410,15 @@ class ToolGateway:
                     approval_id=previous.approval_id,
                 )
             if previous.status in {"prepared", "running"}:
-                raise UnknownOutcomeBlocked(
-                    "previous attempt is still in flight or was interrupted; "
-                    "reconcile before any retry"
-                )
+                if previous.id not in self._active_attempts:
+                    # No live handler owns it (finish failed / crash in
+                    # this process): never hang a duplicate forever and
+                    # never re-dispatch.
+                    raise UnknownOutcomeBlocked(
+                        "previous attempt is not actively running; "
+                        "reconcile before any retry"
+                    )
+                raise _WaitForAttempt()
             if previous.status == "failed":
                 raise IdempotencyConflict(
                     "previous attempt failed; use a new idempotency key for a new attempt"
@@ -271,6 +433,7 @@ class ToolGateway:
             operation_id=operation_id,
             resource=resource,
             arguments=arguments,
+            budget_cost=budget_cost,
         )
         if decision.effect == "deny":
             self.audit.append(
@@ -322,20 +485,33 @@ class ToolGateway:
         if approval_id and approval_id in self.approvals.approvals:
             existing_approval = self.approvals.approvals[approval_id]
             approval_snapshot = (existing_approval.status, existing_approval.consumed_at)
-        grant_calls_before = grant.calls_used
+        chain = grant_chain(grant) or [grant]
+        grant_state_before = [(g, g.calls_used, g.budget_used) for g in chain]
         audit_len_before = len(self.audit.events)
         try:
             with self.store.transaction() if self.store is not None else nullcontext():
                 if decision.effect == "require_approval":
                     assert approval_id is not None
-                    self.approvals.consume(approval_id, action_digest=action_digest)
+                    operation = component.operation(operation_id) if component else None
+                    self.approvals.consume(
+                        approval_id, action_digest=action_digest,
+                        required_approvals=(
+                            2 if operation is not None
+                            and operation.dual_approval_required else None
+                        ),
+                    )
                 if self.store is not None:
                     self.store.insert_attempt(attempt, scoped_key)
                 self.attempts[attempt.id] = attempt
+                self._active_attempts.add(attempt.id)
                 self._idempotency[scoped_key] = attempt.id
-                grant.calls_used += 1
-                if self.store is not None:
-                    self.store.save_grant(grant)
+                # Charge the grant and every ancestor: children in
+                # aggregate can never consume more than the parent.
+                for ancestor in chain:
+                    ancestor.calls_used += 1
+                    ancestor.budget_used += budget_cost
+                    if self.store is not None:
+                        self.store.save_grant(ancestor)
                 self.audit.append(
                     "tool_call.intent_recorded",
                     actor=actor.id,
@@ -350,71 +526,139 @@ class ToolGateway:
                     },
                 )
         except BaseException:
+            self._active_attempts.discard(attempt.id)
             self.attempts.pop(attempt.id, None)
             if self._idempotency.get(scoped_key) == attempt.id:
                 del self._idempotency[scoped_key]
-            grant.calls_used = grant_calls_before
+            for ancestor, calls, budget in grant_state_before:
+                ancestor.calls_used, ancestor.budget_used = calls, budget
             del self.audit.events[audit_len_before:]
             if approval_snapshot is not None and approval_id in self.approvals.approvals:
                 approval = self.approvals.approvals[approval_id]
                 approval.status, approval.consumed_at = approval_snapshot
             raise
 
+        # Reservation is durable; release the prepare lock so other
+        # reservations and handlers proceed in parallel.
+        if self._prepare_lock._is_owned():  # type: ignore[attr-defined]
+            self._prepare_lock.release()
+        token = _CURRENT_ACTOR.set(actor)
         try:
-            result = handler(dict(arguments))
-        except UnknownOutcomeError as exc:
-            case = ReconciliationCase(
-                id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
-            )
-            self._finish_attempt(
-                attempt,
-                scoped_key,
-                status="unknown_outcome",
-                error=str(exc),
-                audit_event="tool_call.unknown_outcome",
-                audit_actor=actor.id,
-                audit_payload={
-                    "attempt_id": attempt.id,
-                    "reconciliation_case_id": case.id,
-                    "error": str(exc),
-                },
-                case=case,
-            )
-            raise UnknownOutcomeBlocked(
-                f"outcome unknown for attempt {attempt.id}; reconciliation case {case.id} opened"
-            ) from exc
-        except Exception as exc:  # handler failure is a known failure
-            error = f"{type(exc).__name__}: {exc}"
-            self._finish_attempt(
-                attempt,
-                scoped_key,
-                status="failed",
-                error=error,
-                audit_event="tool_call.failed",
-                audit_actor=actor.id,
-                audit_payload={"attempt_id": attempt.id, "error": error},
-            )
-            raise
+            try:
+                result = handler(dict(arguments))
+            except UnknownOutcomeError as exc:
+                case = ReconciliationCase(
+                    id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
+                )
+                self._finish_attempt(
+                    attempt, scoped_key, status="unknown_outcome",
+                    error=scrub_text(str(exc)),
+                    audit_event="tool_call.unknown_outcome",
+                    audit_actor=actor.id,
+                    audit_payload={
+                        "attempt_id": attempt.id,
+                        "reconciliation_case_id": case.id,
+                        "error": scrub_text(str(exc)),
+                    },
+                    case=case,
+                )
+                raise UnknownOutcomeBlocked(
+                    f"outcome unknown for attempt {attempt.id}; "
+                    f"reconciliation case {case.id} opened"
+                ) from None
+            except Exception as exc:  # handler failure is a known failure
+                error = scrub_text(f"{type(exc).__name__}: {exc}")
+                self._finish_attempt(
+                    attempt, scoped_key, status="failed", error=error,
+                    audit_event="tool_call.failed", audit_actor=actor.id,
+                    audit_payload={"attempt_id": attempt.id, "error": error},
+                )
+                raise HandlerError(error) from None
+            except BaseException:
+                # KeyboardInterrupt/SystemExit etc.: the effect may have
+                # happened.  Record unknown_outcome so duplicates do not
+                # hang or re-dispatch, then propagate.
+                case = ReconciliationCase(
+                    id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
+                )
+                try:
+                    self._finish_attempt(
+                        attempt, scoped_key, status="unknown_outcome",
+                        error="handler interrupted before outcome was recorded",
+                        audit_event="tool_call.unknown_outcome",
+                        audit_actor=actor.id,
+                        audit_payload={
+                            "attempt_id": attempt.id,
+                            "reconciliation_case_id": case.id,
+                        },
+                        case=case,
+                    )
+                except Exception:
+                    pass
+                raise
 
-        self._finish_attempt(
-            attempt,
-            scoped_key,
-            status="succeeded",
-            result=dict(redact(result)),
-            audit_event="tool_call.succeeded",
-            audit_actor=actor.id,
-            audit_payload={
-                "attempt_id": attempt.id,
-                "result_digest": digest(redact(result)),
-            },
-        )
-        return GatewayResult(
-            attempt_id=attempt.id,
-            status=attempt.status,
-            result=dict(result),
-            policy_decision_id=decision.id,
-            approval_id=approval_id,
-        )
+            if not isinstance(result, dict):
+                # A non-dict result violates the handler contract after
+                # a possible effect: unknown outcome, never success and
+                # never a crash that leaves the attempt "running".
+                case = ReconciliationCase(
+                    id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
+                )
+                error = f"handler returned {type(result).__name__}, not an object"
+                self._finish_attempt(
+                    attempt, scoped_key, status="unknown_outcome", error=error,
+                    audit_event="tool_call.unknown_outcome",
+                    audit_actor=actor.id,
+                    audit_payload={
+                        "attempt_id": attempt.id,
+                        "reconciliation_case_id": case.id,
+                        "error": error,
+                    },
+                    case=case,
+                )
+                raise UnknownOutcomeBlocked(
+                    f"outcome unknown for attempt {attempt.id}; "
+                    f"reconciliation case {case.id} opened"
+                )
+            try:
+                safe_result = dict(scrub_value(result))
+                result_digest = digest(safe_result)
+            except Exception:
+                case = ReconciliationCase(
+                    id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
+                )
+                self._finish_attempt(
+                    attempt, scoped_key, status="unknown_outcome",
+                    error="handler result could not be recorded safely",
+                    audit_event="tool_call.unknown_outcome",
+                    audit_actor=actor.id,
+                    audit_payload={
+                        "attempt_id": attempt.id,
+                        "reconciliation_case_id": case.id,
+                    },
+                    case=case,
+                )
+                raise UnknownOutcomeBlocked(
+                    f"outcome unknown for attempt {attempt.id}; "
+                    f"reconciliation case {case.id} opened"
+                ) from None
+            self._finish_attempt(
+                attempt, scoped_key, status="succeeded", result=safe_result,
+                audit_event="tool_call.succeeded", audit_actor=actor.id,
+                audit_payload={
+                    "attempt_id": attempt.id, "result_digest": result_digest,
+                },
+            )
+            return GatewayResult(
+                attempt_id=attempt.id, status=attempt.status,
+                result=dict(safe_result), policy_decision_id=decision.id,
+                approval_id=approval_id,
+            )
+        finally:
+            _CURRENT_ACTOR.reset(token)
+            self._active_attempts.discard(attempt.id)
+            with self._condition:
+                self._condition.notify_all()
 
     def _finish_attempt(
         self,
@@ -458,6 +702,9 @@ class ToolGateway:
                 self.reconciliation_cases.pop(case.id, None)
             del self.audit.events[audit_len_before:]
             raise
+        finally:
+            with self._condition:
+                self._condition.notify_all()
 
     def reconcile(
         self,
@@ -495,7 +742,7 @@ class ToolGateway:
         case.evidence_refs = (*case.evidence_refs, evidence_ref)
         case.resolved_at = utcnow()
         attempt.status = "reconciled"
-        attempt.result = dict(redact(confirmed_result or {"reconciled": resolution}))
+        attempt.result = dict(scrub_value(confirmed_result or {"reconciled": resolution}))
         attempt.updated_at = utcnow()
         try:
             with self.store.transaction() if self.store is not None else nullcontext():

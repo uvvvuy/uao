@@ -1,0 +1,243 @@
+{
+  "$defs": {
+    "actor": {
+      "additionalProperties": false,
+      "properties": {
+        "actor_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "actor_type": {
+          "enum": [
+            "user",
+            "agent",
+            "system",
+            "human_approver",
+            "policy",
+            "tool",
+            "service"
+          ]
+        }
+      },
+      "required": [
+        "actor_type",
+        "actor_id"
+      ],
+      "type": "object"
+    },
+    "capability_id": {
+      "pattern": "^[a-z0-9][a-z0-9_-]*(\\.[a-z0-9][a-z0-9_-]*){1,7}$",
+      "type": "string"
+    },
+    "date_time": {
+      "format": "date-time",
+      "pattern": "T.*(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "deployment_id": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,127}$",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,255}$",
+      "type": "string"
+    },
+    "operation_id": {
+      "pattern": "^[a-z][a-z0-9_]{1,127}$",
+      "type": "string"
+    },
+    "secret_ref": {
+      "pattern": "^secret://[a-z0-9][a-z0-9/_.-]{2,255}$",
+      "type": "string"
+    },
+    "sha256_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "string_list": {
+      "items": {
+        "maxLength": 2048,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 256,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "tenant_id": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,127}$",
+      "type": "string"
+    }
+  },
+  "$id": "https://example.invalid/uao/schemas/context-pack.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "allowed_operations": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "capability_id": {
+            "$ref": "#/$defs/capability_id"
+          },
+          "operation_id": {
+            "$ref": "#/$defs/operation_id"
+          }
+        },
+        "required": [
+          "capability_id",
+          "operation_id"
+        ],
+        "type": "object"
+      },
+      "maxItems": 512,
+      "minItems": 1,
+      "type": "array"
+    },
+    "context_digest": {
+      "$ref": "#/$defs/sha256_digest"
+    },
+    "context_pack_id": {
+      "$ref": "#/$defs/id"
+    },
+    "created_at": {
+      "$ref": "#/$defs/date_time"
+    },
+    "deployment_id": {
+      "$ref": "#/$defs/deployment_id"
+    },
+    "environment": {
+      "additionalProperties": false,
+      "properties": {
+        "constraints": {
+          "items": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "constraints"
+      ],
+      "type": "object"
+    },
+    "expires_at": {
+      "$ref": "#/$defs/date_time"
+    },
+    "feedback_refs": {
+      "items": {
+        "maxLength": 2048,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 256,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "goal": {
+      "maxLength": 4000,
+      "minLength": 3,
+      "type": "string"
+    },
+    "immutable": {
+      "const": true
+    },
+    "memory_refs": {
+      "items": {
+        "maxLength": 2048,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 256,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "parent_context_pack_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "policy_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "priorities": {
+      "items": {
+        "maxLength": 2048,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 256,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "risk_level": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ]
+    },
+    "schema_version": {
+      "const": "2.0"
+    },
+    "success_criteria": {
+      "items": {
+        "maxLength": 1000,
+        "minLength": 3,
+        "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array"
+    },
+    "tenant_id": {
+      "$ref": "#/$defs/tenant_id"
+    },
+    "version": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "deployment_id",
+    "tenant_id",
+    "context_pack_id",
+    "version",
+    "parent_context_pack_id",
+    "goal",
+    "environment",
+    "priorities",
+    "allowed_operations",
+    "policy_version",
+    "memory_refs",
+    "risk_level",
+    "success_criteria",
+    "feedback_refs",
+    "immutable",
+    "created_at",
+    "expires_at",
+    "context_digest"
+  ],
+  "title": "UAO Context Pack v2",
+  "type": "object"
+}

@@ -1,4 +1,12 @@
-"""Trusted local demo parts: one agent, one read tool, one reversible write tool."""
+"""Local demo parts: one agent, one read tool, one reversible write tool.
+
+Simulation, stated plainly: the demo *seeds* its own components and
+grants (reusing exact-match seeded records on a repeated state path)
+and its "human approval" is a simulated local approver identity that
+the demo code itself approves with.  That proves gateway mechanics
+only -- it is not a real human approval, not independent review, and
+must never be presented as either.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .errors import ValidationError
 from .gateway import GatewayResult, ToolGateway
 from .models import (
     Component,
@@ -82,6 +91,12 @@ class DemoSystem:
     read_grant: DelegationGrant
     write_grant: DelegationGrant
     state_store: SQLiteStore | None = None
+    # Honest bootstrap/approval labelling (see module docstring).
+    approval_mode: str = "simulated_local_auto_approval"
+    seeded_components: tuple[str, ...] = ()
+    reused_components: tuple[str, ...] = ()
+    reused_grants: tuple[str, ...] = ()
+    newly_issued_grants: tuple[str, ...] = ()
 
     def close(self) -> None:
         if self.state_store is not None:
@@ -146,14 +161,36 @@ def build_demo_system(
             ),
         ),
     )
+    seeded_components: list[str] = []
+    reused_components: list[str] = []
     for component in (agent_component, read_tool, write_tool):
         existing = registry.get(component.id, component.version)
         if existing is None:
             registry.register(component)
             existing = component
+            seeded_components.append(component.id)
+        else:
+            # Reuse only an exact seeded definition.  A pre-planted
+            # component with the same id/version but weaker operations
+            # (e.g. approval dropped) must not be silently enabled and
+            # trusted as the demo tool.
+            if (
+                existing.kind != component.kind
+                or existing.name != component.name
+                or existing.operations != component.operations
+            ):
+                if store is not None:
+                    store.close()
+                raise ValidationError(
+                    f"existing component {component.id}@{component.version} "
+                    "does not match the seeded demo definition; refusing "
+                    "to reuse or enable it"
+                )
+            reused_components.append(component.id)
         if existing.state.value != "ENABLED":
             registry.promote_to_enabled(
-                existing.id, actor="local-bootstrap", version=existing.version
+                existing.id, actor="simulated-local-bootstrap",
+                version=existing.version,
             )
 
     approvals = ApprovalStore(store)
@@ -163,8 +200,9 @@ def build_demo_system(
     gateway.register_handler("uao.notes-writer:write_note", note_store.write)
     gateway.register_handler("uao.notes-writer:rollback_note", note_store.rollback)
 
-    owner = Identity(id="vooo", kind="user")
-    approver = Identity(id="human-approver", kind="human")
+    owner = Identity(id="simulated-demo-owner", kind="user")
+    # Simulated approver: demo code approves with this identity.
+    approver = Identity(id="simulated-human-approver", kind="human")
     agent = Identity(id="uao.demo-agent", kind="agent")
 
     read_context = ContextPack(
@@ -189,20 +227,37 @@ def build_demo_system(
 
     authority = DelegationAuthority(store)
 
-    def reusable_grant(context_id: str) -> DelegationGrant | None:
+    def reusable_grant(
+        context_id: str, operations: frozenset[str]
+    ) -> DelegationGrant | None:
+        # Exact-match reuse only: a pre-planted grant for this context
+        # with wider operations/resources is not the seeded grant and
+        # must not be picked up just because it is still active.
         candidates = [
             grant
             for grant in authority.grants.values()
             if grant.context_pack_id == context_id
             and grant.subject == agent.id
+            and grant.operations == operations
+            and tuple(grant.resources) == ("notes/*",)
             and grant.status == "active"
             and not grant.is_expired()
             and grant.calls_used < grant.max_calls
         ]
         return max(candidates, key=lambda grant: grant.expires_at, default=None)
 
-    read_grant = reusable_grant(read_context.id)
-    write_grant = reusable_grant(write_context.id)
+    read_operations = frozenset({"uao.notes-reader:read_note"})
+    write_operations = frozenset(
+        {"uao.notes-reader:read_note", "uao.notes-writer:write_note",
+         "uao.notes-writer:rollback_note"}
+    )
+    read_grant = reusable_grant(read_context.id, read_operations)
+    write_grant = reusable_grant(write_context.id, write_operations)
+    reused_grants = tuple(
+        name for name, grant in (("read", read_grant), ("write", write_grant))
+        if grant is not None
+    )
+    newly_issued_grants: list[str] = []
     if read_grant is None or write_grant is None:
         root = authority.issue_root(
             issuer=owner,
@@ -212,6 +267,7 @@ def build_demo_system(
             ),
             resources=("notes/*",),
             max_calls=500,
+            budget_units=1000,
             depth_remaining=2,
         )
         if read_grant is None:
@@ -221,8 +277,10 @@ def build_demo_system(
                 operations=frozenset({"uao.notes-reader:read_note"}),
                 resources=("notes/*",),
                 max_calls=200,
+                budget_units=200,
             )
             read_grant.context_pack_id = read_context.id
+            newly_issued_grants.append("read")
             if store is not None:
                 store.save_grant(read_grant)
         if write_grant is None:
@@ -234,8 +292,10 @@ def build_demo_system(
                 ),
                 resources=("notes/*",),
                 max_calls=200,
+                budget_units=400,
             )
             write_grant.context_pack_id = write_context.id
+            newly_issued_grants.append("write")
             if store is not None:
                 store.save_grant(write_grant)
 
@@ -254,6 +314,10 @@ def build_demo_system(
         read_grant=read_grant,
         write_grant=write_grant,
         state_store=store,
+        seeded_components=tuple(seeded_components),
+        reused_components=tuple(reused_components),
+        reused_grants=reused_grants,
+        newly_issued_grants=tuple(newly_issued_grants),
     )
 
 
@@ -313,7 +377,7 @@ class DemoAgent:
         approval = s.approvals.request(
             action_digest=action_digest,
             requested_by=s.agent.id,
-            summary=f"Write one reversible note: {text!r}",
+            summary=f"[simulated approval] Write one reversible note: {text!r}",
         )
         s.approvals.approve(approval.id, approver=s.approver)
         return s.gateway.execute(
@@ -336,7 +400,24 @@ def run_demo(state_path: str | Path | None = None) -> dict[str, Any]:
         read = agent.read_welcome()
         write = agent.write_note("First note written through the UAO gateway.")
         replay = agent.read_welcome()
+        audit_valid = system.audit.verify()
         result: dict[str, Any] = {
+            "ok": bool(audit_valid),
+            "simulation": {
+                "approval_mode": system.approval_mode,
+                "real_human_approval": False,
+                "independent_review": False,
+                "seeded_components": list(system.seeded_components),
+                "reused_components": list(system.reused_components),
+                "reused_grants": list(system.reused_grants),
+                "newly_issued_grants": list(system.newly_issued_grants),
+                "note_ar": (
+                    "موافقة محاكاة محلية: كود demo نفسه يعتمد بهوية "
+                    "simulated-human-approver، والمكونات والمنح مزروعة "
+                    "محليًا؛ هذا يثبت آلية البوابة فقط، لا موافقة بشرية "
+                    "حقيقية ولا اعتمادًا مستقلًا"
+                ),
+            },
             "counts": system.registry.counts(),
             "read": read.result,
             "write": write.result,
@@ -344,7 +425,7 @@ def run_demo(state_path: str | Path | None = None) -> dict[str, Any]:
             "write_replayed": write.replayed,
             "read_replayed_without_duplicate_effect": replay.replayed,
             "audit_events": len(system.audit.events),
-            "audit_chain_valid": system.audit.verify(),
+            "audit_chain_valid": audit_valid,
             "shells": [system.read_shell.name, system.write_shell.name],
             "note": "Same fixed core and gateway; only the context pack / functional shell changed.",
         }

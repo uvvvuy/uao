@@ -7,13 +7,151 @@ Only agent/tool *components* count toward the agent/tool totals.
 
 from __future__ import annotations
 
+import fnmatch
+import re
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
 from .canonical import digest
 from .errors import LifecycleError, ValidationError
+
+
+def _normalise_resource_path(value: Any, *, pattern: bool = False) -> str | None:
+    """Normalise a resource/pattern, or None if it is empty/escaping.
+
+    Backslashes and percent-encoded separators/dots are decoded so that
+    ``notes/%2e%2e/admin`` cannot sneak past a ``notes/*`` grant.  ``.``
+    segments collapse and ``..`` pops one segment; escaping above the
+    root is invalid rather than silently clamped.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or any(ord(ch) < 32 for ch in text):
+        return None
+    for _ in range(3):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    text = text.replace("\\", "/")
+    # Strip a URI scheme for matching purposes (notes://a == notes/a),
+    # but keep the authority as a segment so hosts cannot be dropped.
+    text = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", text)
+    absolute = text.startswith("/")
+    parts: list[str] = []
+    for segment in text.split("/"):
+        if segment in {"", "."}:
+            continue
+        if segment == "..":
+            if not parts or (pattern and parts[-1] in {"*", "**"}):
+                return None
+            parts.pop()
+            continue
+        parts.append(segment)
+    if not parts:
+        return None
+    return ("/" if absolute else "") + "/".join(parts)
+
+
+def resource_pattern_matches(pattern: Any, resource: Any) -> bool:
+    """Segment-boundary resource matching.
+
+    ``notes`` matches only ``notes`` (not ``notes-evil``/``notes/x``);
+    ``notes/*`` matches one or more segments below ``notes`` (the
+    established UAO subtree spelling, still segment-bounded);
+    ``notes/**`` matches ``notes`` and anything below it; ``*``/``**``
+    match any non-empty resource.  ``*`` inside a segment is a glob
+    that never crosses ``/``.  Empty patterns/resources never match.
+    """
+    pat = _normalise_resource_path(pattern, pattern=True)
+    res = _normalise_resource_path(resource)
+    if pat is None or res is None:
+        return False
+    if pat in {"*", "**"}:
+        return True
+    if pat.startswith("/") != res.startswith("/"):
+        # An absolute pattern must not match a relative resource and
+        # vice versa ("/etc/**" is not "etc/passwd").
+        if pat.startswith("/") or res.startswith("/"):
+            return False
+    pat_parts = [p for p in pat.split("/") if p]
+    res_parts = [p for p in res.split("/") if p]
+    if len(pat_parts) > 1 and pat_parts[-1] == "*":
+        # Trailing /* is a subtree pattern: at least one segment below
+        # the base, never a sibling sharing a string prefix.
+        base = pat_parts[:-1]
+        return len(res_parts) > len(base) and all(
+            fnmatch.fnmatchcase(res_parts[i], base[i]) for i in range(len(base))
+        )
+
+    def match(pi: int, ri: int) -> bool:
+        if pi == len(pat_parts):
+            return ri == len(res_parts)
+        part = pat_parts[pi]
+        if part == "**":
+            return any(match(pi + 1, k) for k in range(ri, len(res_parts) + 1))
+        if ri >= len(res_parts):
+            return False
+        return fnmatch.fnmatchcase(res_parts[ri], part) and match(pi + 1, ri + 1)
+
+    return match(0, 0)
+
+
+def resource_allowed(patterns: Any, resource: Any) -> bool:
+    if isinstance(patterns, (str, bytes)) or patterns is None:
+        return False
+    try:
+        return any(resource_pattern_matches(p, resource) for p in patterns)
+    except TypeError:
+        return False
+
+
+def resource_pattern_is_narrower(child: Any, parent: Any) -> bool:
+    """Conservative: is every resource matching ``child`` within ``parent``?"""
+    c = _normalise_resource_path(child, pattern=True)
+    par = _normalise_resource_path(parent, pattern=True)
+    if c is None or par is None:
+        return False
+    if par in {"*", "**"}:
+        return True
+    if c in {"*", "**"}:
+        return False
+    if c == par:
+        return True
+    c_parts = [p for p in c.split("/") if p]
+    p_parts = [p for p in par.split("/") if p]
+    if c.startswith("/") != par.startswith("/"):
+        return False
+    # Parent ending in /** covers anything at/below its base; parent
+    # ending in /* covers anything strictly below its base.
+    if p_parts and p_parts[-1] in {"*", "**"} and len(p_parts) > 1:
+        base = p_parts[:-1]
+        child_base = c_parts[:-1] if c_parts and c_parts[-1] in {"*", "**"} else c_parts
+        if len(child_base) < len(base):
+            return False
+        if p_parts[-1] == "*" and c_parts and c_parts[-1] == "**" and child_base == base:
+            return False  # child also matches the base itself
+        return all(
+            (fnmatch.fnmatchcase(child_base[i], base[i]) if "*" not in child_base[i]
+             else child_base[i] == base[i])
+            for i in range(len(base))
+        )
+    if len(c_parts) != len(p_parts):
+        return False
+    for c_seg, p_seg in zip(c_parts, p_parts):
+        if p_seg == "*":
+            continue
+        if "*" in c_seg:
+            # A glob child is narrower only if identical to the parent glob.
+            if c_seg != p_seg:
+                return False
+        elif not fnmatch.fnmatchcase(c_seg, p_seg):
+            return False
+    return True
 
 
 def utcnow() -> datetime:
@@ -62,6 +200,8 @@ class ComponentKind(str, Enum):
     DATA_SOURCE = "data_source"
     SERVICE = "service"
     HUMAN = "human"
+    COMPANY = "company"
+    TEAM = "team"
     ADAPTER = "adapter"
     CREDENTIAL = "credential"
 
@@ -76,14 +216,14 @@ class SideEffect(str, Enum):
 @dataclass(frozen=True)
 class Identity:
     id: str
-    kind: str  # user | human | agent | system
+    kind: str  # user | human | team | company | agent | system
     tenant_id: str = "tenant-local"
     deployment_id: str = "deployment-local"
 
     def __post_init__(self) -> None:
         if not self.id.strip():
             raise ValidationError("identity id is required")
-        if self.kind not in {"user", "human", "agent", "system"}:
+        if self.kind not in {"user", "human", "team", "company", "agent", "system"}:
             raise ValidationError(f"unknown identity kind: {self.kind}")
 
 
@@ -103,6 +243,25 @@ class Operation:
     approval_required: bool = False
     idempotency_required: bool = True
     reversible: bool = False
+    # Manifest security constraints preserved verbatim (see inbox.py):
+    # dropping them here previously turned dual-human / policy approval
+    # and resource/data-class limits into no constraint at all.
+    approval_mode: str = ""  # none|policy_based|human_required|dual_human_required
+    dual_approval_required: bool = False
+    manifest_side_effect: str = ""  # original manifest vocabulary
+    resource_patterns: tuple[str, ...] = ()
+    data_classes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.approval_mode not in {
+            "", "none", "policy_based", "human_required", "dual_human_required",
+        }:
+            raise ValidationError(f"unknown approval mode: {self.approval_mode!r}")
+        if self.approval_mode == "dual_human_required":
+            object.__setattr__(self, "dual_approval_required", True)
+            object.__setattr__(self, "approval_required", True)
+        elif self.approval_mode == "human_required":
+            object.__setattr__(self, "approval_required", True)
 
     @property
     def key(self) -> str:
@@ -257,10 +416,7 @@ class ContextPack:
         return operation_key in self.allowed_operations or "*" in self.allowed_operations
 
     def allows_resource(self, resource: str) -> bool:
-        return any(
-            pattern == "*" or resource == pattern or resource.startswith(pattern.rstrip("*"))
-            for pattern in self.allowed_resources
-        )
+        return resource_allowed(self.allowed_resources, resource)
 
     def is_expired(self, now: datetime | None = None) -> bool:
         return self.expires_at is not None and (now or utcnow()) >= self.expires_at

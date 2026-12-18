@@ -43,3 +43,31 @@ class UnknownOutcomeError(UAOError):
 
 class StorageError(UAOError):
     """Durable state is corrupt, unsupported, locked, or cannot be written."""
+
+
+class AdapterError(UAOError):
+    """Adapter configuration or execution failed in a known way."""
+
+
+class OrchestrationError(UAOError):
+    """Plan definition or orchestration state is invalid."""
+
+
+class SecretError(AuthorizationError):
+    """Secret reference, grant, lease, or vault operation was refused."""
+
+
+class IdentityError(AuthorizationError):
+    """Signed identity envelope was invalid, expired, or replayed."""
+
+
+class IsolationError(AdapterError):
+    """Execution would escape its network/file/resource policy."""
+
+
+class BudgetExceeded(OrchestrationError):
+    """Plan call/cost/time budget would be exceeded."""
+
+
+class HandlerError(UAOError):
+    """A handler failed in a known way; message is secret-scrubbed."""

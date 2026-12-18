@@ -1,0 +1,114 @@
+# مثال توضيحي كامل لعقد v0.4. لا يحتوي بيانات اتصال حقيقية أو أسرارًا.
+# الاكتشاف يحجره فقط؛ لا يعني الثقة ولا الاعتماد ولا التفعيل.
+manifest_version: "3.0"
+capability_id: "org.example.text-normalizer"
+name: "Text Normalizer"
+description: "Normalizes text according to a declared ruleset."
+kind: "tool"
+tags:
+  - "text"
+  - "normalization"
+version: "2.3.1"
+publisher: "Example Organization"
+owner: "team-integrations"
+source:
+  type: "git"
+  openness: "open_source"
+  repository: "https://example.invalid/normalizer.git"
+  revision: "0123456789abcdef0123456789abcdef01234567"
+  digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+license:
+  spdx_id: "Apache-2.0"
+  obligations_reviewed: true
+  commercial_use: "allowed"
+  redistribution: "allowed"
+provenance:
+  artifact_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  signed: false
+  sbom_available: false
+connection:
+  transport: "stdio"
+  entrypoint:
+    command:
+      - "/app/bin/normalizer"
+  auth:
+    type: "none"
+    secret_refs: []
+operations:
+  - operation_id: "normalize_text"
+    name: "Normalize text"
+    description: "Normalizes one text value using the declared ruleset."
+    input_schema:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "text"
+      properties:
+        text:
+          type: "string"
+          maxLength: 10000
+    output_schema:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "normalized_text"
+      properties:
+        normalized_text:
+          type: "string"
+    side_effect: "read_only"
+    idempotency: "idempotent"
+    idempotency_key_required: false
+    reversibility: "not_applicable"
+    approval: "none"
+    permissions:
+      scopes: []
+      resources: []
+      data_classes:
+        - "internal"
+    timeout_seconds: 15
+    max_retries: 2
+runtime:
+  isolation: "container"
+  network:
+    egress: "deny"
+    allowed_hosts: []
+    ingress: "deny"
+  filesystem:
+    read_paths:
+      - "/workspace/input"
+    write_paths: []
+  secrets:
+    secret_refs: []
+    delivery: "none"
+  resources:
+    cpu_millicores: 500
+    memory_mb: 256
+    disk_mb: 128
+    gpu_count: 0
+    max_concurrency: 8
+data_handling:
+  classification: "internal"
+  stores_data: false
+  retention_days: null
+  trains_on_data: false
+  deletion_supported: true
+  regions: []
+  subprocessors: []
+cost:
+  model: "internal"
+  currency: null
+  estimated_cost_per_call_microunits: 0
+  monthly_budget_cap_microunits: null
+limits:
+  max_input_bytes: 1048576
+  max_output_bytes: 1048576
+  max_calls_per_minute: 600
+  max_concurrent_calls: 8
+  max_timeout_seconds: 15
+dependencies: []
+risk_class: "low"
+lifecycle:
+  status: "candidate"
+healthcheck:
+  type: "command"
+  interval_seconds: 60

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import ipaddress
+import socket
 import json
 import re
 from dataclasses import dataclass
@@ -21,9 +22,9 @@ from typing import Any
 
 from urllib.parse import urlsplit
 
-from .canonical import digest
+from .canonical import digest, is_secret_field_name, scrub_text
 from .errors import LifecycleError, RegistryError, ValidationError
-from .models import Component, ComponentKind, LifecycleState, Operation, SideEffect
+from .models import Component, ComponentKind, Identity, LifecycleState, Operation, SideEffect, utcnow
 from .registry import CapabilityRegistry
 from .schema_validation import check_schema_document, load_contract_schemas, schema_errors
 
@@ -161,6 +162,11 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
                     while pos < len(lines) and lines[pos][0] > indent:
                         sub = parse_block(lines[pos][0])
                         if isinstance(sub, dict):
+                            duplicates = set(item) & set(sub)
+                            if duplicates:
+                                raise ValidationError(
+                                    f"duplicate YAML key(s): {sorted(duplicates)}"
+                                )
                             item.update(sub)
                         else:
                             raise ValidationError("unsupported YAML list structure")
@@ -175,6 +181,10 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
                 raise ValidationError(f"unsupported YAML line: {content}")
             key, _, value = content.partition(":")
             key = key.strip().strip('"').strip("'")
+            if not key:
+                raise ValidationError("YAML mapping key must not be empty")
+            if key in mapping:
+                raise ValidationError(f"duplicate YAML key: {key}")
             value = value.strip()
             pos += 1
             if value:
@@ -187,7 +197,16 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
                 mapping[key] = None
         return mapping
 
+    if lines[0][0] != 0:
+        raise ValidationError("YAML manifest root must start at column 0")
     result = parse_block(lines[0][0])
+    if pos != len(lines):
+        # Trailing content or a dedent to an indent that matches no
+        # enclosing block: never silently drop manifest lines.
+        raise ValidationError(
+            f"unsupported YAML structure near: {lines[pos][1]!r} "
+            "(trailing content or inconsistent dedent)"
+        )
     if not isinstance(result, dict):
         raise ValidationError("manifest root must be a mapping")
     return result
@@ -203,7 +222,15 @@ def load_manifest(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     suffix = path.suffix.lower()
     if suffix == ".json":
-        data = json.loads(text)
+        def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            obj: dict[str, Any] = {}
+            for key, value in pairs:
+                if key in obj:
+                    raise ValidationError(f"duplicate JSON key: {key}")
+                obj[key] = value
+            return obj
+
+        data = json.loads(text, object_pairs_hook=_no_duplicates)
     elif suffix in {".yaml", ".yml"}:
         data = parse_simple_yaml(text)
     else:
@@ -221,14 +248,45 @@ def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _host_is_private(host: str) -> bool:
-    lowered = host.strip().lower().rstrip(".")
-    if lowered in {"localhost", "metadata.google.internal"} or lowered.endswith(".local"):
-        return True
+def _parse_ip_loose(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse standard and inet_aton-style numeric IP forms.
+
+    ``2130706433``, ``0x7f000001``, ``017700000001``, ``127.1`` and
+    ``0x7f.1`` are all loopback even though ``ipaddress`` rejects them.
+    """
+    text = host.strip().strip("[]").split("%", 1)[0]
     try:
-        address = ipaddress.ip_address(lowered)
+        return ipaddress.ip_address(text)
     except ValueError:
+        pass
+    if re.fullmatch(r"[0-9a-fA-FxX.]+", text) and any(ch.isdigit() for ch in text):
+        try:
+            return ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(text)))
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+_METADATA_HOSTS = {
+    "metadata", "metadata.google.internal", "metadata.google",
+    "instance-data", "instance-data-compute", "metadata.azure.internal",
+}
+
+
+def _host_is_private(host: str) -> bool:
+    lowered = host.strip().lower().rstrip(".").strip("[]")
+    if (
+        lowered in _METADATA_HOSTS
+        or lowered == "localhost"
+        or lowered.endswith((".localhost", ".local", ".internal", ".home.arpa"))
+    ):
+        return True
+    address = _parse_ip_loose(lowered)
+    if address is None:
         return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
     return bool(
         address.is_private
         or address.is_loopback
@@ -236,16 +294,54 @@ def _host_is_private(host: str) -> bool:
         or address.is_multicast
         or address.is_reserved
         or address.is_unspecified
+        or str(address) in {"169.254.169.254", "100.100.100.200", "192.0.0.192"}
     )
 
 
+def _allowed_host_error(host: Any) -> str | None:
+    if not isinstance(host, str) or not host.strip():
+        return "allowed host must be a non-empty string"
+    text = host.strip()
+    if text in {"*", "**", "*.*"} or text.startswith("*.") and text.count(".") < 2:
+        return f"wildcard allowed host {host!r} is rejected"
+    if any(ch in text for ch in "/\\@?# \t") or "://" in text:
+        return f"allowed host {host!r} must be a bare host, not a URL/path"
+    name = text[2:] if text.startswith("*.") else text
+    if ":" in name and not name.startswith("["):
+        name, _, port = name.rpartition(":")
+        if not port.isdigit() or not (1 <= int(port) <= 65535):
+            return f"allowed host {host!r} has an invalid port"
+    if _host_is_private(name):
+        return f"private/metadata host {host!r} is rejected"
+    if "*" in name:
+        return f"wildcard allowed host {host!r} is rejected"
+    return None
+
+
 def _path_is_sensitive(path: str) -> bool:
-    if path in {"/", "/etc", "/root", "/home", "/proc", "/sys", "/dev"}:
+    if not isinstance(path, str) or not path.strip():
         return True
-    sensitive_fragments = ("/.ssh", "/.aws", "/.gnupg", "/etc/shadow", "/etc/passwd")
-    if any(fragment in path for fragment in sensitive_fragments):
+    text = path.strip().replace("\\", "/")
+    if text.startswith("~") or "/../" in f"/{text}/" or text in {"..", "."}:
         return True
-    return path.startswith(("/proc/", "/sys/", "/dev/", "/run/secrets"))
+    segments = [seg for seg in text.split("/") if seg not in {"", "."}]
+    lowered = [seg.lower() for seg in segments]
+    if any(
+        seg == ".env" or seg.startswith(".env.")
+        or seg in {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git"}
+        or seg in {"id_rsa", "id_ed25519", "credentials", "docker.sock"}
+        or seg.endswith((".pem", ".key", ".p12", ".pfx"))
+        or seg == "cron" or seg.startswith("cron.") or seg.startswith("crontab")
+        for seg in lowered
+    ):
+        return True
+    normalised = "/" + "/".join(lowered)
+    if normalised in {"/", "/etc", "/root", "/home", "/proc", "/sys", "/dev"}:
+        return True
+    return normalised.startswith((
+        "/etc/", "/root/", "/home/", "/proc/", "/sys/", "/dev/",
+        "/run/secrets", "/run/docker.sock", "/var/run/", "/var/spool/cron",
+    ))
 
 
 def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
@@ -294,26 +390,28 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
                 lowered = str(key).lower()
                 # Structural containers and references are declarations, not
                 # secret values.  Their contents are still scanned.
-                if lowered not in {"secrets", "secret_refs", "env_secret_refs"} and not lowered.endswith(("_ref", "_refs")):
-                    if any(
-                        marker in lowered
-                        for marker in (
-                            "secret",
-                            "password",
-                            "passwd",
-                            "token",
-                            "api_key",
-                            "apikey",
-                            "credential",
-                            "private_key",
-                            "authorization",
-                        )
-                    ):
-                        return True
+                # Structural containers (connection.auth, runtime.secrets)
+                # are declarations; only scalar secret-named values are
+                # raw secrets.  Container contents are still scanned.
+                if (
+                    lowered not in {"secrets", "secret_refs", "env_secret_refs", "auth"}
+                    and not isinstance(item, (dict, list))
+                    and item not in {None, "", False}
+                    and is_secret_field_name(key)
+                ):
+                    return True
                 if has_raw_secret(item):
                     return True
         elif isinstance(value, list):
             return any(has_raw_secret(item) for item in value)
+        elif isinstance(value, str):
+            lowered = value.lower()
+            return (
+                "-----begin" in lowered and "private key-----" in lowered
+                or lowered.startswith(("bearer ", "basic "))
+                or value.startswith(("sk-", "ghp_", "github_pat_", "xoxb-", "AKIA"))
+                or scrub_text(value) != value
+            )
         return False
 
     if has_raw_secret(scrubbed):
@@ -329,11 +427,40 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
         and source["digest"] != provenance["artifact_digest"]
     ):
         errors.append("$.provenance.artifact_digest: must match $.source.digest")
+    # provenance.signed is a self-declaration: it is only meaningful
+    # with external evidence references a human gate can verify.
+    if provenance.get("signed") is True:
+        if not str(provenance.get("signature_ref") or "").strip():
+            errors.append("$.provenance.signature_ref: signed=true requires a signature reference")
+        if not str(provenance.get("attestation_uri") or "").strip():
+            errors.append("$.provenance.attestation_uri: signed=true requires an attestation URI")
+        verified_at = str(provenance.get("verified_at") or "")
+        try:
+            from datetime import datetime as _dt
+            parsed_verified = _dt.fromisoformat(verified_at.replace("Z", "+00:00"))
+            if parsed_verified.tzinfo is None or parsed_verified > utcnow():
+                raise ValueError
+        except ValueError:
+            errors.append("$.provenance.verified_at: must be a past timezone-aware timestamp")
+    if provenance.get("sbom_available") is True and not str(
+        provenance.get("sbom_uri") or ""
+    ).strip():
+        errors.append("$.provenance.sbom_uri: sbom_available=true requires an SBOM URI")
     if risk in {"high", "critical"}:
         if provenance.get("signed") is not True:
             errors.append("$.provenance.signed: high/critical risk requires a signed artifact")
         if provenance.get("sbom_available") is not True:
             errors.append("$.provenance.sbom_available: high/critical risk requires an SBOM")
+        if not source.get("digest") or source.get("digest") != provenance.get("artifact_digest"):
+            errors.append("$.provenance.artifact_digest: high/critical risk must pin the source digest")
+        builder = str(provenance.get("builder") or "").strip()
+        if not builder or builder in {
+            str(data.get("publisher") or ""), str(data.get("owner") or "")
+        }:
+            errors.append(
+                "$.provenance.builder: high/critical risk requires a builder "
+                "distinct from publisher/owner (self-attestation is rejected)"
+            )
 
     license_info = _as_dict(data.get("license"))
     if license_info.get("obligations_reviewed") is not True:
@@ -365,8 +492,27 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
             errors.append(
                 f"$.connection.entrypoint.command: dangerous executable {executable!r} is rejected"
             )
+        interpreters = {
+            "python", "python3", "node", "nodejs", "ruby", "perl", "php",
+            "lua", "deno", "bun", "osascript", "groovy", "julia", "rscript",
+        }
+        base_executable = re.sub(r"\d+(\.\d+)?$", "", executable)
+        inline_flags = {"-c", "--command", "-e", "--eval", "-r", "--execute", "-m"}
+        if base_executable in interpreters and any(
+            part in inline_flags or part.startswith(("--eval=", "-c"))
+            for part in command[1:]
+        ):
+            errors.append(
+                "$.connection.entrypoint.command: interpreter inline execution is rejected"
+            )
         if any(part in {"-c", "--command"} for part in command[1:]):
             errors.append("$.connection.entrypoint.command: inline command execution is rejected")
+        if executable in {"env", "xargs", "sudo", "doas", "busybox", "nohup", "setsid"}:
+            errors.append(
+                f"$.connection.entrypoint.command: launcher {executable!r} is rejected"
+            )
+        if _path_is_sensitive(command[0]):
+            errors.append("$.connection.entrypoint.command: sensitive executable path is rejected")
     working_directory = entrypoint.get("working_directory")
     if isinstance(working_directory, str) and _path_is_sensitive(working_directory):
         errors.append("$.connection.entrypoint.working_directory: sensitive path is rejected")
@@ -387,10 +533,9 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
     if network.get("egress") == "unrestricted":
         errors.append("$.runtime.network.egress: unrestricted egress is rejected")
     for host in _as_list(network.get("allowed_hosts")):
-        if isinstance(host, str) and _host_is_private(host):
-            errors.append(
-                f"$.runtime.network.allowed_hosts: private/metadata host {host!r} is rejected"
-            )
+        host_error = _allowed_host_error(host)
+        if host_error:
+            errors.append(f"$.runtime.network.allowed_hosts: {host_error}")
     if network.get("ingress") == "allowlist" and risk in {"high", "critical"}:
         errors.append("$.runtime.network.ingress: high/critical risk may not accept ingress")
 
@@ -408,6 +553,8 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
         errors.append("$.runtime.secrets.delivery: secrets may only be delivered by the broker")
     auth = _as_dict(connection.get("auth"))
     auth_refs = {str(ref) for ref in _as_list(auth.get("secret_refs"))}
+    if any(not ref.startswith("secret://") for ref in runtime_refs | auth_refs):
+        errors.append("$.runtime.secrets.secret_refs: refs must use secret://")
     if auth_refs and not auth_refs.issubset(runtime_refs):
         errors.append(
             "$.connection.auth.secret_refs: every auth secret must be declared in runtime.secrets"
@@ -473,8 +620,15 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
             )
         permissions = _as_dict(operation.get("permissions"))
         for scope in _as_list(permissions.get("scopes")):
-            scope_text = str(scope).lower()
-            if scope_text in {"*", "admin", "administrator", "root"} or scope_text.endswith(":admin") or scope_text.endswith("/admin"):
+            scope_text = str(scope).strip().lower()
+            scope_parts = re.split(r"[:/._-]+", scope_text)
+            if (
+                not scope_text
+                or "*" in scope_text
+                or scope_text in {"all", "full", "full_access", "owner", "superuser", "god"}
+                or any(part in {"admin", "administrator", "root", "superuser", "wildcard", "owner"}
+                       for part in scope_parts)
+            ):
                 errors.append(
                     f"$.operations[{index}].permissions.scopes: wildcard/admin scope {scope!r} is rejected"
                 )
@@ -482,11 +636,15 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
             resource_map = _as_dict(resource)
             selector = str(resource_map.get("selector_pattern") or "")
             access = str(resource_map.get("access") or "")
-            if selector in {"*", "**", "/", "/*"}:
+            if selector in {"*", "**", "/", "/*", "/**", ""} or selector.endswith("/**") and selector.count("/") <= 1:
                 errors.append(
                     f"$.operations[{index}].permissions.resources: wildcard resource selector is rejected"
                 )
-            if access == "admin":
+            if selector and _path_is_sensitive(selector.rstrip("*").rstrip("/") or "/"):
+                errors.append(
+                    f"$.operations[{index}].permissions.resources: sensitive resource selector {selector!r} is rejected"
+                )
+            if access in {"admin", "superuser", "full", "owner", "*"}:
                 errors.append(
                     f"$.operations[{index}].permissions.resources: admin resource access is rejected"
                 )
@@ -494,10 +652,11 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
                 errors.append(
                     f"$.operations[{index}].permissions.resources: read_only operation may not request {access} access"
                 )
-        data_classes = {str(item) for item in _as_list(permissions.get("data_classes"))}
-        if "credentials" in data_classes and side_effect != "read_only":
+        data_classes = {str(item).strip().lower() for item in _as_list(permissions.get("data_classes"))}
+        if data_classes & {"credentials", "credential", "secrets", "secret",
+                           "passwords", "tokens", "private_keys", "api_keys"}:
             errors.append(
-                f"$.operations[{index}].permissions.data_classes: credential data may not be written by a capability"
+                f"$.operations[{index}].permissions.data_classes: credential/secret data is rejected for every side effect, including read_only"
             )
         for schema_field in ("input_schema", "output_schema"):
             schema_doc = operation.get(schema_field)
@@ -588,6 +747,24 @@ def component_from_manifest(
             in {"human_required", "dual_human_required"},
             idempotency_required=bool(item.get("idempotency_key_required", True)),
             reversible=str(item.get("reversibility") or "") in {"reversible", "compensatable"},
+            # Preserve every manifest security constraint; see
+            # PolicyEngine for enforcement (policy_based writes and
+            # dual-human operations must not degrade to no approval).
+            approval_mode=str(item.get("approval") or "none"),
+            dual_approval_required=(
+                str(item.get("approval") or "") == "dual_human_required"
+                or str(item.get("side_effect") or "") in {"destructive", "financial"}
+            ),
+            manifest_side_effect=str(item.get("side_effect") or ""),
+            resource_patterns=tuple(
+                str(resource.get("selector_pattern"))
+                for resource in _as_list(_as_dict(item.get("permissions")).get("resources"))
+                if isinstance(resource, dict) and resource.get("selector_pattern")
+            ),
+            data_classes=tuple(
+                str(value)
+                for value in _as_list(_as_dict(item.get("permissions")).get("data_classes"))
+            ),
         )
         for item in data["operations"]
     )
@@ -644,6 +821,7 @@ def discover_inbox(
                     actor=submitted_by,
                     reason="discovered in inbox; awaiting inspection",
                     version=component.version,
+                    _via_inbox_gate=True,
                 )
                 state = component.state.value
             elif existing.manifest_digest != component.manifest_digest:
@@ -668,11 +846,36 @@ def discover_inbox(
     return reports
 
 
-def _require_actor(actor: str, *, role: str) -> str:
-    actor = str(actor or "").strip()
-    if not actor:
+def _require_actor(
+    actor: str | Identity, *, role: str,
+    kinds: frozenset[str] = frozenset({"user", "human", "system"}),
+    require_identity: bool = False,
+) -> str:
+    """Resolve a gate actor.
+
+    ``Identity`` objects are kind-checked.  Bare strings remain for
+    legacy local callers (CLI/tests) on non-dual gates, but dual /
+    destructive approval requires real Identity objects so a typed
+    name alone cannot satisfy separation of duties.
+    """
+    if isinstance(actor, Identity):
+        if actor.kind not in kinds:
+            raise ValidationError(f"{role} must be one of {sorted(kinds)}, not {actor.kind}")
+        return actor.id
+    if require_identity:
+        raise ValidationError(f"{role} requires an Identity object, not a bare name")
+    text = str(actor or "").strip()
+    if not text:
         raise ValidationError(f"{role} identity is required")
-    return actor
+    return text
+
+
+def _manifest_requires_dual(manifest: dict[str, Any]) -> bool:
+    return any(
+        str(_as_dict(op).get("approval") or "") == "dual_human_required"
+        or str(_as_dict(op).get("side_effect") or "") in {"destructive", "financial"}
+        for op in _as_list(manifest.get("operations"))
+    )
 
 
 class InboxPipeline:
@@ -704,6 +907,67 @@ class InboxPipeline:
         errors = validate_manifest(component.manifest)
         if digest(component.manifest) != component.manifest_digest:
             errors.append("stored manifest digest does not match the registered digest")
+        # Bind the stored component/operations to the manifest at every
+        # gate: weakening an operation in the registry (side effect,
+        # approval mode, dual flag, scopes, resources) must not ride
+        # an earlier manifest pass.
+        manifest = component.manifest
+        expected_identity = {
+            "id": str(manifest.get("capability_id") or ""),
+            "kind": str(manifest.get("kind") or ""),
+            "name": str(manifest.get("name") or ""),
+            "version": str(manifest.get("version") or ""),
+            "provider_id": str(manifest.get("publisher") or "inbox"),
+            "owner": str(manifest.get("owner") or "unassigned"),
+        }
+        actual_identity = {
+            "id": component.id, "kind": component.kind.value,
+            "name": component.name, "version": component.version,
+            "provider_id": component.provider_id, "owner": component.owner,
+        }
+        if actual_identity != expected_identity:
+            errors.append("stored component identity does not match its manifest")
+        manifest_ops = {
+            str(_as_dict(op).get("operation_id") or ""): _as_dict(op)
+            for op in _as_list(manifest.get("operations"))
+        }
+        if set(manifest_ops) != {op.id for op in component.operations}:
+            errors.append("stored operations do not match manifest operations")
+        for operation in component.operations:
+            raw = manifest_ops.get(operation.id)
+            if raw is None:
+                continue
+            permissions = _as_dict(raw.get("permissions"))
+            expected = {
+                "side_effect": _SIDE_EFFECT_MAP.get(str(raw.get("side_effect") or "")),
+                "approval_mode": str(raw.get("approval") or "none"),
+                "dual": (
+                    str(raw.get("approval") or "") == "dual_human_required"
+                    or str(raw.get("side_effect") or "") in {"destructive", "financial"}
+                ),
+                "manifest_side_effect": str(raw.get("side_effect") or ""),
+                "scopes": frozenset(str(x) for x in _as_list(permissions.get("scopes"))),
+                "resources": tuple(
+                    str(r.get("selector_pattern"))
+                    for r in _as_list(permissions.get("resources"))
+                    if isinstance(r, dict) and r.get("selector_pattern")
+                ),
+                "data_classes": tuple(str(x) for x in _as_list(permissions.get("data_classes"))),
+            }
+            actual = {
+                "side_effect": operation.side_effect,
+                "approval_mode": operation.approval_mode,
+                "dual": operation.dual_approval_required,
+                "manifest_side_effect": operation.manifest_side_effect,
+                "scopes": operation.required_scopes,
+                "resources": operation.resource_patterns,
+                "data_classes": operation.data_classes,
+            }
+            if actual != expected:
+                errors.append(
+                    f"stored operation {operation.id} security fields "
+                    "do not match its manifest"
+                )
         if errors:
             raise ValidationError(
                 f"manifest for {component.id}@{component.version} failed revalidation: "
@@ -728,13 +992,18 @@ class InboxPipeline:
             )
         self._revalidate(component)
         return self.registry.transition(
-            component.id, target, actor=actor, reason=reason, version=component.version
+            component.id, target, actor=actor, reason=reason,
+            version=component.version, _via_inbox_gate=True,
         )
 
     def inspect(
-        self, component_id: str, *, actor: str, version: str | None = None
+        self, component_id: str, *, actor: str | Identity,
+        version: str | None = None,
     ) -> Component:
         actor = _require_actor(actor, role="inspector")
+        component = self._component(component_id, version)
+        if actor in {component.submitted_by, component.id, component.owner}:
+            raise ValidationError("inspector must differ from submitter, owner, and capability")
         return self._advance(
             component_id,
             expected=LifecycleState.QUARANTINED,
@@ -745,10 +1014,13 @@ class InboxPipeline:
         )
 
     def contract_test(
-        self, component_id: str, *, actor: str, version: str | None = None
+        self, component_id: str, *, actor: str | Identity,
+        version: str | None = None,
     ) -> Component:
         actor = _require_actor(actor, role="contract tester")
         component = self._component(component_id, version)
+        if actor in {component.submitted_by, component.id, component.owner}:
+            raise ValidationError("contract tester must differ from submitter, owner, and capability")
         if component.state is not LifecycleState.INSPECTED:
             raise LifecycleError(
                 f"{component.id}@{component.version} is {component.state.value}; "
@@ -793,49 +1065,101 @@ class InboxPipeline:
             actor=actor,
             reason="static contract test passed; no incoming code executed",
             version=component.version,
+            _via_inbox_gate=True,
         )
 
     # Friendly alias; ``test`` reads naturally at call sites.
     test = contract_test
 
     def approve(
-        self, component_id: str, *, approver: str, version: str | None = None
+        self, component_id: str, *, approver: str | Identity,
+        second_approver: str | Identity | None = None,
+        version: str | None = None,
     ) -> Component:
-        approver = _require_actor(approver, role="approver")
         component = self._component(component_id, version)
-        if approver == component.submitted_by:
-            raise ValidationError(
-                "self-approval is forbidden: approver must differ from the submitter "
-                f"({component.submitted_by!r})"
+        dual = _manifest_requires_dual(component.manifest)
+        first = _require_actor(
+            approver, role="approver",
+            kinds=frozenset({"user", "human"}), require_identity=dual,
+        )
+        approvers = [first]
+        if dual:
+            if second_approver is None:
+                raise ValidationError(
+                    "dual-human approval requires two distinct Identity approvers"
+                )
+            second = _require_actor(
+                second_approver, role="second approver",
+                kinds=frozenset({"user", "human"}), require_identity=True,
             )
-        if approver in {component.id, component.owner}:
-            raise ValidationError(
-                "self-approval is forbidden: approver must differ from the capability and its owner"
+            if second == first:
+                raise ValidationError(
+                    "dual-human approval requires two different approvers"
+                )
+            approvers.append(second)
+        elif second_approver is not None:
+            second = _require_actor(
+                second_approver, role="second approver",
+                kinds=frozenset({"user", "human"}),
             )
+            if second == first:
+                raise ValidationError("second approver must differ from approver")
+            approvers.append(second)
+        for person in approvers:
+            if person == component.submitted_by:
+                raise ValidationError(
+                    "self-approval is forbidden: approver must differ from the submitter "
+                    f"({component.submitted_by!r})"
+                )
+            if person in {component.id, component.owner}:
+                raise ValidationError(
+                    "self-approval is forbidden: approver must differ from the capability and its owner"
+                )
         return self._advance(
             component_id,
             expected=LifecycleState.TESTED,
             target=LifecycleState.APPROVED,
-            actor=approver,
-            reason="approved after inspection and contract test",
+            actor=",".join(approvers),
+            reason=(
+                "dual-human approved after inspection and contract test"
+                if dual else "approved after inspection and contract test"
+            ),
             version=version,
         )
 
     def enable(
-        self, component_id: str, *, actor: str, version: str | None = None
+        self, component_id: str, *, actor: str | Identity,
+        version: str | None = None,
     ) -> Component:
-        actor = _require_actor(actor, role="enabler")
         component = self._component(component_id, version)
-        if actor == component.submitted_by:
+        dual = _manifest_requires_dual(component.manifest)
+        actor_id = _require_actor(
+            actor, role="enabler",
+            kinds=frozenset({"user", "human", "system"}),
+            require_identity=dual,
+        )
+        if actor_id == component.submitted_by:
             raise ValidationError(
                 "enablement is a separate gate: enabler must differ from the submitter "
                 f"({component.submitted_by!r})"
             )
+        if dual:
+            approver_actors = {
+                person
+                for event in component.lifecycle_events
+                if event.get("to") == "APPROVED"
+                for person in str(event.get("actor", "")).split(",")
+            }
+            if actor_id in approver_actors or actor_id in {component.id, component.owner}:
+                raise ValidationError(
+                    "dual-human enablement must be by someone other than "
+                    "the approvers, owner, and capability"
+                )
         return self._advance(
             component_id,
             expected=LifecycleState.APPROVED,
             target=LifecycleState.ENABLED,
-            actor=actor,
+            actor=actor_id,
             reason="enabled as a separate step after approval",
             version=version,
         )
@@ -844,20 +1168,21 @@ class InboxPipeline:
         self,
         component_id: str,
         *,
-        actor: str,
+        actor: str | Identity,
         reason: str,
         version: str | None = None,
     ) -> Component:
-        actor = _require_actor(actor, role="rejecter")
+        actor_id = _require_actor(actor, role="rejecter")
         if not str(reason or "").strip():
             raise ValidationError("a rejection reason is required")
         component = self._component(component_id, version)
         return self.registry.transition(
             component.id,
             LifecycleState.REJECTED,
-            actor=actor,
+            actor=actor_id,
             reason=reason.strip(),
             version=component.version,
+            _via_inbox_gate=True,
         )
 
     def status(self, component_id: str | None = None, version: str | None = None) -> dict[str, Any]:

@@ -1,0 +1,330 @@
+"""Local operations: backup/restore, health metrics, alerts, gate report."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .canonical import digest, redact
+from .errors import StorageError, ValidationError
+from .models import utcnow
+from .storage import SCHEMA_VERSION, SQLiteStore
+
+
+def _sha256_file(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return "sha256:" + hasher.hexdigest()
+
+
+def _verify_db_file(path: Path) -> dict[str, Any]:
+    with SQLiteStore(path, read_only=True) as store:
+        summary = store.summary()
+    if not summary["audit_chain_valid"]:
+        raise StorageError("audit chain verification failed")
+    return summary
+
+
+def _refuse_symlink(path: Path, what: str) -> None:
+    if path.is_symlink() or path.parent.is_symlink():
+        raise StorageError(f"refusing symlinked {what}: {path}")
+
+
+def _write_atomic_0600(path: Path, content: bytes) -> None:
+    _refuse_symlink(path, "output")
+    tmp = path.with_name(path.name + f".tmp-{uuid.uuid4().hex}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        view = memoryview(content)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def backup_state(state_path: str | Path, backup_path: str | Path) -> dict[str, Any]:
+    """Consistent SQLite backup + manifest with digest and audit check."""
+    source = Path(state_path).expanduser()
+    target = Path(backup_path).expanduser()
+    _refuse_symlink(source, "state store")
+    _refuse_symlink(target, "backup target")
+    if not source.is_file():
+        raise StorageError(f"state store does not exist: {source}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + f".tmp-{uuid.uuid4().hex}")
+    src = sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True)
+    dst = sqlite3.connect(str(tmp))
+    try:
+        src.backup(dst)
+        dst.execute("PRAGMA journal_mode = DELETE")
+        dst.commit()
+    except sqlite3.Error as exc:
+        tmp.unlink(missing_ok=True)
+        raise StorageError(f"backup failed: {exc}") from exc
+    finally:
+        dst.close()
+        src.close()
+    os.chmod(tmp, 0o600)
+    summary = _verify_db_file(tmp)
+    os.replace(tmp, target)
+    os.chmod(target, 0o600)
+    manifest = {
+        "kind": "uao-state-backup",
+        "created_at": utcnow().isoformat(),
+        "source": str(source),
+        "backup": str(target),
+        "sha256": _sha256_file(target),
+        "bytes": target.stat().st_size,
+        "schema_version": summary["schema_version"],
+        "audit_events": summary["audit_events"],
+        "audit_chain_valid": summary["audit_chain_valid"],
+        "components": summary["components"],
+        "attempts": summary["attempts"],
+        "note_ar": "نسخة محلية متسقة مع بصمة؛ احفظها خارج الجهاز لاستعادة حقيقية",
+    }
+    manifest_path = target.with_name(target.name + ".manifest.json")
+    _write_atomic_0600(
+        manifest_path,
+        (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    )
+    return {**manifest, "manifest_path": str(manifest_path)}
+
+
+def restore_state(
+    backup_path: str | Path,
+    target_path: str | Path,
+    *,
+    overwrite: bool = False,
+    allow_unverified: bool = False,
+) -> dict[str, Any]:
+    """Verify digest/audit first; never overwrite silently.
+
+    Without a manifest there is no digest to verify against: restore is
+    refused unless the caller explicitly passes ``allow_unverified``,
+    and the result then says so instead of claiming verification.
+    """
+    backup = Path(backup_path).expanduser()
+    target = Path(target_path).expanduser()
+    _refuse_symlink(backup, "backup")
+    _refuse_symlink(target, "restore target")
+    if not backup.is_file():
+        raise StorageError(f"backup does not exist: {backup}")
+    manifest_path = backup.with_name(backup.name + ".manifest.json")
+    _refuse_symlink(manifest_path, "backup manifest")
+    expected_digest = None
+    digest_verified = False
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise StorageError(f"backup manifest is malformed: {exc}") from exc
+        if not isinstance(manifest, dict) or manifest.get("kind") != "uao-state-backup":
+            raise StorageError("backup manifest kind is not uao-state-backup")
+        expected_digest = manifest.get("sha256")
+        if not isinstance(expected_digest, str) or not expected_digest.startswith("sha256:"):
+            raise StorageError("backup manifest has no valid sha256")
+    elif not allow_unverified:
+        raise StorageError(
+            "backup manifest missing; digest cannot be verified "
+            "(pass allow_unverified=True only for a trusted local copy)"
+        )
+    actual_digest = _sha256_file(backup)
+    if expected_digest:
+        if expected_digest != actual_digest:
+            raise StorageError("backup digest mismatch; refusing restore")
+        digest_verified = True
+    summary = _verify_db_file(backup)
+    if target.exists() and not overwrite:
+        raise StorageError(
+            "restore target exists; pass overwrite=True only after stopping writers"
+        )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + f".restore-{uuid.uuid4().hex}")
+    shutil.copyfile(backup, tmp)
+    os.chmod(tmp, 0o600)
+    _verify_db_file(tmp)
+    os.replace(tmp, target)
+    os.chmod(target, 0o600)
+    # Stale WAL/journal sidecars must not resurrect old state.
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(str(target) + suffix).unlink(missing_ok=True)
+    return {
+        "restored_to": str(target),
+        "sha256": actual_digest,
+        "schema_version": summary["schema_version"],
+        "audit_events": summary["audit_events"],
+        "audit_chain_valid": True,
+        "digest_verified": digest_verified,
+        "message_ar": (
+            "تمت الاستعادة بعد التحقق من البصمة وسلسلة التدقيق"
+            if digest_verified else
+            "تمت الاستعادة دون بيان بصمة (allow_unverified)؛ تحقق من سلسلة التدقيق فقط"
+        ),
+    }
+
+
+def health_report(
+    state_path: str | Path | None = None,
+    *,
+    catalog: Any | None = None,
+    gateway: Any | None = None,
+) -> dict[str, Any]:
+    """Metrics + local alerts from durable state and live objects."""
+    summary: dict[str, Any] = {}
+    if state_path is not None:
+        with SQLiteStore(state_path, read_only=True) as store:
+            summary = store.summary()
+    alerts: list[dict[str, str]] = []
+    if summary and not summary.get("audit_chain_valid", True):
+        alerts.append({"level": "critical", "code": "audit_chain_invalid",
+                       "message_ar": "سلسلة التدقيق غير سليمة؛ أوقف الكتابة وحقق"})
+    open_cases = int(summary.get("reconciliation_cases", 0))
+    if open_cases:
+        alerts.append({"level": "warning", "code": "reconciliation_cases",
+                       "message_ar": f"توجد {open_cases} حالة مصالحة تحتاج دليلًا"})
+    waiting_human = int(summary.get("human_tasks_by_status", {}).get("assigned", 0))
+    if waiting_human:
+        alerts.append({"level": "info", "code": "human_tasks_waiting",
+                       "message_ar": f"{waiting_human} مهمة بشرية بانتظار قبول/إكمال"})
+    health_records: list[dict[str, Any]] = []
+    if catalog is not None:
+        for entry in catalog.health.values():
+            health_records.append(entry.to_record())
+            total = entry.successes + entry.failures
+            if total >= 5 and entry.observed_quality < 0.5:
+                alerts.append({
+                    "level": "warning",
+                    "code": "capability_unhealthy",
+                    "message_ar": f"قدرة {entry.id} نجاحها {entry.observed_quality:.0%}",
+                })
+    attempts = {}
+    if gateway is not None:
+        for attempt in gateway.attempts.values():
+            attempts[attempt.status] = attempts.get(attempt.status, 0) + 1
+    return {
+        "kind": "uao-health",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "schema_version": summary.get("schema_version", SCHEMA_VERSION),
+        "state": summary,
+        "attempts_by_status_live": attempts,
+        "capability_health": health_records,
+        "alerts": alerts,
+        "healthy": not any(a["level"] == "critical" for a in alerts),
+        "message_ar": "صحة محلية فقط؛ لا مراقبة موزعة ولا تنبيه خارجي بعد",
+    }
+
+
+def gate_report(
+    *,
+    state_path: str | Path | None = None,
+    test_count: int | None = None,
+    benchmark: dict[str, Any] | None = None,
+    scale: dict[str, Any] | None = None,
+    acceptance: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Machine-readable independent-style gate report with honest scope.
+
+    It aggregates evidence supplied by test/benchmark/scale/acceptance
+    runs.  It does not invent production proof: distributed load,
+    provider cost, and external audit anchoring remain explicit gaps.
+    """
+    health = health_report(state_path)
+    checks: list[dict[str, Any]] = []
+
+    def add(name: str, passed: bool | None, detail: str) -> None:
+        checks.append(
+            {
+                "name": name,
+                "status": "pass" if passed else ("fail" if passed is False else "not_run"),
+                "detail": detail,
+            }
+        )
+
+    add("audit_chain", bool(health["state"].get("audit_chain_valid", True))
+        if state_path else None, "SQLite audit hash chain")
+    valid_count = (
+        isinstance(test_count, int) and not isinstance(test_count, bool)
+        and 0 < test_count <= 100000
+    )
+    add("unit_tests", valid_count if test_count is not None else None,
+        f"tests={test_count}")
+    if benchmark is not None:
+        totals = benchmark.get("totals", {}) if isinstance(benchmark, dict) else {}
+        tasks = totals.get("tasks", totals.get("task_runs")); successes = totals.get("successes")
+        failures = totals.get("failures")
+        ok = (
+            isinstance(tasks, int) and tasks > 0
+            and successes == tasks and failures == 0
+            and (benchmark.get("audit_chain_valid") is True or totals.get("audit_chain_valid") is True)
+            and benchmark.get("ok", True) is True
+        )
+        add("benchmark", ok, f"{successes}/{tasks} reference tasks")
+    else:
+        add("benchmark", None, "not supplied")
+    if scale is not None:
+        total = scale.get("tasks_total", scale.get("tasks")) if isinstance(scale, dict) else None
+        succeeded = scale.get("tasks_succeeded") if isinstance(scale, dict) else None
+        injected = scale.get("tasks_failed_injected", scale.get("injected_failures", 0)) if isinstance(scale, dict) else None
+        registered = scale.get("registered", scale.get("registered_components")) if isinstance(scale, dict) else None
+        ok = (
+            isinstance(scale, dict)
+            and scale.get("audit_chain_valid") is True
+            and isinstance(registered, int) and registered > 0
+            and isinstance(total, int) and total > 0
+            and isinstance(succeeded, int) and isinstance(injected, int)
+            and succeeded + injected == total
+        )
+        add("scale_local", ok,
+            f"registered={registered} tasks={succeeded}/{total}")
+    else:
+        add("scale_local", None, "not supplied")
+    if acceptance is not None:
+        ok = (
+            isinstance(acceptance, dict)
+            and acceptance.get("final_status") == "succeeded"
+            and acceptance.get("audit_chain_valid") is True
+        )
+        add("acceptance", ok,
+            f"final={acceptance.get('final_status') if isinstance(acceptance, dict) else None}")
+    else:
+        add("acceptance", None, "not supplied")
+    report = {
+        "kind": "uao-gate-report",
+        "generated_at": utcnow().isoformat(),
+        "scope": "local-single-host",
+        "checks": checks,
+        "health": health,
+        "evidence_digests": {
+            "benchmark": digest(redact(benchmark)) if benchmark else None,
+            "scale": digest(redact(scale)) if scale else None,
+            "acceptance": digest(redact(acceptance)) if acceptance else None,
+        },
+        "gaps": [
+            "distributed multi-writer consistency and sharding",
+            "real provider connectors with live keys, quotas, and monetary cost",
+            "container/microVM sandbox for untrusted code",
+            "managed KMS/HSM and external identity provider",
+            "off-host custody of audit anchors/backups and public transparency log",
+            "production load/availability gates 100/500/1000+",
+        ],
+        "verdict_ar": (
+            "بوابة محلية قابلة للقراءة آليًا؛ لا تغلق S0-013 إنتاجيًا "
+            "ولا تثبت حجمًا موزعًا"
+        ),
+    }
+    report["ok"] = all(c["status"] == "pass" for c in checks)
+    report["verdict"] = "pass" if report["ok"] else "fail_or_not_run"
+    report["report_digest"] = digest(redact(report))
+    return report

@@ -29,13 +29,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from .canonical import redact, scrub_text
 from .demo import DemoAgent, DemoSystem, build_demo_system
 from .errors import PolicyDenied, ValidationError
 from .inbox import load_manifest, validate_manifest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE_MANIFEST = PROJECT_ROOT / "capabilities" / "inbox" / "example-text-normalizer.yaml"
-VALID_CONTRACT_EXAMPLES = PROJECT_ROOT / "examples" / "contracts" / "valid.json"
+_DATA = Path(__file__).resolve().parent / "data"
+EXAMPLE_MANIFEST = (
+    PROJECT_ROOT / "capabilities" / "inbox" / "example-text-normalizer.yaml"
+    if (PROJECT_ROOT / "capabilities").is_dir()
+    else _DATA / "inbox" / "example-text-normalizer.yaml"
+)
+VALID_CONTRACT_EXAMPLES = (
+    PROJECT_ROOT / "examples" / "contracts" / "valid.json"
+    if (PROJECT_ROOT / "examples").is_dir()
+    else _DATA / "examples" / "valid.json"
+)
 
 # The demo grants allow 200 read calls and 200 write calls.  One benchmark
 # iteration uses 1 read + 2 writes (write + rollback), so 50 iterations stay
@@ -135,7 +145,8 @@ class _TaskAccumulator:
         else:
             self.failures += 1
             if error and len(self.errors) < 5:
-                self.errors.append(error)
+                # Errors may embed handler/provider text; never store raw.
+                self.errors.append(scrub_text(str(error))[:500])
 
     def summary(self) -> dict[str, Any]:
         runs = self.successes + self.failures
@@ -201,7 +212,7 @@ class _ReferenceRunner:
             and not result.replayed
             and result.result.get("note_id") == "welcome"
         )
-        return ok, None if ok else f"unexpected read result: {result!r}"
+        return ok, None if ok else scrub_text(f"unexpected read result: {result!r}")[:500]
 
     def approved_reversible_write(self, iteration: int) -> tuple[bool, str | None]:
         s = self.system
@@ -211,7 +222,7 @@ class _ReferenceRunner:
         self._write_attempt_id = written.attempt_id
         self._write_note_id = str(written.result.get("note_id", ""))
         if written.status != "succeeded" or written.replayed or not self._write_note_id:
-            return False, f"unexpected write result: {written!r}"
+            return False, scrub_text(f"unexpected write result: {written!r}")[:500]
         if self._write_note_id not in s.store.notes:
             return False, "written note is missing from the note store"
 
@@ -234,7 +245,7 @@ class _ReferenceRunner:
         approval = s.approvals.request(
             action_digest=action_digest,
             requested_by=s.agent.id,
-            summary=f"Roll back benchmark note {self._write_note_id}",
+            summary=f"[simulated approval] Roll back benchmark note {self._write_note_id}",
         )
         s.approvals.approve(approval.id, approver=s.approver)
         rolled = s.gateway.execute(
@@ -253,7 +264,7 @@ class _ReferenceRunner:
             and rolled.result.get("rolled_back") is True
             and self._write_note_id not in s.store.notes
         )
-        return ok, None if ok else f"rollback did not remove the note: {rolled!r}"
+        return ok, None if ok else scrub_text(f"rollback did not remove the note: {rolled!r}")[:500]
 
     def replay_no_duplicate_effect(self, iteration: int) -> tuple[bool, str | None]:
         s = self.system
@@ -266,7 +277,7 @@ class _ReferenceRunner:
             and s.store.notes == notes_before
             and self._write_note_id not in s.store.notes
         )
-        return ok, None if ok else f"replay duplicated or changed the effect: {replay!r}"
+        return ok, None if ok else scrub_text(f"replay duplicated or changed the effect: {replay!r}")[:500]
 
     def policy_denial(self, iteration: int) -> tuple[bool, str | None]:
         s = self.system
@@ -384,7 +395,7 @@ def run_benchmark(
                 try:
                     success, error = task_methods[task.id](iteration)
                 except Exception as exc:  # a failed task is data, not a crash
-                    success, error = False, f"{type(exc).__name__}: {exc}"
+                    success, error = False, scrub_text(f"{type(exc).__name__}: {exc}")[:500]
                 duration_ms = (time.perf_counter() - started) * 1000
                 accumulators[task.id].record(
                     duration_ms=duration_ms,
@@ -413,10 +424,21 @@ def run_benchmark(
     total_runs = sum(item["runs"] for item in task_summaries.values())
     total_successes = sum(item["successes"] for item in task_summaries.values())
     db_growth = final_db_bytes - baseline_db_bytes
+    # Fail closed: a corrupt audit chain fails the benchmark even if
+    # every task "succeeded", as does an empty/partial run.
+    ok = bool(
+        audit_chain_valid
+        and total_runs == iterations * len(REFERENCE_TASKS)
+        and total_runs > 0
+        and total_successes == total_runs
+    )
 
-    return {
+    return redact({
         "schema_version": 1,
         "kind": "uao_reference_benchmark",
+        "ok": ok,
+        "passed": ok,
+        "verdict": "pass" if ok else "fail",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "message_ar": (
             "قياس محلي أولي لمهام مرجعية ثابتة عبر بوابة UAO. الأرقام تصف هذا الجهاز "
@@ -427,6 +449,7 @@ def run_benchmark(
             "لا يثبت أي حجم 100 أو 500 أو 1000+ وكيل/أداة؛ المهام على وكيل تجريبي واحد وأداتين.",
             "«التكلفة» مؤشرات موارد محلية فقط (زمن ومحاولات وأحداث تدقيق وبايتات قاعدة البيانات)؛ لا مال ولا تكلفة مزود.",
             "لا شبكة ولا موصلات حقيقية ولا عزل؛ اختبار العقد ثابت دون تنفيذ كود وارد.",
+            "موافقة الكتابة والتراجع محاكاة محلية (simulated approver داخل demo)؛ ليست موافقة بشرية حقيقية.",
             "زمن الإعداد منفصل عن زمن المهام، ولا توجد جولة إحماء مستبعدة من القياس.",
         ],
         "claims": {
@@ -443,6 +466,8 @@ def run_benchmark(
             "task_ids": [task.id for task in REFERENCE_TASKS],
             "percentile_method": "nearest-rank",
             "warmup_iterations_excluded": 0,
+            "approval_mode": "simulated_local_auto_approval",
+            "real_human_approval": False,
         },
         "environment": {
             "python_version": platform.python_version(),
@@ -480,7 +505,7 @@ def run_benchmark(
             ),
         },
         "tasks": task_summaries,
-    }
+    })
 
 
 def format_benchmark_ar(report: dict[str, Any]) -> str:

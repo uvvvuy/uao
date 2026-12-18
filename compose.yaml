@@ -1,0 +1,45 @@
+# Optional local compose example. No network exposure by default:
+# the port is published on host loopback only. Supply identities via
+# a 0600 file mounted read-only; never bake keys into the image.
+services:
+  uao:
+    build: .
+    image: uao:0.3.0
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      UAO_HOST: "0.0.0.0"   # container-internal; host publish stays loopback
+      UAO_API_IDENTITIES_FILE: /run/secrets/uao-identities.json
+      # Non-loopback bind is refused without TLS: mount a local cert/key
+      # (key 0600) at deploy/config/tls/{cert,key}.pem before starting.
+      UAO_TLS_CERT: /run/tls/cert.pem
+      UAO_TLS_KEY: /run/tls/key.pem
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - uao-data:/data
+      - ./deploy/config/identities.json:/run/secrets/uao-identities.json:ro  # create from example, 0600, real random keys; never mount the example
+      - ./deploy/config/tls:/run/tls:ro
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    restart: unless-stopped
+  worker:
+    build: .
+    image: uao:0.3.0
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["worker", "--queue", "/data/uao-queue.db"]
+    volumes:
+      - uao-data:/data
+    depends_on: [uao]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    restart: unless-stopped
+volumes:
+  uao-data:

@@ -1,0 +1,31 @@
+[Unit]
+Description=UAO local orchestration service (signed API + Arabic UI)
+After=network.target
+Documentation=file:///opt/uao/docs/USER_GUIDE_AR.md
+
+[Service]
+Type=simple
+User=uao
+Group=uao
+WorkingDirectory=/opt/uao
+EnvironmentFile=/etc/uao/uao.env
+Environment=PYTHONPATH=/opt/uao/src
+ExecStart=/usr/bin/python3 -m uao serve
+Restart=on-failure
+RestartSec=5
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=256
+# Hardening (review paths for your host before enabling)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/uao
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

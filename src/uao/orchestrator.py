@@ -1,0 +1,1085 @@
+"""DAG orchestrator over the fixed UAO core.
+
+A plan is a directed acyclic graph of tasks.  Each task selects a small
+allowed shortlist from the adapter catalog (policy/health/cost/quality),
+switches in its own context pack, receives a narrowed child delegation,
+and executes only through the ToolGateway.  Bounded parallelism, retries
+with failure feedback, timeouts, cancellation, compensation, human-task
+waiting, and SQLite checkpoints with replay-safe resume are built in.
+
+Feedback from failure re-ranks selection and annotates the next context;
+it can never widen policy, delegation, or approval.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .adapters import AdapterCatalog, AdapterSpec
+from .canonical import digest, redact, scrub_text
+from .errors import (
+    ApprovalError,
+    OrchestrationError,
+    PolicyDenied,
+    UnknownOutcomeBlocked,
+    UnknownOutcomeError,
+    ValidationError,
+)
+from .gateway import ToolGateway
+from .models import ContextPack, Identity, SideEffect, utcnow
+from .registry import CapabilityRegistry
+from .security import ApprovalStore, DelegationAuthority, DelegationGrant
+
+TERMINAL_TASK_STATES = frozenset(
+    {"succeeded", "failed", "cancelled", "compensated", "blocked_unknown", "waiting_human", "waiting_approval"}
+)
+
+
+@dataclass
+class PlanTask:
+    id: str
+    capability: str = ""  # discovery tag; or pin component/operation
+    component_id: str = ""
+    operation_id: str = ""
+    arguments: dict[str, Any] = field(default_factory=dict)
+    depends_on: tuple[str, ...] = ()
+    resource: str = "tasks/default"
+    kinds: frozenset[str] | None = None
+    max_cost: float | None = None
+    min_quality: float = 0.0
+    retries: int = 0
+    timeout_seconds: float | None = None
+    environment: str = "local"
+    goal: str = ""
+    compensation: dict[str, Any] | None = None  # {component_id, operation_id, arguments, resource}
+    human_poll: bool = True
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "capability": self.capability,
+            "component_id": self.component_id,
+            "operation_id": self.operation_id,
+            "arguments": self.arguments,
+            "depends_on": list(self.depends_on),
+            "resource": self.resource,
+            "kinds": sorted(self.kinds) if self.kinds else None,
+            "max_cost": self.max_cost,
+            "min_quality": self.min_quality,
+            "retries": self.retries,
+            "timeout_seconds": self.timeout_seconds,
+            "environment": self.environment,
+            "goal": self.goal,
+            "compensation": self.compensation,
+            "human_poll": self.human_poll,
+        }
+
+    @classmethod
+    def from_record(cls, data: dict[str, Any]) -> "PlanTask":
+        return cls(
+            id=data["id"],
+            capability=data.get("capability", ""),
+            component_id=data.get("component_id", ""),
+            operation_id=data.get("operation_id", ""),
+            arguments=dict(data.get("arguments", {})),
+            depends_on=tuple(data.get("depends_on", [])),
+            resource=data.get("resource", "tasks/default"),
+            kinds=frozenset(data["kinds"]) if data.get("kinds") else None,
+            max_cost=data.get("max_cost"),
+            min_quality=float(data.get("min_quality", 0.0)),
+            retries=int(data.get("retries", 0)),
+            timeout_seconds=data.get("timeout_seconds"),
+            environment=data.get("environment", "local"),
+            goal=data.get("goal", ""),
+            compensation=data.get("compensation"),
+            human_poll=bool(data.get("human_poll", True)),
+        )
+
+
+@dataclass
+class Plan:
+    id: str
+    goal: str
+    tasks: tuple[PlanTask, ...]
+    max_parallel: int = 4
+    status: str = "pending"  # pending|running|succeeded|failed|cancelled|waiting
+    created_at: str = field(default_factory=lambda: utcnow().isoformat())
+    cancel_requested: bool = False
+    root_grant_id: str = ""
+    feedback: list[dict[str, Any]] = field(default_factory=list)
+    max_calls: int | None = None
+    max_cost_units: float | None = None
+    max_seconds: float | None = None
+    calls_used: int = 0
+    cost_used: float = 0.0
+    started_at_epoch: float = 0.0
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "goal": self.goal,
+            "tasks": [task.to_record() for task in self.tasks],
+            "max_parallel": self.max_parallel,
+            "status": self.status,
+            "created_at": self.created_at,
+            "cancel_requested": self.cancel_requested,
+            "root_grant_id": self.root_grant_id,
+            "feedback": self.feedback,
+            "max_calls": self.max_calls,
+            "max_cost_units": self.max_cost_units,
+            "max_seconds": self.max_seconds,
+            "calls_used": self.calls_used,
+            "cost_used": self.cost_used,
+            "started_at_epoch": self.started_at_epoch,
+        }
+
+    @classmethod
+    def from_record(cls, data: dict[str, Any]) -> "Plan":
+        return cls(
+            id=data["id"],
+            goal=data["goal"],
+            tasks=tuple(PlanTask.from_record(t) for t in data["tasks"]),
+            max_parallel=int(data.get("max_parallel", 4)),
+            status=data.get("status", "pending"),
+            created_at=data.get("created_at", utcnow().isoformat()),
+            cancel_requested=bool(data.get("cancel_requested", False)),
+            root_grant_id=data.get("root_grant_id", ""),
+            feedback=list(data.get("feedback", [])),
+            max_calls=data.get("max_calls"),
+            max_cost_units=data.get("max_cost_units"),
+            max_seconds=data.get("max_seconds"),
+            calls_used=int(data.get("calls_used", 0)),
+            cost_used=float(data.get("cost_used", 0.0)),
+            started_at_epoch=float(data.get("started_at_epoch", 0.0)),
+        )
+
+
+@dataclass
+class TaskState:
+    plan_id: str
+    task_id: str
+    status: str = "pending"
+    attempts: int = 0
+    selected_operation: str = ""
+    shortlist: list[str] = field(default_factory=list)
+    result: dict[str, Any] | None = None
+    error: str = ""
+    human_task_id: str = ""
+    context_id: str = ""
+    latency_ms: float = 0.0
+    updated_at: str = field(default_factory=lambda: utcnow().isoformat())
+
+    @property
+    def id(self) -> str:
+        return f"{self.plan_id}:{self.task_id}"
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "plan_id": self.plan_id,
+            "task_id": self.task_id,
+            "status": self.status,
+            "attempts": self.attempts,
+            "selected_operation": self.selected_operation,
+            "shortlist": self.shortlist,
+            "result": self.result,
+            "error": self.error,
+            "human_task_id": self.human_task_id,
+            "context_id": self.context_id,
+            "latency_ms": self.latency_ms,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_record(cls, data: dict[str, Any]) -> "TaskState":
+        return cls(
+            plan_id=data["plan_id"],
+            task_id=data["task_id"],
+            status=data.get("status", "pending"),
+            attempts=int(data.get("attempts", 0)),
+            selected_operation=data.get("selected_operation", ""),
+            shortlist=list(data.get("shortlist", [])),
+            result=data.get("result"),
+            error=data.get("error", ""),
+            human_task_id=data.get("human_task_id", ""),
+            context_id=data.get("context_id", ""),
+            latency_ms=float(data.get("latency_ms", 0.0)),
+            updated_at=data.get("updated_at", utcnow().isoformat()),
+        )
+
+
+
+def _template_refs(value: Any) -> set[str]:
+    refs: set[str] = set()
+    if isinstance(value, str) and value.startswith("$"):
+        refs.add(value[1:].split(".", 1)[0])
+    elif isinstance(value, dict):
+        for item in value.values():
+            refs |= _template_refs(item)
+    elif isinstance(value, list):
+        for item in value:
+            refs |= _template_refs(item)
+    return refs
+
+def _resolve_templates(value: Any, results: dict[str, dict[str, Any]]) -> Any:
+    """Resolve ``$task_id.field`` references from dependency results."""
+    if isinstance(value, str) and value.startswith("$"):
+        parts = value[1:].split(".")
+        current: Any = results.get(parts[0])
+        if current is None:
+            raise OrchestrationError(f"template references unknown task result: {value}")
+        for part in parts[1:]:
+            if not isinstance(current, dict) or part not in current:
+                raise OrchestrationError(f"template path not found: {value}")
+            current = current[part]
+        return current
+    if isinstance(value, dict):
+        return {k: _resolve_templates(v, results) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_templates(v, results) for v in value]
+    return value
+
+
+class Orchestrator:
+    def __init__(
+        self,
+        *,
+        registry: CapabilityRegistry,
+        gateway: ToolGateway,
+        catalog: AdapterCatalog,
+        authority: DelegationAuthority,
+        approvals: ApprovalStore,
+        owner: Identity,
+        actor: Identity,
+        approver: Identity | None = None,
+        approval_provider: Callable[[str, str], Identity | None] | None = None,
+        store: Any | None = None,
+    ) -> None:
+        self.registry = registry
+        self.gateway = gateway
+        self.catalog = catalog
+        self.authority = authority
+        self.approvals = approvals
+        self.owner = owner
+        self.actor = actor
+        self.approver = approver
+        self.approval_provider = approval_provider
+        self.store = store
+        self._lock = threading.RLock()
+        self._resource_locks: dict[str, threading.Lock] = {}
+        self._active = 0
+        self.max_concurrent_observed = 0
+        self.plans: dict[str, Plan] = {}
+        self.states: dict[str, TaskState] = {}
+        if store is not None:
+            for record in store.load_records("orchestration_plans"):
+                plan = Plan.from_record(record)
+                self.plans[plan.id] = plan
+            for record in store.load_records("orchestration_tasks"):
+                state = TaskState.from_record(record)
+                self.states[state.id] = state
+
+    # -- persistence ----------------------------------------------------
+    def _save_plan(self, plan: Plan) -> None:
+        with self._lock:
+            self.plans[plan.id] = plan
+            if self.store is not None:
+                self.store.save_record("orchestration_plans", plan.to_record())
+
+    def _save_state(self, state: TaskState) -> None:
+        state.updated_at = utcnow().isoformat()
+        with self._lock:
+            self.states[state.id] = state
+            if self.store is not None:
+                self.store.save_record("orchestration_tasks", state.to_record())
+
+    def _state(self, plan: Plan, task: PlanTask) -> TaskState:
+        key = f"{plan.id}:{task.id}"
+        with self._lock:
+            state = self.states.get(key)
+            if state is None:
+                state = TaskState(plan_id=plan.id, task_id=task.id)
+                self._save_state(state)
+            return state
+
+    # -- plan definition --------------------------------------------------
+    def submit(self, plan: Plan) -> Plan:
+        self._validate(plan)
+        existing = self.plans.get(plan.id)
+        if existing is not None:
+            def definition(item: Plan) -> str:
+                record = item.to_record()
+                for key in ("status", "created_at", "cancel_requested", "root_grant_id", "feedback", "calls_used", "cost_used", "started_at_epoch"):
+                    record.pop(key, None)
+                return digest(redact(record))
+            if definition(existing) != definition(plan):
+                raise OrchestrationError("plan_id already exists with a different definition")
+            return existing
+        plan.status = "pending"
+        self._save_plan(plan)
+        for task in plan.tasks:
+            self._state(plan, task)
+        return plan
+
+    def _validate(self, plan: Plan) -> None:
+        if not plan.id or len(plan.id) > 200 or any(ord(c) <= 32 for c in plan.id):
+            raise OrchestrationError("invalid plan_id")
+        if not plan.tasks or len(plan.tasks) > 10_000:
+            raise OrchestrationError("plan requires 1..10000 tasks")
+        if isinstance(plan.max_parallel, bool) or not 1 <= plan.max_parallel <= 64:
+            raise OrchestrationError("max_parallel must be between 1 and 64")
+        for label, value, cap in (("max_calls", plan.max_calls, 1_000_000), ("max_cost_units", plan.max_cost_units, 1e12), ("max_seconds", plan.max_seconds, 366*86400)):
+            if value is not None and (isinstance(value, bool) or not math.isfinite(float(value)) or not 0 < float(value) <= cap):
+                raise OrchestrationError(f"{label} budget out of range")
+        ids = [task.id for task in plan.tasks]
+        if len(set(ids)) != len(ids):
+            raise OrchestrationError("duplicate task ids in plan")
+        known = set(ids)
+        for task in plan.tasks:
+            unknown = set(task.depends_on) - known
+            if unknown:
+                raise OrchestrationError(f"task {task.id} depends on unknown {sorted(unknown)}")
+            if not task.capability and not (task.component_id and task.operation_id):
+                raise OrchestrationError(
+                    f"task {task.id} needs a capability tag or pinned component/operation"
+                )
+            if not task.id or len(task.id) > 200 or any(ord(c) <= 32 for c in task.id):
+                raise OrchestrationError("invalid task id")
+            if task.retries < 0 or task.retries > 10:
+                raise OrchestrationError("retries must be between 0 and 10")
+            if task.timeout_seconds is not None and (not math.isfinite(task.timeout_seconds) or not 0 < task.timeout_seconds <= 86400):
+                raise OrchestrationError("task timeout out of range")
+            if task.max_cost is not None and (not math.isfinite(task.max_cost) or task.max_cost < 0):
+                raise OrchestrationError("task max_cost out of range")
+            if not math.isfinite(task.min_quality) or not 0 <= task.min_quality <= 1:
+                raise OrchestrationError("task min_quality out of range")
+            if not task.resource or len(task.resource) > 500 or "*" in task.resource:
+                raise OrchestrationError("task resource must be a bounded exact resource")
+            refs = _template_refs(task.arguments)
+            if not refs.issubset(set(task.depends_on)):
+                raise OrchestrationError(
+                    f"task {task.id} templates may reference only its dependencies: {sorted(refs - set(task.depends_on))}"
+                )
+            if task.compensation is not None:
+                if not isinstance(task.compensation, dict):
+                    raise OrchestrationError("compensation must be an object")
+                comp_refs = _template_refs(task.compensation.get("arguments", {}))
+                allowed_refs = set(task.depends_on) | {task.id}
+                if not comp_refs.issubset(allowed_refs):
+                    raise OrchestrationError("compensation templates may reference only the task/dependencies")
+                comp_resource = str(task.compensation.get("resource", task.resource))
+                if not comp_resource or "*" in comp_resource or len(comp_resource) > 500:
+                    raise OrchestrationError("compensation resource must be exact")
+        # Cycle check (Kahn).
+        indegree = {task.id: len(task.depends_on) for task in plan.tasks}
+        dependents: dict[str, list[str]] = {task.id: [] for task in plan.tasks}
+        for task in plan.tasks:
+            for dep in task.depends_on:
+                dependents[dep].append(task.id)
+        queue = [tid for tid, deg in indegree.items() if deg == 0]
+        seen = 0
+        while queue:
+            current = queue.pop()
+            seen += 1
+            for nxt in dependents[current]:
+                indegree[nxt] -= 1
+                if indegree[nxt] == 0:
+                    queue.append(nxt)
+        if seen != len(plan.tasks):
+            raise OrchestrationError("plan graph contains a cycle")
+
+    def cancel(self, plan_id: str) -> Plan:
+        plan = self.plans.get(plan_id)
+        if plan is None:
+            raise OrchestrationError(f"unknown plan: {plan_id}")
+        plan.cancel_requested = True
+        self._save_plan(plan)
+        return plan
+
+    def status(self, plan_id: str) -> dict[str, Any]:
+        plan = self.plans.get(plan_id)
+        if plan is None:
+            raise OrchestrationError(f"unknown plan: {plan_id}")
+        tasks = []
+        for task in plan.tasks:
+            state = self._state(plan, task)
+            tasks.append(
+                {
+                    "task_id": task.id,
+                    "status": state.status,
+                    "attempts": state.attempts,
+                    "selected_operation": state.selected_operation,
+                    "shortlist": state.shortlist,
+                    "error": state.error,
+                    "human_task_id": state.human_task_id,
+                    "result": state.result,
+                }
+            )
+        return {
+            "plan_id": plan.id,
+            "goal": plan.goal,
+            "status": plan.status,
+            "cancel_requested": plan.cancel_requested,
+            "feedback": plan.feedback,
+            "budget": {
+                "max_calls": plan.max_calls,
+                "max_cost_units": plan.max_cost_units,
+                "max_seconds": plan.max_seconds,
+                "calls_used": plan.calls_used,
+                "cost_used": plan.cost_used,
+            },
+            "tasks": tasks,
+        }
+
+    # -- execution --------------------------------------------------------
+    def _plan_specs(self, plan: Plan) -> list[AdapterSpec]:
+        specs: dict[str, AdapterSpec] = {}
+        for task in plan.tasks:
+            if task.component_id and task.operation_id:
+                spec = self.catalog.specs.get(f"{task.component_id}:{task.operation_id}")
+                if spec: specs[spec.operation_key] = spec
+            else:
+                for spec in self.catalog.specs.values():
+                    if spec.discovery_tag != task.capability and task.capability not in spec.tags:
+                        continue
+                    if task.kinds is not None and spec.kind not in task.kinds:
+                        continue
+                    if task.max_cost is not None and spec.cost_units > task.max_cost:
+                        continue
+                    specs[spec.operation_key] = spec
+            # Human polling is part of this plan, not a wildcard.
+            for spec in list(specs.values()):
+                if spec.operation_id == "assign_task":
+                    check = self.catalog.specs.get(f"{spec.component_id}:check_task")
+                    if check: specs[check.operation_key] = check
+            if task.compensation:
+                key = f"{task.compensation.get('component_id','')}:{task.compensation.get('operation_id','')}"
+                spec = self.catalog.specs.get(key)
+                if spec: specs[key] = spec
+        return list(specs.values())
+
+    def _root_grant(self, plan: Plan) -> DelegationGrant:
+        if plan.root_grant_id:
+            grant = self.authority.grants.get(plan.root_grant_id)
+            if grant is not None and grant.status == "active" and not grant.is_expired() and grant.calls_used < grant.max_calls:
+                return grant
+        specs = self._plan_specs(plan)
+        if not specs:
+            raise OrchestrationError("no catalog operation is available for this plan")
+        operations = frozenset(spec.operation_key for spec in specs)
+        resources = tuple(sorted(
+            {task.resource for task in plan.tasks}
+            | {str(task.compensation.get("resource", task.resource))
+               for task in plan.tasks if task.compensation}
+        ))
+        estimated_calls = 0
+        estimated_budget = 0
+        for task in plan.tasks:
+            attempts = task.retries + 1
+            poll_allowance = 10 if any(
+                spec.operation_id == "assign_task" for spec in specs
+            ) else 0
+            estimated_calls += attempts + poll_allowance + (1 if task.compensation else 0)
+            max_cost = max((spec.cost_units for spec in specs), default=1.0)
+            estimated_budget += int(math.ceil(max(1.0, max_cost))) * (
+                attempts + poll_allowance + (1 if task.compensation else 0)
+            )
+        max_calls = int(plan.max_calls) if plan.max_calls is not None else estimated_calls
+        # A plan that is resumed for human polling may need a fresh root
+        # after expiry, but each root is bounded by the plan budget/estimate.
+        max_calls = max(1, min(max_calls, 1_000_000))
+        budget_units = estimated_budget
+        if plan.max_cost_units is not None:
+            budget_units = min(budget_units, max(max_calls, int(math.ceil(plan.max_cost_units))))
+        ttl = int(min(86400, max(3600, plan.max_seconds or 3600)))
+        grant = self.authority.issue_root(
+            issuer=self.owner, subject=self.actor.id,
+            operations=operations, resources=resources,
+            scopes=frozenset(scope for spec in specs for scope in spec.required_scopes),
+            ttl_seconds=ttl, max_calls=max_calls, depth_remaining=2,
+            budget_units=max(1, budget_units),
+        )
+        plan.root_grant_id = grant.id
+        self._save_plan(plan)
+        return grant
+
+    def _resource_lock(self, resource: str) -> threading.Lock:
+        with self._lock:
+            return self._resource_locks.setdefault(resource, threading.Lock())
+
+    def run(self, plan_id: str) -> dict[str, Any]:
+        plan = self.plans.get(plan_id)
+        if plan is None:
+            raise OrchestrationError(f"unknown plan: {plan_id}")
+        self._validate(plan)
+        if plan.status == "succeeded":
+            return self.status(plan_id)
+        plan.status = "running"
+        if not plan.started_at_epoch:
+            plan.started_at_epoch = time.time()
+        self._save_plan(plan)
+        root = self._root_grant(plan)
+        tasks_by_id = {task.id: task for task in plan.tasks}
+        waiting_attempted: set[str] = set()
+
+        while True:
+            if plan.cancel_requested:
+                for task in plan.tasks:
+                    state = self._state(plan, task)
+                    if state.status in {"pending", "running", "waiting_human", "waiting_approval"}:
+                        state.status = "cancelled"
+                        self._save_state(state)
+                plan.status = "cancelled"
+                self._save_plan(plan)
+                return self.status(plan_id)
+
+            states = {task.id: self._state(plan, task) for task in plan.tasks}
+            # Resume semantics: a task left "running" by a dead process is
+            # re-entered with the same idempotency key; the gateway replays
+            # a recorded success or blocks an unknown outcome.  It is never
+            # blindly re-dispatched with a fresh key.
+            ready: list[PlanTask] = []
+            waiting = False
+            for task in plan.tasks:
+                state = states[task.id]
+                if state.status in {"succeeded", "compensated"}:
+                    continue
+                if state.status in {"failed", "cancelled", "blocked_unknown"}:
+                    continue
+                deps = [states[dep] for dep in task.depends_on]
+                if any(dep.status in {"failed", "cancelled", "blocked_unknown"} for dep in deps):
+                    state.status = "failed"
+                    state.error = "dependency failed"
+                    self._save_state(state)
+                    continue
+                if not all(dep.status in {"succeeded", "compensated"} for dep in deps):
+                    waiting = True
+                    continue
+                if state.status in {"waiting_human", "waiting_approval"}:
+                    # Poll/retry a waiting task at most once per run() call;
+                    # the next run() is the resume point.  Looping here
+                    # would spin against the human/approver.
+                    if task.id in waiting_attempted:
+                        waiting = True
+                        continue
+                    waiting_attempted.add(task.id)
+                ready.append(task)
+
+            if not ready:
+                break
+
+            results = {
+                task.id: (states[task.id].result or {})
+                for task in plan.tasks
+                if states[task.id].status == "succeeded"
+            }
+            with ThreadPoolExecutor(max_workers=plan.max_parallel) as pool:
+                futures = [
+                    pool.submit(self._run_task, plan, task, root, results)
+                    for task in ready[: plan.max_parallel]
+                ]
+                for future in futures:
+                    future.result()
+
+        states = {task.id: self._state(plan, task) for task in plan.tasks}
+        if all(s.status in {"succeeded", "compensated"} for s in states.values()):
+            plan.status = "succeeded"
+        elif any(s.status in {"waiting_human", "waiting_approval"} for s in states.values()):
+            plan.status = "waiting"
+        elif any(s.status in {"failed", "blocked_unknown", "cancelled"} for s in states.values()):
+            plan.status = "failed"
+            self._compensate(plan, root)
+            states = {task.id: self._state(plan, task) for task in plan.tasks}
+            if all(s.status in {"succeeded", "compensated"} for s in states.values()):
+                plan.status = "succeeded"
+        else:
+            plan.status = "waiting"
+        self._save_plan(plan)
+        return self.status(plan_id)
+
+    def _check_budget(self, plan: Plan, spec: AdapterSpec) -> str | None:
+        with self._lock:
+            if plan.max_seconds is not None and plan.started_at_epoch:
+                if time.time() - plan.started_at_epoch > plan.max_seconds:
+                    return f"time budget exceeded ({plan.max_seconds}s)"
+            if plan.max_calls is not None and plan.calls_used + 1 > plan.max_calls:
+                return f"call budget exceeded ({plan.max_calls})"
+            if (
+                plan.max_cost_units is not None
+                and plan.cost_used + spec.cost_units > plan.max_cost_units
+            ):
+                return f"cost budget exceeded ({plan.max_cost_units} units)"
+            plan.calls_used += 1
+            plan.cost_used += spec.cost_units
+            self._save_plan(plan)
+            return None
+
+    def _select(self, task: PlanTask, exclude: frozenset[str]) -> tuple[AdapterSpec | None, list[str]]:
+        if task.component_id and task.operation_id:
+            key = f"{task.component_id}:{task.operation_id}"
+            spec = self.catalog.specs.get(key)
+            return (spec, [key] if spec else [])
+        shortlist = self.catalog.select(
+            task.capability,
+            kinds=task.kinds,
+            max_cost=task.max_cost,
+            min_quality=task.min_quality,
+            exclude=exclude,
+            shortlist=5,
+        )
+        return (shortlist[0] if shortlist else None, [s.operation_key for s in shortlist])
+
+    def _approval_for(
+        self, *, context: ContextPack, spec: AdapterSpec, arguments: dict[str, Any],
+        resource: str, idempotency_key: str,
+    ) -> str | None:
+        component = self.registry.get(spec.component_id, spec.version)
+        operation = component.operation(spec.operation_id) if component else None
+        needs = bool(
+            operation
+            and (
+                operation.approval_required
+                or operation.side_effect in {SideEffect.EXTERNAL_WRITE, SideEffect.IRREVERSIBLE}
+            )
+        )
+        if not needs:
+            return None
+        if self.gateway.has_attempt(
+            actor_id=self.actor.id,
+            operation_key=spec.operation_key,
+            idempotency_key=idempotency_key,
+        ):
+            return None  # replay path; gateway decides before approval
+        digest = self.gateway.compute_action_digest(
+            actor=self.actor,
+            context=context,
+            component_id=spec.component_id,
+            component_version=spec.version,
+            operation_id=spec.operation_id,
+            resource=resource,
+            arguments=arguments,
+            idempotency_key=idempotency_key,
+        )
+        # Reuse an existing pending/approved request for this exact digest.
+        approval = None
+        for candidate in self.approvals.approvals.values():
+            if candidate.action_digest == digest and candidate.requested_by == self.actor.id and candidate.status in {"pending", "approved"}:
+                approval = candidate
+                break
+        if approval is not None and approval.status == "approved":
+            return approval.id
+        if approval is None:
+            approval = self.approvals.request(
+                action_digest=digest, requested_by=self.actor.id,
+                summary=f"Orchestrated {spec.operation_key} on {resource}",
+            )
+        # A configured approver identity alone is not approval: the
+        # orchestrator must never approve its own request.  Only an
+        # external approval_provider decision (or an approval already
+        # recorded by an external actor) can move it to approved.
+        decision = None
+        if self.approval_provider is not None:
+            decision = self.approval_provider(spec.operation_key, digest)
+        if decision is None:
+            raise ApprovalError(
+                f"approval required; waiting for external approval {approval.id} "
+                f"for action_digest {digest}"
+            )
+        if isinstance(decision, str):
+            chosen = self.approvals.approvals.get(decision)
+            if chosen is None or chosen.action_digest != digest or chosen.status != "approved":
+                raise ApprovalError("external approval provider returned an invalid approval")
+            return chosen.id
+        # Identity returned by the external provider is its decision.
+        self.approvals.approve(approval.id, approver=decision)
+        return approval.id
+
+    def _execute_once(
+        self,
+        plan: Plan,
+        task: PlanTask,
+        root: DelegationGrant,
+        spec: AdapterSpec,
+        arguments: dict[str, Any],
+        *,
+        attempt_number: int,
+        resource: str | None = None,
+        operation_override: tuple[str, str] | None = None,
+        idempotency_suffix: str = "",
+    ) -> dict[str, Any]:
+        component_id, operation_id = operation_override or (spec.component_id, spec.operation_id)
+        operation_key = f"{component_id}:{operation_id}"
+        resource = resource or task.resource
+        # Stable context/idempotency for effects: retries and resumes of a
+        # write reuse the same key, so the gateway replays or blocks an
+        # unknown outcome instead of dispatching a second effect.  Read-only
+        # retries may use a fresh attempt key after a known failure.
+        if idempotency_suffix:
+            idempotency_key = f"{plan.id}:{task.id}{idempotency_suffix}"
+        elif spec.side_effect is SideEffect.READ_ONLY:
+            idempotency_key = f"{plan.id}:{task.id}:{operation_key}:{attempt_number}"
+        else:
+            idempotency_key = f"{plan.id}:{task.id}:effect"
+        context = ContextPack(
+            id=f"ctx-{plan.id}-{task.id}-{operation_key}",
+            goal=task.goal or plan.goal,
+            allowed_operations=frozenset({operation_key}),
+            allowed_resources=(resource,),
+            policy_profile=(
+                "read_only" if spec.side_effect is SideEffect.READ_ONLY else "approved_write"
+            ),
+            risk_level="medium" if spec.side_effect is not SideEffect.READ_ONLY else "low",
+            success_criteria=(f"environment:{task.environment}",),
+        )
+        approval_id = self._approval_for(
+            context=context, spec=spec, arguments=arguments,
+            resource=resource, idempotency_key=idempotency_key,
+        )
+        remaining_root = max(60, int((root.expires_at - utcnow()).total_seconds()))
+        child_ttl = min(900, remaining_root)
+        if task.timeout_seconds:
+            child_ttl = min(remaining_root, max(child_ttl, int(task.timeout_seconds) + 60))
+        budget_units = max(1, int(math.ceil(spec.cost_units)))
+        child = self.authority.issue_child(
+            root, subject=self.actor.id,
+            operations=frozenset({operation_key}), resources=(resource,),
+            scopes=spec.required_scopes, ttl_seconds=child_ttl,
+            max_calls=1, budget_units=budget_units,
+        )
+        child.context_pack_id = context.id
+        if self.store is not None:
+            self.store.save_grant(child)
+        result = self.gateway.execute(
+            actor=self.actor,
+            context=context,
+            grant=child,
+            component_id=component_id,
+            operation_id=operation_id,
+            arguments=arguments,
+            resource=resource,
+            idempotency_key=idempotency_key,
+            approval_id=approval_id,
+            budget_cost=max(1, int(math.ceil(spec.cost_units))),
+        )
+        return dict(result.result)
+
+    def _run_task(
+        self,
+        plan: Plan,
+        task: PlanTask,
+        root: DelegationGrant,
+        dep_results: dict[str, dict[str, Any]],
+    ) -> None:
+        state = self._state(plan, task)
+        if state.status in {"succeeded", "compensated"}:
+            return
+        # Human waiting: poll the check operation through the gateway.
+        if state.status == "waiting_human" and state.human_task_id and state.selected_operation:
+            component_id = state.selected_operation.partition(":")[0]
+            spec = self.catalog.specs.get(f"{component_id}:check_task")
+            if spec is not None:
+                budget_error = self._check_budget(plan, spec)
+                if budget_error:
+                    state.status = "failed"
+                    state.error = scrub_text(f"budget_exceeded: {budget_error}")
+                    self._save_state(state)
+                    return
+                try:
+                    result = self._execute_once(
+                        plan, task, root, spec,
+                        {"human_task_id": state.human_task_id},
+                        attempt_number=state.attempts,
+                        idempotency_suffix=f":poll:{uuid.uuid4().hex[:8]}",
+                    )
+                except Exception as exc:  # noqa: BLE001 - recorded as task error
+                    state.error = scrub_text(f"{type(exc).__name__}: {exc}")[:500]
+                    self._save_state(state)
+                    return
+                result = redact(result)
+                if result.get("task_status") == "completed":
+                    state.status = "succeeded"
+                    state.result = result
+                    state.error = ""
+                elif result.get("task_status") in {"rejected", "expired"}:
+                    state.status = "failed"
+                    state.error = f"human task {result.get('task_status')}"
+                    state.result = result
+                else:
+                    state.result = result
+                self._save_state(state)
+                return
+
+        try:
+            arguments = _resolve_templates(task.arguments, dep_results)
+        except OrchestrationError as exc:
+            state.status = "failed"
+            state.error = str(exc)
+            self._save_state(state)
+            return
+        if not isinstance(arguments, dict):
+            state.status = "failed"
+            state.error = "task arguments must resolve to an object"
+            self._save_state(state)
+            return
+
+        exclude: set[str] = set()
+        # Single-writer per resource for writes; reads run in parallel.
+        spec_peek, _ = self._select(task, frozenset())
+        is_write = spec_peek is not None and spec_peek.side_effect is not SideEffect.READ_ONLY
+        lock = self._resource_lock(task.resource) if is_write else None
+        if lock is not None:
+            lock.acquire()
+        try:
+            with self._lock:
+                self._active += 1
+                self.max_concurrent_observed = max(
+                    self.max_concurrent_observed, self._active
+                )
+            try:
+                self._run_task_attempts(plan, task, root, arguments, state, exclude)
+            finally:
+                with self._lock:
+                    self._active -= 1
+        finally:
+            if lock is not None:
+                lock.release()
+
+    def _run_task_attempts(
+        self,
+        plan: Plan,
+        task: PlanTask,
+        root: DelegationGrant,
+        arguments: dict[str, Any],
+        state: TaskState,
+        exclude: set[str],
+    ) -> None:
+        max_attempts = task.retries + 1
+        # On resume of a running task, re-enter the same attempt number so
+        # the gateway idempotency key is identical (replay or block).
+        start_attempt = state.attempts if state.status == "running" and state.attempts else 1
+        for attempt_number in range(start_attempt, max_attempts + 1):
+            if plan.cancel_requested:
+                state.status = "cancelled"
+                self._save_state(state)
+                return
+            spec, shortlist = self._select(task, frozenset(exclude))
+            state.shortlist = shortlist
+            if spec is None:
+                state.status = "failed"
+                state.error = f"no allowed capability for {task.capability or task.component_id}"
+                self._save_state(state)
+                return
+            budget_error = self._check_budget(plan, spec)
+            if budget_error:
+                state.status = "failed"
+                state.error = f"budget_exceeded: {budget_error}"
+                self._feedback(plan, task, spec, state.error)
+                self._save_state(state)
+                return
+            state.selected_operation = spec.operation_key
+            state.attempts = attempt_number
+            state.status = "running"
+            state.context_id = f"ctx-{plan.id}-{task.id}-{attempt_number}"
+            self._save_state(state)
+            started = time.perf_counter()
+            try:
+                if task.timeout_seconds:
+                    outcome: dict[str, Any] = {}
+                    def call() -> None:
+                        try:
+                            outcome["result"] = self._execute_once(
+                                plan, task, root, spec, arguments,
+                                attempt_number=attempt_number,
+                            )
+                        except BaseException as exc:  # re-raised below if in time
+                            outcome["error"] = exc
+                    thread = threading.Thread(target=call, daemon=True)
+                    thread.start()
+                    thread.join(task.timeout_seconds)
+                    if thread.is_alive():
+                        raise FutureTimeout()
+                    if "error" in outcome:
+                        raise outcome["error"]
+                    result = outcome["result"]
+                else:
+                    result = self._execute_once(
+                        plan, task, root, spec, arguments, attempt_number=attempt_number
+                    )
+            except FutureTimeout:
+                # The underlying call may still land; that is an unknown
+                # outcome, not a clean failure.  Never retry blindly.
+                latency = (time.perf_counter() - started) * 1000
+                self.catalog.record_outcome(
+                    spec.operation_key, success=False, latency_ms=latency, error="timeout"
+                )
+                state.status = "blocked_unknown"
+                state.error = f"task timed out after {task.timeout_seconds}s; outcome unknown"
+                state.latency_ms = latency
+                self._feedback(plan, task, spec, state.error)
+                self._save_state(state)
+                return
+            except (UnknownOutcomeBlocked, UnknownOutcomeError) as exc:
+                latency = (time.perf_counter() - started) * 1000
+                self.catalog.record_outcome(
+                    spec.operation_key, success=False, latency_ms=latency, error=scrub_text(str(exc))
+                )
+                state.status = "blocked_unknown"
+                state.error = scrub_text(str(exc))[:500]
+                state.latency_ms = latency
+                self._feedback(plan, task, spec, state.error)
+                self._save_state(state)
+                return
+            except PolicyDenied as exc:
+                # Policy denial is not retryable and feedback must not
+                # route around it.
+                state.status = "failed"
+                state.error = scrub_text(f"policy denied: {exc}")[:500]
+                self._feedback(plan, task, spec, state.error)
+                self._save_state(state)
+                return
+            except ApprovalError as exc:
+                state.status = "waiting_approval"
+                state.error = scrub_text(str(exc))[:500]
+                self._save_state(state)
+                return
+            except Exception as exc:  # noqa: BLE001
+                latency = (time.perf_counter() - started) * 1000
+                error = scrub_text(f"{type(exc).__name__}: {exc}")[:500]
+                if spec.side_effect is not SideEffect.READ_ONLY:
+                    # A handler error after dispatch may follow a real
+                    # effect.  Switching capability/retrying could repeat
+                    # it, so block for reconciliation with the stable key.
+                    self.catalog.record_outcome(spec.operation_key, success=False, latency_ms=latency, error=error)
+                    self._feedback(plan, task, spec, error)
+                    state.status = "blocked_unknown"
+                    state.error = error
+                    state.latency_ms = latency
+                    self._save_state(state)
+                    return
+                self.catalog.record_outcome(
+                    spec.operation_key, success=False, latency_ms=latency, error=error
+                )
+                self._feedback(plan, task, spec, error)
+                state.error = error
+                state.latency_ms = latency
+                exclude.add(spec.operation_key)
+                if attempt_number < max_attempts:
+                    state.status = "pending"
+                    self._save_state(state)
+                    continue
+                state.status = "failed"
+                self._save_state(state)
+                return
+
+            latency = (time.perf_counter() - started) * 1000
+            self.catalog.record_outcome(
+                spec.operation_key, success=True, latency_ms=latency
+            )
+            state.latency_ms = latency
+            state.result = redact(result)
+            state.error = ""
+            if (
+                result.get("status") == "pending"
+                and result.get("human_task_id")
+                and spec.operation_id == "assign_task"
+            ):
+                state.status = "waiting_human"
+                state.human_task_id = str(result["human_task_id"])
+            else:
+                state.status = "succeeded"
+            self._save_state(state)
+            return
+
+    def _feedback(self, plan: Plan, task: PlanTask, spec: AdapterSpec, error: str) -> None:
+        with self._lock:
+            plan.feedback.append(
+                {
+                    "task_id": task.id,
+                    "operation": spec.operation_key,
+                    "error": scrub_text(error)[:300],
+                    "at": utcnow().isoformat(),
+                    "effect": "re-rank selection and annotate next context; policy unchanged",
+                }
+            )
+            self._save_plan(plan)
+
+    def _compensate(self, plan: Plan, root: DelegationGrant) -> None:
+        """Compensate succeeded reversible tasks in reverse dependency order."""
+        order = {task.id: index for index, task in enumerate(plan.tasks)}
+        succeeded = [
+            task
+            for task in plan.tasks
+            if self._state(plan, task).status == "succeeded" and task.compensation
+        ]
+        for task in sorted(succeeded, key=lambda t: order[t.id], reverse=True):
+            state = self._state(plan, task)
+            comp = task.compensation or {}
+            component_id = str(comp.get("component_id", ""))
+            operation_id = str(comp.get("operation_id", ""))
+            spec = self.catalog.specs.get(f"{component_id}:{operation_id}")
+            if spec is None:
+                continue
+            results = {
+                t.id: (self._state(plan, t).result or {}) for t in plan.tasks
+            }
+            budget_error = self._check_budget(plan, spec)
+            if budget_error:
+                state.error = scrub_text(f"compensation budget_exceeded: {budget_error}")
+                self._save_state(state)
+                continue
+            try:
+                arguments = _resolve_templates(comp.get("arguments", {}), results)
+                result = self._execute_once(
+                    plan, task, root, spec, arguments,
+                    attempt_number=state.attempts,
+                    resource=str(comp.get("resource", task.resource)),
+                    idempotency_suffix=":compensate",
+                )
+            except Exception as exc:  # noqa: BLE001
+                state.error = scrub_text(f"compensation failed: {type(exc).__name__}: {exc}")[:500]
+                self._save_state(state)
+                continue
+            state.status = "compensated"
+            state.result = {**(state.result or {}), "compensation": redact(result)}
+            self._save_state(state)
+
+    # -- workflow adapter ---------------------------------------------------
+    def workflow_handler(self, subplan: Plan) -> Callable[[dict[str, Any]], dict[str, Any]]:
+        """A workflow component whose steps are a governed sub-DAG.
+
+        Every sub-step still executes through the gateway; the workflow
+        adapter itself holds no tool handles.
+        """
+
+        def run_workflow(arguments: dict[str, Any]) -> dict[str, Any]:
+            plan = Plan(
+                id=f"{subplan.id}-{uuid.uuid4().hex[:8]}",
+                goal=subplan.goal,
+                tasks=subplan.tasks,
+                max_parallel=subplan.max_parallel,
+                max_calls=subplan.max_calls,
+                max_cost_units=subplan.max_cost_units,
+                max_seconds=subplan.max_seconds,
+            )
+            self.submit(plan)
+            status = self.run(plan.id)
+            if status["status"] != "succeeded":
+                raise OrchestrationError(
+                    f"workflow {subplan.id} ended {status['status']}"
+                )
+            return {
+                "workflow": subplan.id,
+                "status": status["status"],
+                "tasks": {
+                    task["task_id"]: task["result"] for task in status["tasks"]
+                },
+                "input": redact(arguments),
+            }
+
+        return run_workflow

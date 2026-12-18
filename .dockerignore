@@ -1,0 +1,9 @@
+.git
+__pycache__
+*.pyc
+*.db
+*.db-*
+.env
+*.secret
+capabilities/quarantine/*
+!capabilities/quarantine/.gitkeep

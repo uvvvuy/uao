@@ -1,0 +1,28 @@
+[Unit]
+Description=UAO worker %i (single-host queue, lease/fencing)
+After=network.target uao.service
+
+[Service]
+Type=simple
+User=uao
+Group=uao
+WorkingDirectory=/opt/uao
+EnvironmentFile=/etc/uao/uao.env
+Environment=PYTHONPATH=/opt/uao/src
+ExecStart=/usr/bin/python3 -m uao worker --queue /var/lib/uao/uao-queue.db --worker-id worker-%i
+Restart=on-failure
+RestartSec=5
+MemoryMax=512M
+CPUQuota=100%
+TasksMax=256
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/uao
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

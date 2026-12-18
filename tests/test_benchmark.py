@@ -12,7 +12,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from uao.benchmark import MAX_ITERATIONS, REFERENCE_TASKS, percentile, run_benchmark
+from unittest import mock
+
+from uao import benchmark as benchmark_module
+from uao.benchmark import (
+    MAX_ITERATIONS,
+    REFERENCE_TASKS,
+    _TaskAccumulator,
+    percentile,
+    run_benchmark,
+)
 from uao.cli import main as cli_main
 from uao.errors import ValidationError
 
@@ -55,6 +64,12 @@ class BenchmarkReportTests(unittest.TestCase):
         self.assertEqual(totals["task_runs"], self.iterations * len(REFERENCE_TASKS))
         self.assertEqual(totals["success_rate"], 1.0)
         self.assertTrue(totals["audit_chain_valid"])
+        self.assertTrue(self.report["ok"])
+        self.assertEqual(self.report["verdict"], "pass")
+        self.assertEqual(
+            self.report["config"]["approval_mode"],
+            "simulated_local_auto_approval")
+        self.assertFalse(self.report["config"]["real_human_approval"])
 
     def test_replay_and_denial_create_no_attempt_and_no_note(self):
         # Per iteration exactly three gateway attempts may exist: the read,
@@ -128,6 +143,34 @@ class BenchmarkReportTests(unittest.TestCase):
             with self.subTest(iterations=bad):
                 with self.assertRaises(ValidationError):
                     run_benchmark(bad)
+
+
+    def test_corrupt_audit_chain_fails_benchmark(self):
+        real_build = benchmark_module.build_demo_system
+
+        def build_with_bad_audit(state_path=None, **kwargs):
+            system = real_build(state_path, **kwargs)
+            system.audit.verify = lambda: False  # type: ignore[method-assign]
+            return system
+
+        with mock.patch.object(
+            benchmark_module, "build_demo_system", build_with_bad_audit
+        ):
+            report = run_benchmark(1)
+        self.assertEqual(report["totals"]["failures"], 0)
+        self.assertFalse(report["totals"]["audit_chain_valid"])
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["verdict"], "fail")
+
+    def test_task_errors_are_scrubbed(self):
+        acc = _TaskAccumulator(REFERENCE_TASKS[0])
+        acc.record(
+            duration_ms=1.0, success=False, attempts_delta=0, audit_delta=0,
+            error="provider failed sk-abcdefgh12345678 Bearer abcdefgh12345678",
+        )
+        blob = json.dumps(acc.summary())
+        self.assertNotIn("sk-abcdefgh12345678", blob)
+        self.assertNotIn("Bearer abcdefgh12345678", blob)
 
 
 class BenchmarkCliTests(unittest.TestCase):
