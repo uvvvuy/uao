@@ -39,3 +39,7 @@ class UnknownOutcomeBlocked(UAOError):
 
 class UnknownOutcomeError(UAOError):
     """Handlers raise this when an effect may or may not have happened."""
+
+
+class StorageError(UAOError):
+    """Durable state is corrupt, unsupported, locked, or cannot be written."""

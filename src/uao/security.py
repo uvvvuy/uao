@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .canonical import digest, redact
-from .errors import ApprovalError, AuthorizationError, ValidationError
+from .errors import ApprovalError, AuthorizationError, StorageError, ValidationError
 from .models import ContextPack, Identity, LifecycleState, Operation, SideEffect, utcnow
 from .registry import CapabilityRegistry
 
@@ -76,8 +76,12 @@ class DelegationGrant:
 class DelegationAuthority:
     """Issues root grants and strictly narrower child grants."""
 
-    def __init__(self) -> None:
+    def __init__(self, store: Any | None = None) -> None:
+        self.store = store
         self.grants: dict[str, DelegationGrant] = {}
+        if store is not None:
+            for grant in store.load_grants():
+                self.grants[grant.id] = grant
 
     def issue_root(
         self,
@@ -112,6 +116,8 @@ class DelegationAuthority:
             context_pack_id=context_pack_id,
             budget_units=budget_units,
         )
+        if self.store is not None:
+            self.store.save_grant(grant)
         self.grants[grant.id] = grant
         return grant
 
@@ -160,6 +166,8 @@ class DelegationAuthority:
             parent_grant_id=parent.id,
             budget_units=budget_units,
         )
+        if self.store is not None:
+            self.store.save_grant(child)
         self.grants[child.id] = child
         return child
 
@@ -167,7 +175,14 @@ class DelegationAuthority:
         grant = self.grants.get(grant_id)
         if grant is None:
             raise AuthorizationError("unknown grant")
+        previous = grant.status
         grant.status = "revoked"
+        if self.store is not None:
+            try:
+                self.store.save_grant(grant)
+            except Exception:
+                grant.status = previous
+                raise
 
 
 @dataclass(frozen=True)
@@ -269,8 +284,12 @@ class Approval:
 
 
 class ApprovalStore:
-    def __init__(self) -> None:
+    def __init__(self, store: Any | None = None) -> None:
+        self.store = store
         self.approvals: dict[str, Approval] = {}
+        if store is not None:
+            for approval in store.load_approvals():
+                self.approvals[approval.id] = approval
 
     def request(
         self, *, action_digest: str, requested_by: str, summary: str, ttl_seconds: int = 900
@@ -284,6 +303,8 @@ class ApprovalStore:
             summary=summary,
             expires_at=utcnow() + timedelta(seconds=ttl_seconds),
         )
+        if self.store is not None:
+            self.store.save_approval(approval)
         self.approvals[approval.id] = approval
         return approval
 
@@ -297,8 +318,15 @@ class ApprovalStore:
             raise ApprovalError("self-approval is forbidden")
         if approver.kind not in {"user", "human"}:
             raise ApprovalError("only a human/user identity may approve")
+        previous_approver, previous_status = approval.approver, approval.status
         approval.approver = approver.id
         approval.status = "approved"
+        if self.store is not None:
+            try:
+                self.store.save_approval(approval)
+            except Exception:
+                approval.approver, approval.status = previous_approver, previous_status
+                raise
         return approval
 
     def consume(self, approval_id: str, *, action_digest: str) -> Approval:
@@ -309,8 +337,17 @@ class ApprovalStore:
             raise ApprovalError("approval expired")
         if approval.action_digest != action_digest:
             raise ApprovalError("approval digest does not match this exact action")
+        previous_status, previous_consumed = approval.status, approval.consumed_at
         approval.status = "consumed"
         approval.consumed_at = utcnow()
+        if self.store is not None:
+            try:
+                # Conditional update: a consumed approval can never be
+                # consumed again, including after a restart.
+                self.store.consume_approval_row(approval)
+            except Exception:
+                approval.status, approval.consumed_at = previous_status, previous_consumed
+                raise
         return approval
 
     def _get(self, approval_id: str) -> Approval:
@@ -333,10 +370,19 @@ class AuditEvent:
 
 
 class AuditLog:
-    """Append-only in-memory hash chain. Payloads are redacted before hashing."""
+    """Append-only hash chain. Payloads are redacted before hashing.
 
-    def __init__(self) -> None:
+    With a durable store, existing events are loaded and the chain is
+    verified before the log is usable; a tampered chain fails closed.
+    """
+
+    def __init__(self, store: Any | None = None) -> None:
+        self.store = store
         self.events: list[AuditEvent] = []
+        if store is not None:
+            self.events = store.load_audit_events()
+            if not self.verify():
+                raise StorageError("audit hash chain verification failed; refusing to open")
 
     def append(
         self, event_type: str, *, actor: str, subject: str, payload: dict[str, Any]
@@ -366,6 +412,8 @@ class AuditLog:
             event_digest=event_digest,
             occurred_at=occurred_at,
         )
+        if self.store is not None:
+            self.store.append_audit_event(event)
         self.events.append(event)
         return event
 

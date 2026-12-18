@@ -1,8 +1,9 @@
-"""In-memory capability registry with v0.4 counting rules."""
+"""Capability registry with v0.4 counting rules, optionally durable."""
 
 from __future__ import annotations
 
 from collections import Counter
+from typing import Any
 
 from .errors import RegistryError
 from .models import (
@@ -18,15 +19,31 @@ from .models import (
 
 
 class CapabilityRegistry:
-    def __init__(self) -> None:
+    def __init__(self, store: Any | None = None) -> None:
+        self.store = store
         self.providers: dict[str, Provider] = {}
         self.components: dict[tuple[str, str], Component] = {}
         self.deployments: dict[str, Deployment] = {}
         self.endpoints: dict[str, Endpoint] = {}
         self.claims: dict[str, CapabilityClaim] = {}
         self.credential_refs: dict[str, CredentialRef] = {}
+        if store is not None:
+            for provider in store.load_providers():
+                self.providers[provider.id] = provider
+            for component in store.load_components():
+                self.components[component.registry_key] = component
+            for deployment in store.load_deployments():
+                self.deployments[deployment.id] = deployment
+            for endpoint in store.load_endpoints():
+                self.endpoints[endpoint.id] = endpoint
+            for claim in store.load_claims():
+                self.claims[claim.id] = claim
+            for credential in store.load_credential_refs():
+                self.credential_refs[credential.id] = credential
 
     def add_provider(self, provider: Provider) -> Provider:
+        if self.store is not None:
+            self.store.save_provider(provider)
         self.providers[provider.id] = provider
         return provider
 
@@ -35,6 +52,8 @@ class CapabilityRegistry:
             raise RegistryError(
                 f"component already registered: {component.id}@{component.version}"
             )
+        if self.store is not None:
+            self.store.save_component(component)
         self.components[component.registry_key] = component
         return component
 
@@ -58,7 +77,16 @@ class CapabilityRegistry:
         component = self.get(component_id, version)
         if component is None:
             raise RegistryError(f"unknown component: {component_id}")
+        previous_state = component.state
+        previous_history = list(component.history)
         component.transition(target, actor=actor, reason=reason)
+        if self.store is not None:
+            try:
+                self.store.save_component(component)
+            except Exception:
+                component.state = previous_state
+                component.history = previous_history
+                raise
         return component
 
     def promote_to_enabled(self, component_id: str, *, actor: str, version: str | None = None) -> Component:
@@ -76,19 +104,32 @@ class CapabilityRegistry:
         ]
         if component.state not in chain:
             raise RegistryError(f"cannot promote component from {component.state.value}")
+        previous_state = component.state
+        previous_history = list(component.history)
         for target in chain[chain.index(component.state) + 1 :]:
             component.transition(target, actor=actor, reason="local walking skeleton gate")
+        if self.store is not None and component.state is not previous_state:
+            try:
+                self.store.save_component(component)
+            except Exception:
+                component.state = previous_state
+                component.history = previous_history
+                raise
         return component
 
     def add_deployment(self, deployment: Deployment) -> Deployment:
         if (deployment.component_id, deployment.component_version) not in self.components:
             raise RegistryError("deployment references an unregistered component version")
+        if self.store is not None:
+            self.store.save_deployment(deployment)
         self.deployments[deployment.id] = deployment
         return deployment
 
     def add_endpoint(self, endpoint: Endpoint) -> Endpoint:
         if endpoint.deployment_id not in self.deployments:
             raise RegistryError("endpoint references an unknown deployment")
+        if self.store is not None:
+            self.store.save_endpoint(endpoint)
         self.endpoints[endpoint.id] = endpoint
         return endpoint
 
@@ -96,10 +137,14 @@ class CapabilityRegistry:
         component = self.get(claim.component_id, claim.component_version)
         if component is None or component.operation(claim.operation_id) is None:
             raise RegistryError("capability claim references an unknown operation")
+        if self.store is not None:
+            self.store.save_claim(claim)
         self.claims[claim.id] = claim
         return claim
 
     def add_credential_ref(self, credential: CredentialRef) -> CredentialRef:
+        if self.store is not None:
+            self.store.save_credential_ref(credential)
         self.credential_refs[credential.id] = credential
         return credential
 

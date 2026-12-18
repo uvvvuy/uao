@@ -9,3 +9,7 @@ build/
 *.secret
 capabilities/quarantine/*
 !capabilities/quarantine/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+*.db.lock

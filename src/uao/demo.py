@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .gateway import GatewayResult, ToolGateway
@@ -17,14 +18,22 @@ from .models import (
 )
 from .registry import CapabilityRegistry
 from .security import ApprovalStore, AuditLog, DelegationAuthority, DelegationGrant
+from .storage import SQLiteStore
 
 
 class NoteStore:
-    """Tiny in-memory store behind the demo tools."""
+    """Tiny store behind the demo tools; durable when given a SQLite store."""
 
-    def __init__(self) -> None:
-        self.notes: dict[str, str] = {"welcome": "UAO walking skeleton is alive."}
-        self._counter = 0
+    def __init__(self, store: SQLiteStore | None = None) -> None:
+        self.store = store
+        if store is not None:
+            self.notes, self._counter = store.load_demo_notes()
+            if "welcome" not in self.notes:
+                self.notes["welcome"] = "UAO walking skeleton is alive."
+                store.save_demo_note("welcome", self.notes["welcome"], self._counter)
+        else:
+            self.notes = {"welcome": "UAO walking skeleton is alive."}
+            self._counter = 0
 
     def read(self, arguments: dict[str, Any]) -> dict[str, Any]:
         note_id = str(arguments.get("note_id", "welcome"))
@@ -38,12 +47,22 @@ class NoteStore:
             raise ValueError("text is required")
         self._counter += 1
         note_id = f"note-{self._counter}"
+        if self.store is not None:
+            try:
+                self.store.save_demo_note(note_id, text, self._counter)
+            except Exception:
+                self._counter -= 1
+                raise
         self.notes[note_id] = text
         return {"note_id": note_id, "text": text, "rollback": {"delete": note_id}}
 
     def rollback(self, arguments: dict[str, Any]) -> dict[str, Any]:
         note_id = str(arguments.get("note_id", ""))
-        existed = self.notes.pop(note_id, None) is not None
+        if self.store is not None:
+            existed = self.store.delete_demo_note(note_id)
+            self.notes.pop(note_id, None)
+        else:
+            existed = self.notes.pop(note_id, None) is not None
         return {"note_id": note_id, "rolled_back": existed}
 
 
@@ -62,11 +81,22 @@ class DemoSystem:
     write_shell: FunctionalShell
     read_grant: DelegationGrant
     write_grant: DelegationGrant
+    state_store: SQLiteStore | None = None
+
+    def close(self) -> None:
+        if self.state_store is not None:
+            self.state_store.close()
 
 
-def build_demo_system() -> DemoSystem:
-    registry = CapabilityRegistry()
-    store = NoteStore()
+def build_demo_system(
+    state_path: str | Path | None = None,
+    *,
+    store: SQLiteStore | None = None,
+) -> DemoSystem:
+    if store is None and state_path is not None:
+        store = SQLiteStore(state_path)
+    registry = CapabilityRegistry(store)
+    note_store = NoteStore(store)
 
     agent_component = Component(
         id="uao.demo-agent",
@@ -117,15 +147,21 @@ def build_demo_system() -> DemoSystem:
         ),
     )
     for component in (agent_component, read_tool, write_tool):
-        registry.register(component)
-        registry.promote_to_enabled(component.id, actor="local-bootstrap")
+        existing = registry.get(component.id, component.version)
+        if existing is None:
+            registry.register(component)
+            existing = component
+        if existing.state.value != "ENABLED":
+            registry.promote_to_enabled(
+                existing.id, actor="local-bootstrap", version=existing.version
+            )
 
-    approvals = ApprovalStore()
-    audit = AuditLog()
-    gateway = ToolGateway(registry, approvals=approvals, audit=audit)
-    gateway.register_handler("uao.notes-reader:read_note", store.read)
-    gateway.register_handler("uao.notes-writer:write_note", store.write)
-    gateway.register_handler("uao.notes-writer:rollback_note", store.rollback)
+    approvals = ApprovalStore(store)
+    audit = AuditLog(store)
+    gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
+    gateway.register_handler("uao.notes-reader:read_note", note_store.read)
+    gateway.register_handler("uao.notes-writer:write_note", note_store.write)
+    gateway.register_handler("uao.notes-writer:rollback_note", note_store.rollback)
 
     owner = Identity(id="vooo", kind="user")
     approver = Identity(id="human-approver", kind="human")
@@ -151,33 +187,57 @@ def build_demo_system() -> DemoSystem:
         success_criteria=("note written once", "rollback possible"),
     )
 
-    authority = DelegationAuthority()
-    root = authority.issue_root(
-        issuer=owner,
-        subject=agent.id,
-        operations=frozenset(
-            {"uao.notes-reader:read_note", "uao.notes-writer:write_note", "uao.notes-writer:rollback_note"}
-        ),
-        resources=("notes/*",),
-        max_calls=50,
-        depth_remaining=2,
-    )
-    read_grant = authority.issue_child(
-        root,
-        subject=agent.id,
-        operations=frozenset({"uao.notes-reader:read_note"}),
-        resources=("notes/*",),
-        max_calls=10,
-    )
-    write_grant = authority.issue_child(
-        root,
-        subject=agent.id,
-        operations=frozenset(
-            {"uao.notes-reader:read_note", "uao.notes-writer:write_note", "uao.notes-writer:rollback_note"}
-        ),
-        resources=("notes/*",),
-        max_calls=10,
-    )
+    authority = DelegationAuthority(store)
+
+    def reusable_grant(context_id: str) -> DelegationGrant | None:
+        candidates = [
+            grant
+            for grant in authority.grants.values()
+            if grant.context_pack_id == context_id
+            and grant.subject == agent.id
+            and grant.status == "active"
+            and not grant.is_expired()
+            and grant.calls_used < grant.max_calls
+        ]
+        return max(candidates, key=lambda grant: grant.expires_at, default=None)
+
+    read_grant = reusable_grant(read_context.id)
+    write_grant = reusable_grant(write_context.id)
+    if read_grant is None or write_grant is None:
+        root = authority.issue_root(
+            issuer=owner,
+            subject=agent.id,
+            operations=frozenset(
+                {"uao.notes-reader:read_note", "uao.notes-writer:write_note", "uao.notes-writer:rollback_note"}
+            ),
+            resources=("notes/*",),
+            max_calls=500,
+            depth_remaining=2,
+        )
+        if read_grant is None:
+            read_grant = authority.issue_child(
+                root,
+                subject=agent.id,
+                operations=frozenset({"uao.notes-reader:read_note"}),
+                resources=("notes/*",),
+                max_calls=200,
+            )
+            read_grant.context_pack_id = read_context.id
+            if store is not None:
+                store.save_grant(read_grant)
+        if write_grant is None:
+            write_grant = authority.issue_child(
+                root,
+                subject=agent.id,
+                operations=frozenset(
+                    {"uao.notes-reader:read_note", "uao.notes-writer:write_note", "uao.notes-writer:rollback_note"}
+                ),
+                resources=("notes/*",),
+                max_calls=200,
+            )
+            write_grant.context_pack_id = write_context.id
+            if store is not None:
+                store.save_grant(write_grant)
 
     return DemoSystem(
         registry=registry,
@@ -185,7 +245,7 @@ def build_demo_system() -> DemoSystem:
         authority=authority,
         approvals=approvals,
         audit=audit,
-        store=store,
+        store=note_store,
         owner=owner,
         approver=approver,
         agent=agent,
@@ -193,6 +253,7 @@ def build_demo_system() -> DemoSystem:
         write_shell=FunctionalShell("writer", write_context, role="builder"),
         read_grant=read_grant,
         write_grant=write_grant,
+        state_store=store,
     )
 
 
@@ -221,6 +282,24 @@ class DemoAgent:
         resource = "notes/new"
         component = s.registry.get("uao.notes-writer")
         assert component is not None
+        if s.gateway.has_attempt(
+            actor_id=s.agent.id,
+            operation_key="uao.notes-writer:write_note",
+            idempotency_key=idempotency_key,
+        ):
+            # Replay/conflict/unknown handling happens in the gateway
+            # before policy or approval, so no fresh approval is created
+            # for an already-recorded effect.
+            return s.gateway.execute(
+                actor=s.agent,
+                context=s.write_shell.context,
+                grant=s.write_grant,
+                component_id="uao.notes-writer",
+                operation_id="write_note",
+                arguments=arguments,
+                resource=resource,
+                idempotency_key=idempotency_key,
+            )
         action_digest = s.gateway.compute_action_digest(
             actor=s.agent,
             context=s.write_shell.context,
@@ -250,19 +329,28 @@ class DemoAgent:
         )
 
 
-def run_demo() -> dict[str, Any]:
-    system = build_demo_system()
-    agent = DemoAgent(system)
-    read = agent.read_welcome()
-    write = agent.write_note("First note written through the UAO gateway.")
-    replay = agent.read_welcome()
-    return {
-        "counts": system.registry.counts(),
-        "read": read.result,
-        "write": write.result,
-        "read_replayed_without_duplicate_effect": replay.replayed,
-        "audit_events": len(system.audit.events),
-        "audit_chain_valid": system.audit.verify(),
-        "shells": [system.read_shell.name, system.write_shell.name],
-        "note": "Same fixed core and gateway; only the context pack / functional shell changed.",
-    }
+def run_demo(state_path: str | Path | None = None) -> dict[str, Any]:
+    system = build_demo_system(state_path)
+    try:
+        agent = DemoAgent(system)
+        read = agent.read_welcome()
+        write = agent.write_note("First note written through the UAO gateway.")
+        replay = agent.read_welcome()
+        result: dict[str, Any] = {
+            "counts": system.registry.counts(),
+            "read": read.result,
+            "write": write.result,
+            "read_replayed": read.replayed,
+            "write_replayed": write.replayed,
+            "read_replayed_without_duplicate_effect": replay.replayed,
+            "audit_events": len(system.audit.events),
+            "audit_chain_valid": system.audit.verify(),
+            "shells": [system.read_shell.name, system.write_shell.name],
+            "note": "Same fixed core and gateway; only the context pack / functional shell changed.",
+        }
+        if system.state_store is not None:
+            result["persistent_state"] = system.state_store.summary()
+            result["demo_notes"] = len(system.state_store.load_demo_notes()[0])
+        return result
+    finally:
+        system.close()

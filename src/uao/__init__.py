@@ -10,7 +10,9 @@ from .demo import DemoAgent, build_demo_system, run_demo
 from .gateway import ToolGateway
 from .models import Component, ComponentKind, ContextPack, FunctionalShell, Identity, LifecycleState
 from .registry import CapabilityRegistry
+from .errors import StorageError
 from .security import ApprovalStore, AuditLog, DelegationAuthority, PolicyEngine
+from .storage import SQLiteStore
 
 __version__ = "0.1.0"
 
@@ -27,6 +29,8 @@ __all__ = [
     "Identity",
     "LifecycleState",
     "PolicyEngine",
+    "SQLiteStore",
+    "StorageError",
     "ToolGateway",
     "build_demo_system",
     "run_demo",

@@ -41,6 +41,11 @@ def _normalise(value: Any) -> Any:
     return value
 
 
+def jsonable(value: Any) -> Any:
+    """Return a deterministic JSON-compatible copy of a value."""
+    return _normalise(value)
+
+
 def canonical_json(value: Any) -> str:
     """Return deterministic JSON suitable for digesting."""
     return json.dumps(

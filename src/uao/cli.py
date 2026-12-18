@@ -9,7 +9,9 @@ from pathlib import Path
 
 from .demo import build_demo_system, run_demo
 from .inbox import discover_inbox, load_manifest, validate_manifest
+from .errors import StorageError
 from .registry import CapabilityRegistry
+from .storage import SQLiteStore
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -22,7 +24,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="uao", description="UAO walking skeleton")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("demo", help="run the end-to-end local demo")
+    demo = sub.add_parser("demo", help="run the end-to-end local demo")
+    demo.add_argument(
+        "--state",
+        help="SQLite state path; repeated runs replay recorded effects instead of repeating them",
+    )
+    status = sub.add_parser("status", help="show durable state without opening a writer")
+    status.add_argument("--state", required=True, help="SQLite state path")
     sub.add_parser("list-capabilities", help="list demo components and quarantined inbox items")
 
     validate = sub.add_parser("validate-manifest", help="validate one manifest without executing it")
@@ -34,8 +42,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "demo":
-        _print(run_demo())
+        try:
+            _print(run_demo(args.state))
+        except StorageError as exc:
+            _print({"valid": False, "errors": [str(exc)]})
+            return 1
         return 0
+
+    if args.command == "status":
+        try:
+            with SQLiteStore(args.state, read_only=True) as store:
+                summary = store.summary()
+        except StorageError as exc:
+            _print({"valid": False, "errors": [str(exc)]})
+            return 1
+        _print(summary)
+        return 0 if summary["audit_chain_valid"] else 1
 
     if args.command == "validate-manifest":
         path = Path(args.path)
