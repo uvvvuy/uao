@@ -1,0 +1,749 @@
+[
+  {
+    "contract": "approval",
+    "why": "approved decision without signature",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "approval_id": "approval-0001",
+      "task_id": "task-0000001",
+      "workflow_id": "workflow-001",
+      "requested_by": {
+        "actor_type": "agent",
+        "actor_id": "agent-1"
+      },
+      "approver": {
+        "actor_type": "human_approver",
+        "actor_id": "human-1"
+      },
+      "decision": "approved",
+      "capability_id": "org.example.tool",
+      "operation_id": "run_tool",
+      "action_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "action_summary": "Run the declared tool operation once.",
+      "resources": [
+        "notes/welcome"
+      ],
+      "scope": {
+        "single_use": true,
+        "valid_from": "2026-12-18T20:00:00Z",
+        "expires_at": "2026-12-19T20:00:00Z",
+        "max_cost_microunits": 0,
+        "currency": null
+      },
+      "reason": "Reviewed and approved.",
+      "requested_at": "2026-12-18T20:00:00Z",
+      "decided_at": "2026-12-18T20:00:00Z",
+      "signature_ref": null,
+      "capability_version": "1.0.0",
+      "capability_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tool_call_attempt_id": "attempt-0001",
+      "approval_mode": "single_human",
+      "second_approver": null,
+      "destinations": [],
+      "canonicalization": "uao-canonical-json-v1",
+      "consumption": null
+    }
+  },
+  {
+    "contract": "capability-link",
+    "why": "unknown link state",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "link_id": "link-0000001",
+      "capability_id": "org.example.tool",
+      "capability_version": "1.0.0",
+      "manifest_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "link_method": "drop_folder",
+      "source_ref": "inbox:tool.json",
+      "state": "enabled",
+      "requested_scopes": [],
+      "granted_scopes": [],
+      "credential_refs": [],
+      "adapter_digest": null,
+      "checks": {
+        "manifest_valid": "passed",
+        "security_scan": "pending",
+        "license_or_terms": "passed",
+        "contract_tests": "pending",
+        "sandbox_test": "pending"
+      },
+      "registered_by": {
+        "actor_type": "user",
+        "actor_id": "submitter-1"
+      },
+      "registered_at": "2026-12-18T20:00:00Z",
+      "review_due_at": null
+    }
+  },
+  {
+    "contract": "capability-manifest",
+    "why": "self-declared approved lifecycle",
+    "instance": {
+      "manifest_version": "3.0",
+      "capability_id": "org.example.research-agent",
+      "name": "Research Agent",
+      "description": "Example research agent manifest; registration is not trust or enablement.",
+      "kind": "agent",
+      "tags": [
+        "research",
+        "agent"
+      ],
+      "version": "1.0.0",
+      "publisher": "Example Organization",
+      "owner": "team-agents",
+      "source": {
+        "type": "git",
+        "openness": "open_source",
+        "repository": "https://example.invalid/normalizer.git",
+        "revision": "0123456789abcdef0123456789abcdef01234567",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "license": {
+        "spdx_id": "Apache-2.0",
+        "obligations_reviewed": true,
+        "commercial_use": "allowed",
+        "redistribution": "allowed"
+      },
+      "provenance": {
+        "artifact_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "signed": false,
+        "sbom_available": false
+      },
+      "connection": {
+        "transport": "stdio",
+        "entrypoint": {
+          "command": [
+            "/app/bin/normalizer"
+          ]
+        },
+        "auth": {
+          "type": "none",
+          "secret_refs": []
+        }
+      },
+      "operations": [
+        {
+          "operation_id": "research",
+          "name": "Research a question",
+          "description": "Research one question and return cited findings.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "question"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "maxLength": 4000
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "answer"
+            ],
+            "properties": {
+              "answer": {
+                "type": "string"
+              }
+            }
+          },
+          "side_effect": "read_only",
+          "idempotency": "idempotent",
+          "idempotency_key_required": false,
+          "reversibility": "not_applicable",
+          "approval": "none",
+          "permissions": {
+            "scopes": [],
+            "resources": [],
+            "data_classes": [
+              "internal"
+            ]
+          },
+          "timeout_seconds": 15,
+          "max_retries": 1
+        }
+      ],
+      "runtime": {
+        "isolation": "container",
+        "network": {
+          "egress": "deny",
+          "allowed_hosts": [],
+          "ingress": "deny"
+        },
+        "filesystem": {
+          "read_paths": [
+            "/workspace/input"
+          ],
+          "write_paths": []
+        },
+        "secrets": {
+          "secret_refs": [],
+          "delivery": "none"
+        },
+        "resources": {
+          "cpu_millicores": 500,
+          "memory_mb": 256,
+          "disk_mb": 128,
+          "gpu_count": 0,
+          "max_concurrency": 8
+        }
+      },
+      "data_handling": {
+        "classification": "internal",
+        "stores_data": false,
+        "retention_days": null,
+        "trains_on_data": false,
+        "deletion_supported": true,
+        "regions": [],
+        "subprocessors": []
+      },
+      "cost": {
+        "model": "internal",
+        "currency": null,
+        "estimated_cost_per_call_microunits": 0,
+        "monthly_budget_cap_microunits": null
+      },
+      "limits": {
+        "max_input_bytes": 1048576,
+        "max_output_bytes": 1048576,
+        "max_calls_per_minute": 600,
+        "max_concurrent_calls": 8,
+        "max_timeout_seconds": 15
+      },
+      "dependencies": [],
+      "risk_class": "low",
+      "lifecycle": {
+        "status": "approved",
+        "approved_at": "2026-12-18T20:00:00Z",
+        "review_due_at": "2026-12-19T20:00:00Z"
+      },
+      "healthcheck": {
+        "type": "command",
+        "interval_seconds": 60
+      },
+      "agent_profile": {
+        "model_capability_id": "org.example.model",
+        "instruction_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "max_delegation_depth": 2,
+        "max_subtasks": 8,
+        "allowed_capability_ids": [
+          "org.example.text-normalizer"
+        ]
+      }
+    }
+  },
+  {
+    "contract": "capability-manifest",
+    "why": "unisolated unrestricted network",
+    "instance": {
+      "manifest_version": "3.0",
+      "capability_id": "org.example.research-agent",
+      "name": "Research Agent",
+      "description": "Example research agent manifest; registration is not trust or enablement.",
+      "kind": "agent",
+      "tags": [
+        "research",
+        "agent"
+      ],
+      "version": "1.0.0",
+      "publisher": "Example Organization",
+      "owner": "team-agents",
+      "source": {
+        "type": "git",
+        "openness": "open_source",
+        "repository": "https://example.invalid/normalizer.git",
+        "revision": "0123456789abcdef0123456789abcdef01234567",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "license": {
+        "spdx_id": "Apache-2.0",
+        "obligations_reviewed": true,
+        "commercial_use": "allowed",
+        "redistribution": "allowed"
+      },
+      "provenance": {
+        "artifact_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "signed": false,
+        "sbom_available": false
+      },
+      "connection": {
+        "transport": "stdio",
+        "entrypoint": {
+          "command": [
+            "/app/bin/normalizer"
+          ]
+        },
+        "auth": {
+          "type": "none",
+          "secret_refs": []
+        }
+      },
+      "operations": [
+        {
+          "operation_id": "research",
+          "name": "Research a question",
+          "description": "Research one question and return cited findings.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "question"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "maxLength": 4000
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "answer"
+            ],
+            "properties": {
+              "answer": {
+                "type": "string"
+              }
+            }
+          },
+          "side_effect": "read_only",
+          "idempotency": "idempotent",
+          "idempotency_key_required": false,
+          "reversibility": "not_applicable",
+          "approval": "none",
+          "permissions": {
+            "scopes": [],
+            "resources": [],
+            "data_classes": [
+              "internal"
+            ]
+          },
+          "timeout_seconds": 15,
+          "max_retries": 1
+        }
+      ],
+      "runtime": {
+        "isolation": "none",
+        "network": {
+          "egress": "unrestricted",
+          "allowed_hosts": [],
+          "ingress": "deny"
+        },
+        "filesystem": {
+          "read_paths": [
+            "/workspace/input"
+          ],
+          "write_paths": []
+        },
+        "secrets": {
+          "secret_refs": [],
+          "delivery": "none"
+        },
+        "resources": {
+          "cpu_millicores": 500,
+          "memory_mb": 256,
+          "disk_mb": 128,
+          "gpu_count": 0,
+          "max_concurrency": 8
+        }
+      },
+      "data_handling": {
+        "classification": "internal",
+        "stores_data": false,
+        "retention_days": null,
+        "trains_on_data": false,
+        "deletion_supported": true,
+        "regions": [],
+        "subprocessors": []
+      },
+      "cost": {
+        "model": "internal",
+        "currency": null,
+        "estimated_cost_per_call_microunits": 0,
+        "monthly_budget_cap_microunits": null
+      },
+      "limits": {
+        "max_input_bytes": 1048576,
+        "max_output_bytes": 1048576,
+        "max_calls_per_minute": 600,
+        "max_concurrent_calls": 8,
+        "max_timeout_seconds": 15
+      },
+      "dependencies": [],
+      "risk_class": "low",
+      "lifecycle": {
+        "status": "candidate"
+      },
+      "healthcheck": {
+        "type": "command",
+        "interval_seconds": 60
+      },
+      "agent_profile": {
+        "model_capability_id": "org.example.model",
+        "instruction_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "max_delegation_depth": 2,
+        "max_subtasks": 8,
+        "allowed_capability_ids": [
+          "org.example.text-normalizer"
+        ]
+      }
+    }
+  },
+  {
+    "contract": "context-pack",
+    "why": "mutable context pack",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "context_pack_id": "context-0001",
+      "version": 1,
+      "parent_context_pack_id": null,
+      "goal": "Read one note safely",
+      "environment": {
+        "name": "local",
+        "constraints": [
+          "read only"
+        ]
+      },
+      "priorities": [
+        "safety"
+      ],
+      "allowed_operations": [
+        {
+          "capability_id": "org.example.tool",
+          "operation_id": "run_tool"
+        }
+      ],
+      "policy_version": "policy-v1",
+      "memory_refs": [],
+      "risk_level": "low",
+      "success_criteria": [
+        "note returned"
+      ],
+      "feedback_refs": [],
+      "immutable": false,
+      "created_at": "2026-12-18T20:00:00Z",
+      "expires_at": "2026-12-19T20:00:00Z",
+      "context_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  {
+    "contract": "delegation-grant",
+    "why": "depth above maximum",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "grant_id": "grant-000001",
+      "parent_grant_id": null,
+      "issuer": {
+        "actor_type": "user",
+        "actor_id": "owner-1"
+      },
+      "subject": {
+        "actor_type": "agent",
+        "actor_id": "agent-1"
+      },
+      "task_id": "task-0000001",
+      "workflow_id": "workflow-001",
+      "context_pack_id": "context-0001",
+      "capability_operations": [
+        {
+          "capability_id": "org.example.tool",
+          "capability_version": "1.0.0",
+          "operation_id": "run_tool"
+        }
+      ],
+      "resources": [
+        "notes/welcome"
+      ],
+      "destinations": [],
+      "data_classes": [
+        "internal"
+      ],
+      "scopes": [],
+      "max_depth_remaining": 99,
+      "budget": {
+        "max_cost_microunits": 0,
+        "currency": null,
+        "max_tool_calls": 10
+      },
+      "status": "active",
+      "issued_at": "2026-12-18T20:00:00Z",
+      "expires_at": "2026-12-19T20:00:00Z",
+      "policy_version": "policy-v1"
+    }
+  },
+  {
+    "contract": "event",
+    "why": "tool_call event with wrong subject type",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "event_id": "event-000001",
+      "event_type": "tool_call.succeeded",
+      "occurred_at": "2026-12-18T20:00:00Z",
+      "recorded_at": "2026-12-18T20:00:00Z",
+      "correlation_id": "correlation-1",
+      "causation_id": null,
+      "actor": {
+        "actor_type": "system",
+        "actor_id": "system-1"
+      },
+      "subject": {
+        "subject_type": "task",
+        "subject_id": "attempt-0001"
+      },
+      "sequence": 1,
+      "payload": {
+        "status": "succeeded"
+      },
+      "payload_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous_event_digest": null,
+      "stream_id": "stream-00001",
+      "event_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "payload_classification": "internal",
+      "redaction_status": "not_required",
+      "task_id": "task-0000001",
+      "capability_id": "org.example.tool",
+      "policy_version": "policy-v1"
+    }
+  },
+  {
+    "contract": "execution-intent",
+    "why": "bad digest pattern",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "intent_id": "intent-00001",
+      "task_id": "task-0000001",
+      "tool_call_attempt_id": "attempt-0001",
+      "capability_id": "org.example.tool",
+      "operation_id": "run_tool",
+      "action_digest": "sha256:not-hex",
+      "idempotency_key": "idem-key-0001",
+      "side_effect": "read_only",
+      "state": "prepared",
+      "prepared_at": "2026-12-18T20:00:00Z",
+      "dispatched_at": null,
+      "resolved_at": null,
+      "external_operation_ref": null
+    }
+  },
+  {
+    "contract": "memory-record",
+    "why": "instruction-bearing memory",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "memory_id": "memory-00001",
+      "status": "quarantined",
+      "classification": "internal",
+      "source": {
+        "source_type": "user",
+        "source_id": "user-1",
+        "observed_at": "2026-12-18T20:00:00Z"
+      },
+      "content_ref": "memory://example/0001",
+      "content_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "summary": "A quarantined memory summary.",
+      "trust_score": 0.5,
+      "instruction_bearing": true,
+      "created_at": "2026-12-18T20:00:00Z",
+      "expires_at": null,
+      "deleted_at": null,
+      "supersedes_memory_id": null,
+      "promotion_approval_id": null
+    }
+  },
+  {
+    "contract": "policy-decision",
+    "why": "unknown effect",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "decision_id": "decision-001",
+      "task_id": "task-0000001",
+      "tool_call_attempt_id": "attempt-0001",
+      "delegation_grant_id": "grant-000001",
+      "capability_id": "org.example.tool",
+      "capability_version": "1.0.0",
+      "capability_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "operation_id": "run_tool",
+      "effect": "maybe",
+      "policy_id": "policy-local",
+      "policy_version": "policy-v1",
+      "input_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reasons": [
+        "Within delegated scope"
+      ],
+      "obligations": [],
+      "decided_at": "2026-12-18T20:00:00Z",
+      "expires_at": "2026-12-19T20:00:00Z"
+    }
+  },
+  {
+    "contract": "reconciliation-case",
+    "why": "missing owner",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "case_id": "case-0000001",
+      "task_id": "task-0000001",
+      "tool_call_attempt_id": "attempt-0001",
+      "execution_intent_id": "intent-00001",
+      "status": "open",
+      "opened_at": "2026-12-18T20:00:00Z",
+      "due_at": "2026-12-19T20:00:00Z",
+      "resolved_at": null,
+      "evidence_refs": [],
+      "resolution": null,
+      "compensation_attempt_id": null
+    }
+  },
+  {
+    "contract": "runtime-task",
+    "why": "succeeded task with error",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "task_id": "task-0000001",
+      "workflow_id": "workflow-001",
+      "parent_task_id": null,
+      "requested_by": {
+        "actor_type": "user",
+        "actor_id": "owner-1"
+      },
+      "assigned_capability": {
+        "capability_id": "org.example.tool",
+        "version": "1.0.0",
+        "operation_id": "run_tool"
+      },
+      "status": "succeeded",
+      "priority": "normal",
+      "input": {
+        "note_id": "welcome"
+      },
+      "input_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "idempotency_key": "idem-key-0001",
+      "attempt": {
+        "number": 1,
+        "max_attempts": 3
+      },
+      "lease": null,
+      "budget": {
+        "max_cost_microunits": 0,
+        "currency": null,
+        "max_duration_seconds": 60,
+        "max_tool_calls": 10
+      },
+      "approval_ids": [],
+      "dependency_task_ids": [],
+      "created_at": "2026-12-18T20:00:00Z",
+      "updated_at": "2026-12-18T20:00:00Z",
+      "deadline_at": "2026-12-19T20:00:00Z",
+      "result": {
+        "output": {},
+        "output_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "artifact_refs": []
+      },
+      "error": {
+        "code": "failed",
+        "message": "failed",
+        "retryable": false,
+        "outcome": "known_not_applied"
+      },
+      "context_pack_id": "context-0001",
+      "context_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "delegation_grant_id": "grant-000001",
+      "policy_decision_ids": [],
+      "tool_call_attempt_ids": [],
+      "reconciliation_case_id": null,
+      "status_history": [
+        {
+          "status": "queued",
+          "at": "2026-12-18T20:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "contract": "task-item",
+    "why": "percent above 100",
+    "instance": {
+      "work_id": "UAO-P01-001",
+      "phase": "P01",
+      "title": "Validate contracts",
+      "description": "Example work item.",
+      "acceptance_criterion": "All contract examples validate.",
+      "owner_role": "engineer",
+      "priority": "عالٍ",
+      "status": "READY",
+      "percent_complete": 101,
+      "dependencies": [],
+      "evidence": [],
+      "blocked_by": [],
+      "updated_at": "2026-12-18T20:00:00Z",
+      "change_request_id": null
+    }
+  },
+  {
+    "contract": "tool-call-attempt",
+    "why": "additional property",
+    "instance": {
+      "schema_version": "2.0",
+      "deployment_id": "deployment-local",
+      "tenant_id": "tenant-local",
+      "attempt_id": "attempt-0001",
+      "parent_attempt_id": null,
+      "task_id": "task-0000001",
+      "workflow_id": "workflow-001",
+      "context_pack_id": "context-0001",
+      "delegation_grant_id": "grant-000001",
+      "policy_decision_id": "decision-001",
+      "execution_intent_id": "intent-00001",
+      "approval_id": null,
+      "capability_id": "org.example.tool",
+      "capability_version": "1.0.0",
+      "capability_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "operation_id": "run_tool",
+      "arguments_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "resources": [
+        "notes/welcome"
+      ],
+      "destinations": [],
+      "status": "prepared",
+      "status_history": [
+        {
+          "status": "prepared",
+          "at": "2026-12-18T20:00:00Z"
+        }
+      ],
+      "outcome": "pending",
+      "retryable": false,
+      "external_operation_ref": null,
+      "reconciliation_case_id": null,
+      "created_at": "2026-12-18T20:00:00Z",
+      "updated_at": "2026-12-18T20:00:00Z",
+      "unexpected": true
+    }
+  }
+]

@@ -229,6 +229,21 @@ class SQLiteStore:
         finally:
             self._release_lock()
 
+    def checkpoint(self) -> None:
+        """Fold the WAL back into the main file and truncate it.
+
+        Additive helper for callers that need a stable on-disk size (for
+        example the local benchmark); it changes no logical state.
+        """
+
+        self._ensure_open()
+        if self.read_only:
+            raise StorageError("state store is read-only")
+        try:
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error as exc:
+            raise StorageError(f"state store checkpoint failed: {exc}") from exc
+
     def __enter__(self) -> "SQLiteStore":
         return self
 
@@ -408,7 +423,10 @@ class SQLiteStore:
                         state=LifecycleState(data["state"]),
                         source_ref=data.get("source_ref", "local"),
                         manifest_digest=data.get("manifest_digest", ""),
+                        submitted_by=data.get("submitted_by", ""),
+                        manifest=data.get("manifest", {}) or {},
                         history=[tuple(item) for item in data.get("history", [])],
+                        lifecycle_events=list(data.get("lifecycle_events", [])),
                     )
                 )
             except (KeyError, TypeError, ValueError) as exc:

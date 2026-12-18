@@ -179,6 +179,10 @@ class CapabilityRegistry:
                 "state": c.state.value,
                 "operations": [op.key for op in c.operations],
                 "manifest_digest": c.manifest_digest,
+                "submitted_by": c.submitted_by,
+                "source_ref": c.source_ref,
+                "allowed_next_states": [state.value for state in c.allowed_next_states],
+                "lifecycle_events": list(c.lifecycle_events),
             }
             for c in sorted(self.components.values(), key=lambda c: (c.kind.value, c.id, c.version))
         ]

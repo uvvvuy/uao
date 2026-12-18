@@ -452,9 +452,11 @@ class InboxTests(unittest.TestCase):
     def test_discovery_quarantines_and_never_enables(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox = Path(tmp)
+            root = Path(__file__).resolve().parents[1]
             (inbox / "good.yaml").write_text(
-                'capability_id: "org.example.tool"\nname: "Tool"\nkind: "tool"\n'
-                'version: "1.0.0"\noperations:\n  - operation_id: "run"\n',
+                (root / "capabilities" / "inbox" / "example-text-normalizer.yaml").read_text(
+                    encoding="utf-8"
+                ),
                 encoding="utf-8",
             )
             (inbox / "evil.py").write_text("raise SystemExit('must not run')", encoding="utf-8")
@@ -478,13 +480,13 @@ class InboxTests(unittest.TestCase):
             self.assertEqual(by_name["good.yaml"].state, "QUARANTINED")
             self.assertFalse(by_name["evil.py"].valid)
             self.assertFalse(by_name["bad.json"].valid)
-            component = registry.get("org.example.tool")
+            component = registry.get("org.example.text-normalizer")
             self.assertIs(component.state, LifecycleState.QUARANTINED)
             self.assertEqual(registry.counts()["tools"], 1)
 
     def test_validate_manifest_rejects_credential_component_and_missing_fields(self):
         errors = validate_manifest({"kind": "credential"})
-        self.assertTrue(any("missing required field" in e for e in errors))
+        self.assertTrue(any("is required" in e for e in errors))
         self.assertTrue(any("credentials are references" in e for e in errors))
 
     def test_project_example_manifests_are_valid(self):

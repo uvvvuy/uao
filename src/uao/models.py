@@ -54,6 +54,7 @@ _LIFECYCLE_NEXT: dict[LifecycleState, frozenset[LifecycleState]] = {
 class ComponentKind(str, Enum):
     AGENT = "agent"
     TOOL = "tool"
+    API = "api"
     MODEL = "model"
     ALGORITHM = "algorithm"
     LIBRARY = "library"
@@ -121,7 +122,10 @@ class Component:
     state: LifecycleState = LifecycleState.DISCOVERED
     source_ref: str = "local"
     manifest_digest: str = ""
+    submitted_by: str = ""
+    manifest: dict[str, Any] = field(default_factory=dict)
     history: list[tuple[str, str, str]] = field(default_factory=list)
+    lifecycle_events: list[dict[str, str]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.version.strip():
@@ -155,6 +159,19 @@ class Component:
         previous = self.state
         self.state = target
         self.history.append((previous.value, target.value, f"{actor}:{reason}"))
+        self.lifecycle_events.append(
+            {
+                "from": previous.value,
+                "to": target.value,
+                "actor": actor,
+                "reason": reason,
+                "at": utcnow().isoformat().replace("+00:00", "Z"),
+            }
+        )
+
+    @property
+    def allowed_next_states(self) -> tuple[LifecycleState, ...]:
+        return tuple(sorted(_LIFECYCLE_NEXT[self.state], key=lambda item: item.value))
 
     def operation(self, operation_id: str) -> Operation | None:
         return next((op for op in self.operations if op.id == operation_id), None)
