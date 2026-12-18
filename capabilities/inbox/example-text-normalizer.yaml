@@ -1,0 +1,14 @@
+# Example only. Discovery quarantines this manifest; it is never executed
+# or enabled automatically.
+capability_id: "org.example.text-normalizer"
+name: "Text Normalizer"
+description: "Normalizes text according to a declared ruleset."
+kind: "tool"
+version: "2.3.1"
+publisher: "Example Organization"
+owner: "team-integrations"
+operations:
+  - operation_id: "normalize_text"
+    name: "Normalize text"
+    side_effect: "read_only"
+    approval_required: false

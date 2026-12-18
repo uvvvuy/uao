@@ -1,0 +1,576 @@
+{
+  "$defs": {
+    "actor": {
+      "additionalProperties": false,
+      "properties": {
+        "actor_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "actor_type": {
+          "enum": [
+            "user",
+            "agent",
+            "system",
+            "human_approver"
+          ]
+        }
+      },
+      "required": [
+        "actor_type",
+        "actor_id"
+      ],
+      "type": "object"
+    },
+    "date_time": {
+      "format": "date-time",
+      "pattern": "T.*(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "deployment_id": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,127}$",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,255}$",
+      "type": "string"
+    },
+    "sha256_digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    }
+  },
+  "$id": "https://example.invalid/uao/schemas/runtime-task.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "succeeded"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "error": {
+            "type": "null"
+          },
+          "result": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "failed",
+              "dead_letter",
+              "timed_out"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "error": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unknown_outcome"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "error": {
+            "properties": {
+              "outcome": {
+                "const": "unknown"
+              },
+              "retryable": {
+                "const": false
+              }
+            },
+            "required": [
+              "outcome",
+              "retryable"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "waiting_approval"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "approval_ids": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "claimed",
+              "running"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "lease": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "queued",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "dead_letter"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "lease": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ],
+  "description": "Durable runtime task state. Distinct from roadmap work items.",
+  "properties": {
+    "approval_ids": {
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "maxItems": 64,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "assigned_capability": {
+      "additionalProperties": false,
+      "properties": {
+        "capability_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]*(\\.[a-z0-9][a-z0-9_-]*){1,7}$",
+          "type": "string"
+        },
+        "operation_id": {
+          "pattern": "^[a-z][a-z0-9_]{1,127}$",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability_id",
+        "version",
+        "operation_id"
+      ],
+      "type": "object"
+    },
+    "attempt": {
+      "additionalProperties": false,
+      "properties": {
+        "max_attempts": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "number": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "number",
+        "max_attempts"
+      ],
+      "type": "object"
+    },
+    "budget": {
+      "additionalProperties": false,
+      "properties": {
+        "currency": {
+          "pattern": "^[A-Z]{3}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_cost_microunits": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_duration_seconds": {
+          "maximum": 2592000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_tool_calls": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_cost_microunits",
+        "currency",
+        "max_duration_seconds",
+        "max_tool_calls"
+      ],
+      "type": "object"
+    },
+    "context_digest": {
+      "$ref": "#/$defs/sha256_digest"
+    },
+    "context_pack_id": {
+      "$ref": "#/$defs/id"
+    },
+    "created_at": {
+      "$ref": "#/$defs/date_time"
+    },
+    "deadline_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/date_time"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "delegation_grant_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dependency_task_ids": {
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "maxItems": 1024,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "deployment_id": {
+      "$ref": "#/$defs/deployment_id"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "pattern": "^[a-z][a-z0-9_.-]{1,127}$",
+              "type": "string"
+            },
+            "message": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "outcome": {
+              "enum": [
+                "known_not_applied",
+                "known_applied",
+                "unknown"
+              ]
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "retryable",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "idempotency_key": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,255}$",
+      "type": "string"
+    },
+    "input": {
+      "type": "object"
+    },
+    "input_digest": {
+      "$ref": "#/$defs/sha256_digest"
+    },
+    "lease": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expires_at": {
+              "$ref": "#/$defs/date_time"
+            },
+            "fencing_token": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "owner": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "owner",
+            "expires_at",
+            "fencing_token"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "parent_task_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "policy_decision_ids": {
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "maxItems": 64,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "priority": {
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "critical"
+      ]
+    },
+    "reconciliation_case_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "requested_by": {
+      "$ref": "#/$defs/actor"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_refs": {
+              "items": {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 1024,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "output": {
+              "type": "object"
+            },
+            "output_digest": {
+              "$ref": "#/$defs/sha256_digest"
+            }
+          },
+          "required": [
+            "output",
+            "output_digest",
+            "artifact_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_version": {
+      "const": "2.0"
+    },
+    "status": {
+      "enum": [
+        "queued",
+        "claimed",
+        "running",
+        "waiting_approval",
+        "waiting_dependency",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "timed_out",
+        "unknown_outcome",
+        "dead_letter"
+      ]
+    },
+    "status_history": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "$ref": "#/$defs/date_time"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "claimed",
+              "running",
+              "waiting_approval",
+              "waiting_dependency",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "timed_out",
+              "unknown_outcome",
+              "dead_letter"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "at"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "type": "array"
+    },
+    "task_id": {
+      "$ref": "#/$defs/id"
+    },
+    "tenant_id": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,127}$",
+      "type": "string"
+    },
+    "tool_call_attempt_ids": {
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "maxItems": 10000,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "updated_at": {
+      "$ref": "#/$defs/date_time"
+    },
+    "workflow_id": {
+      "$ref": "#/$defs/id"
+    }
+  },
+  "required": [
+    "schema_version",
+    "task_id",
+    "workflow_id",
+    "parent_task_id",
+    "tenant_id",
+    "requested_by",
+    "assigned_capability",
+    "status",
+    "priority",
+    "input",
+    "input_digest",
+    "idempotency_key",
+    "attempt",
+    "lease",
+    "budget",
+    "approval_ids",
+    "dependency_task_ids",
+    "created_at",
+    "updated_at",
+    "deadline_at",
+    "result",
+    "error",
+    "deployment_id",
+    "context_pack_id",
+    "context_digest",
+    "delegation_grant_id",
+    "policy_decision_ids",
+    "tool_call_attempt_ids",
+    "reconciliation_case_id",
+    "status_history"
+  ],
+  "title": "UAO Runtime Task v2",
+  "type": "object"
+}

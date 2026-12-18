@@ -1,0 +1,1 @@
+{"capability_id":"org.example.research-agent","description":"Example agent manifest. Registration is not trust or enablement.","kind":"agent","name":"Research Agent","operations":[{"approval_required":false,"name":"Research a question","operation_id":"research","side_effect":"read_only"}],"owner":"team-agents","publisher":"Example Organization","version":"1.0.0"}
