@@ -271,6 +271,7 @@ class RbacTest(unittest.TestCase):
             root, identities, cors_origins=("https://app.example",),
             owner_principal_id="admin-1",
             owner_key_file=str(root / "state.db") + ".owner.key",
+            owner_key_delegation=True,
         ))
         cls.port = cls.running.port
         goal = {

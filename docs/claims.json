@@ -217,7 +217,7 @@
     },
     {
       "id": "kernel-key-outside-state-dir-peercred",
-      "text_ar": "في غير المحاكى مفتاح النواة خارج مجلد الحالة والافتراضي مرفوض، وSO_PEERCRED يقارن uid بالمبدأ المسجل على Linux مع إعلان غيابه في status، ونموذج الثقة معلن kernel_fully_trusted_hmac",
+      "text_ar": "في غير المحاكى مفتاح النواة خارج مجلد الحالة والافتراضي مرفوض، وSO_PEERCRED يقارن uid بالمبدأ المسجل على Linux مع إعلان غيابه في status، ونموذج الثقة معلن kernel_trusted_for_execution_humans_ed25519",
       "source_file": "README.md",
       "source_line": 9,
       "evidence_tests": [

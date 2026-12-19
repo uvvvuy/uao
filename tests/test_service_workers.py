@@ -212,6 +212,8 @@ class ServiceWorkersTest(unittest.TestCase):
             },
             owner_principal_id="admin-1",
             owner_key_file=self.state + ".owner.key",
+            # P4: declared owner-key delegation in this fixture.
+            owner_key_delegation=True,
         )
         self.service = UaoService(config)
         self.server = make_server(self.service)

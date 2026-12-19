@@ -20,7 +20,7 @@ from typing import Any
 from .catalog import CatalogView
 from .canonical import digest, redact
 from .errors import OrchestrationError, ValidationError
-from .models import SideEffect
+from .models import SideEffect, plan_definition_digest
 from .orchestrator import Orchestrator, Plan, PlanTask
 
 
@@ -270,10 +270,10 @@ class GoalPlanner:
             # Approval/human steps are executable only through their
             # external gates; missing capability/budget/time is not.
             "executable": not budget_warnings and all(step["primary"] for step in review_steps),
-            "plan_digest": digest(redact({
-                key: value for key, value in plan.to_record().items()
-                if key not in {"status", "created_at", "cancel_requested", "root_grant_id", "feedback", "calls_used", "cost_used", "started_at_epoch"}
-            })),
+            # Round 5 P2: named for what it is -- the canonical
+            # plan definition digest an owner approval signs.
+            "plan_definition_digest": plan_definition_digest(
+                plan.to_record()),
             "note_ar": (
                 "مراجعة قبل التنفيذ: اختيار وبدائل وتقدير وموافقات. "
                 "لا تخطيط لغوي ذاتي هنا؛ الهدف منظم وقابل للتحقق."

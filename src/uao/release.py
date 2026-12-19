@@ -333,8 +333,8 @@ def run_release_check(
             sod_independence = (
                 stage.get("report") or {}).get("sod_independence")
     # T7/T10/U4 declared trust facts (generated into STATUS.md):
-    # option (b) — the kernel is fully trusted under HMAC; no
-    # public-key verifier is activated.  Approval independence is
+    # humans Ed25519 outside the machine; kernel trusted for
+    # execution.  Approval independence is
     # graded per installation (simulated | single_operator |
     # quorum_declared | quorum_os_separated; never a bare quorum
     # label).  The value below is the actual grade of the
@@ -351,6 +351,11 @@ def run_release_check(
         gate_state.get("approval_independence") or "not_run")
     wrappers_without_peercred = list(
         gate_state.get("wrappers_without_peercred") or [])
+    # Round 5 P6: owner-key custody and live approval documents
+    # of the acceptance state, generated into STATUS.
+    owner_key_in_process = bool(
+        gate_state.get("owner_key_in_process"))
+    plan_approvals_active = gate_state.get("plan_approvals_active")
     from datetime import datetime, timezone
 
     return {
@@ -362,11 +367,13 @@ def run_release_check(
         "verdict": "pass" if ok else "fail",
         "tests_skipped": not run_tests,
         "sod_independence": sod_independence,
-        "trust_model": "kernel_fully_trusted_hmac",
+        "trust_model": "kernel_trusted_for_execution_humans_ed25519",
         "trust_model_detail": (
-            "HMAC envelopes: the kernel holds every principal key "
-            "and can sign as any human; kernel compromise is total. "
-            "No public-key verifier is activated (option b)."),
+            "Humans sign Ed25519/SSHSIG outside the machine; the "
+            "kernel holds only public keys and cannot forge a "
+            "human signature. It remains trusted for execution; "
+            "legacy HMAC humans pending rotation are a yellow "
+            "human_key_algs check."),
         "approval_independence": approval_independence,
         "approval_independence_detail": (
             "actual grade of the acceptance state in this check; "
@@ -375,6 +382,8 @@ def run_release_check(
             "yellow sod_independence), or quorum_os_separated "
             "(founding OS uids proven distinct)"),
         "wrappers_without_peercred": wrappers_without_peercred,
+        "owner_key_in_process": owner_key_in_process,
+        "plan_approvals_active": plan_approvals_active,
         "scope": "local-single-host",
         "scope_ar": (
             "فحص إصدار محلي على مضيف واحد: اختبارات وتقييم وحجم وفوضى وعنقود "
@@ -566,7 +575,8 @@ def format_release_ar(report: dict[str, Any]) -> str:
     if report.get("trust_model"):
         lines.append(
             f"- trust_model: {report['trust_model']} "
-            "(النواة موثوقة كليًا تحت HMAC؛ اختراقها كلي)")
+            "(البشر يوقّعون Ed25519 خارج الآلة؛ النواة موثوقة "
+            "للتنفيذ لا لصنع توقيع إنسان)")
     if report.get("approval_independence"):
         lines.append(
             "- approval_independence: "
@@ -579,6 +589,16 @@ def format_release_ar(report: dict[str, Any]) -> str:
             "- أصفر wrappers_without_peercred: "
             + ", ".join(report["wrappers_without_peercred"])
             + " (بلا طبقة SO_PEERCRED)")
+    if report.get("owner_key_in_process"):
+        lines.append(
+            "- أصفر owner_key_in_process: true — مفتاح المالك "
+            "داخل عملية آلية؛ كل ما تصدره هذه العملية يعادل "
+            "توقيع المالك")
+    else:
+        lines.append("- owner_key_in_process: false")
+    lines.append(
+        "- plan_approvals_active: "
+        + str(report.get("plan_approvals_active")))
     sod = report.get("sod_independence") or {}
     if sod.get("status") == "warn":
         lines.append(

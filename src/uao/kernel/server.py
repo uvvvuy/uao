@@ -61,6 +61,7 @@ _MESSAGES = {
     "inbox_scan", "inbox_stage", "inbox_status", "enroll",
     "principal_revoke", "actor_bind", "actor_binding_revoke",
     "identity_conflict_resolve", "context_register", "admin_join",
+    "plan_approval_register", "identity_rotate",
 }
 _MAX_FRAME = 4_194_304
 

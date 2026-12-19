@@ -64,7 +64,7 @@ being rewritten):
   key and the state directory.
 * ``actor_session_open`` (new, runtime role): fields
   ``actor_id``, ``bound_runtime_principal``, ``context_id``,
-  ``grant_id``, ``plan_digest``, ``envelope``.  ``plan_digest``
+  ``grant_id``, ``session_binding_digest``, ``envelope``.  ``session_binding_digest``
   is ``digest({"actor_id":..., "bound_runtime_principal":...,
   "context_id":..., "grant_id":...})`` (uao.canonical.digest)
   and the envelope (purpose ``actor_session_open``) signs
@@ -139,7 +139,7 @@ def sign(key: bytes, signer_id: str, kind: str, purpose: str,
         payload=payload)
 
 
-def plan_digest(actor_id: str, context_id: str, grant_id: str,
+def session_binding_digest(actor_id: str, context_id: str, grant_id: str,
                 bound_runtime_principal: str = "runtime:service") -> str:
     """The U6 plan digest an owner/human envelope proves."""
     return digest({
@@ -382,7 +382,7 @@ class Round4Tests(unittest.TestCase):
             "bound_runtime_principal": "runtime:service",
             "context_id": context_id,
             "grant_id": grant_id,
-            "plan_digest": plan_digest(actor_id, context_id, grant_id)}
+            "session_binding_digest": session_binding_digest(actor_id, context_id, grant_id)}
 
     def open_session(self, client, *, actor_id: str, context_id: str,
                      grant_id: str, signer_id: str = "vooo",

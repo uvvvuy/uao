@@ -326,6 +326,47 @@ def gate_report(
         checks.append({
             "name": "wrapper_peercred", "status": "not_run",
             "detail": "no state supplied"})
+    # Round 5 P4: declared owner-key custody in an automated
+    # process is a named yellow check, never a silent pass.
+    owner_key_in_process = bool(
+        health["state"].get("owner_key_in_process"))
+    if state_path and owner_key_in_process:
+        checks.append({
+            "name": "owner_key_delegation", "status": "warn",
+            "color": "yellow",
+            "detail": "owner_key_in_process=true: مفتاح المالك "
+                      "داخل عملية آلية؛ كل ما تصدره هذه العملية "
+                      "يعادل توقيع المالك"})
+    elif state_path:
+        checks.append({
+            "name": "owner_key_delegation", "status": "pass",
+            "detail": "owner_key_in_process=false; automated "
+                      "processes run from signed plan approval "
+                      "documents, not the owner's key"})
+    else:
+        checks.append({
+            "name": "owner_key_delegation", "status": "not_run",
+            "detail": "no state supplied"})
+    # Round 5 P7: legacy HMAC humans in a production state are a
+    # named yellow check until they rotate to Ed25519.
+    human_key_algs = health["state"].get("human_key_algs") or {}
+    legacy_hmac = int(human_key_algs.get("hmac-sha256") or 0)
+    if state_path and legacy_hmac and \
+            health["state"].get("approval_independence") != "simulated":
+        checks.append({
+            "name": "human_key_algs", "status": "warn",
+            "color": "yellow",
+            "detail": f"human_key_algs={human_key_algs}: بشر قدامى "
+                      "على HMAC؛ النواة تستطيع التوقيع باسمهم حتى "
+                      "uao identity rotate إلى Ed25519"})
+    elif state_path:
+        checks.append({
+            "name": "human_key_algs", "status": "pass",
+            "detail": f"human_key_algs={human_key_algs}"})
+    else:
+        checks.append({
+            "name": "human_key_algs", "status": "not_run",
+            "detail": "no state supplied"})
     valid_count = (
         isinstance(test_count, int) and not isinstance(test_count, bool)
         and 0 < test_count <= 100000
@@ -405,6 +446,14 @@ def gate_report(
         (c for c in checks if c["name"] == "sod_independence"), None)
     report["wrapper_peercred"] = next(
         (c for c in checks if c["name"] == "wrapper_peercred"), None)
+    report["owner_key_delegation"] = next(
+        (c for c in checks
+         if c["name"] == "owner_key_delegation"), None)
+    report["human_key_algs"] = next(
+        (c for c in checks if c["name"] == "human_key_algs"), None)
+    report["owner_key_in_process"] = owner_key_in_process
+    report["plan_approvals_active"] = health["state"].get(
+        "plan_approvals_active") if state_path else None
     report["approval_independence"] = (
         health["state"].get("approval_independence")
         if state_path else None)

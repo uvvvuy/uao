@@ -57,7 +57,9 @@ from .errors import (
     UnknownOutcomeError,
     ValidationError,
 )
-from .models import ContextPack, Identity, SideEffect, utcnow
+from .models import (
+    ContextPack, Identity, SideEffect, plan_task_idempotency_key,
+    utcnow)
 
 
 def _identity_record(identity: Identity) -> dict[str, Any]:
@@ -485,6 +487,7 @@ class Orchestrator:
         context_registrar: Callable[[dict[str, Any]], dict[str, Any]]
         | None = None,
         session_opener: Callable[..., dict[str, Any]] | None = None,
+        plan_approval: dict[str, Any] | None = None,
     ) -> None:
         # No automatic approver in production (C1): a provider is only
         # honoured in explicitly simulated reference/test systems.
@@ -548,6 +551,14 @@ class Orchestrator:
                 return open_actor_session(
                     self.kernel, simulated=True, **kwargs)
             self.session_opener = _simulated_open
+        # Round 5 P1/P2: an owner-signed plan approval document
+        # carried by this process instead of the owner's key.
+        # The kernel registers it, issues the root grant from its
+        # template, registers its context, and opens sessions
+        # from it; nothing here signs as the owner.
+        self.plan_approval = plan_approval
+        self._approval_registered: dict[str, Any] | None = None
+        self._poll_counts: dict[str, int] = {}
         self._registered_contexts: set[str] = set()
         self._lock = threading.RLock()
         self._resource_locks: dict[str, threading.Lock] = {}
@@ -916,12 +927,30 @@ class Orchestrator:
                 if spec: specs[key] = spec
         return list(specs.values())
 
+    def _register_plan_approval(self) -> dict[str, Any]:
+        if self._approval_registered is None:
+            self._approval_registered = self.kernel.call(
+                "plan_approval_register",
+                {"document": self.plan_approval})
+        return self._approval_registered
+
     def _root_grant(self, plan: Plan) -> dict[str, Any]:
         if plan.root_grant_id:
             status = self.kernel.call(
                 "grant_status", {"grant_id": plan.root_grant_id})
             if status.get("grant") and status.get("active"):
                 return status["grant"]
+        if self.plan_approval is not None:
+            # P1: root grant issued by the kernel from the signed
+            # grant_template; no owner key in this process.
+            registered = self._register_plan_approval()
+            grant = registered.get("grant")
+            if not grant:
+                raise OrchestrationError(
+                    "plan approval registration returned no grant")
+            plan.root_grant_id = grant["id"]
+            self._save_plan(plan)
+            return grant
         specs = self._plan_specs(plan)
         if not specs:
             raise OrchestrationError("no catalog operation is available for this plan")
@@ -1217,6 +1246,10 @@ class Orchestrator:
         an owner act; the runtime wrapper cannot mint its own
         context, so without an owner registrar this fails closed.
         """
+        if self.plan_approval is not None:
+            # P1: the approval document's context was registered
+            # by the kernel from the signed terms.
+            return str(self._register_plan_approval()["context_id"])
         if context.id in self._registered_contexts:
             return context.id
         if self.context_registrar is None:
@@ -1247,6 +1280,15 @@ class Orchestrator:
         only transports it.  No opener on a non-simulated kernel
         fails closed -- executing without a session is not a path.
         """
+        if self.plan_approval is not None:
+            from .kernel.client import open_actor_session
+            registered = self._register_plan_approval()
+            return open_actor_session(
+                self.kernel, actor_id=self.actor.id,
+                bound_runtime_principal=self._bound_runtime(),
+                context_id=context_id, grant_id=grant_id,
+                plan_approval_id=str(
+                    registered["plan_approval_id"]))
         if self.session_opener is None:
             raise OrchestrationError(
                 "actor session requires a proof opener (U6): "
@@ -1367,6 +1409,7 @@ class Orchestrator:
         resource: str | None = None,
         operation_override: tuple[str, str] | None = None,
         idempotency_suffix: str = "",
+        task_phase: str = "execute",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         # Every kind (model included) executes only through the
         # kernel execute message; the returned attempt meta is the
@@ -1375,16 +1418,15 @@ class Orchestrator:
         operation_key = f"{component_id}:{operation_id}"
         resource = self._effective_resource(
             spec, arguments, resource or task.resource)
-        # Stable context/idempotency for effects: retries and resumes of a
-        # write reuse the same key, so the gateway replays or blocks an
-        # unknown outcome instead of dispatching a second effect.  Read-only
-        # retries may use a fresh attempt key after a known failure.
-        if idempotency_suffix:
-            idempotency_key = f"{plan.id}:{task.id}{idempotency_suffix}"
-        elif spec.side_effect is SideEffect.READ_ONLY:
-            idempotency_key = f"{plan.id}:{task.id}:{operation_key}:{attempt_number}"
-        else:
-            idempotency_key = f"{plan.id}:{task.id}:effect"
+        # Round 5 P3: the kernel derives the plan-task
+        # idempotency key from (plan_id, task_id, phase,
+        # attempt_no); the carrier never chooses it.  The same
+        # value is recomputed here only to bind an approval
+        # action_digest to the attempt the kernel will record.
+        # Retries/resumes reuse attempt_number, so the derived key
+        # is stable exactly where the old carrier key was.
+        idempotency_key = plan_task_idempotency_key(
+            plan.id, task.id, task_phase, attempt_number)
         context = ContextPack(
             id=f"ctx-{plan.id}-{task.id}-{operation_key}",
             goal=task.goal or plan.goal,
@@ -1434,7 +1476,10 @@ class Orchestrator:
                 "arguments": arguments,
                 # T10: "none" operations receive no resource field value.
                 "resource": None if resource == "none" else resource,
-                "idempotency_key": idempotency_key,
+                # P3: plan-task binding; no carrier idempotency key.
+                "plan_id": plan.id, "task_id": task.id,
+                "task_phase": task_phase,
+                "attempt_no": attempt_number,
                 "approval_id": approval_id,
                 "budget_cost": max(1, int(math.ceil(spec.cost_units))),
             }, session))
@@ -1445,7 +1490,8 @@ class Orchestrator:
             "result_digest": str(result.get("result_digest") or ""),
             "actor_id": self.actor.id,
             "operation_key": operation_key,
-            "idempotency_key": idempotency_key,
+            "idempotency_key": str(
+                result.get("idempotency_key") or idempotency_key),
             "approval_id": approval_id or "",
         }
         return dict(result["result"]), meta
@@ -1490,12 +1536,14 @@ class Orchestrator:
                     self._save_state(state)
                     return
                 try:
+                    poll_no = self._poll_counts.get(state.id, 0) + 1
+                    self._poll_counts[state.id] = poll_no
                     result, meta = self._execute_once(
                         plan, task, root, spec,
                         {"human_task_id": state.human_task_id,
                          "assignee": str(task.arguments.get("assignee", ""))},
-                        attempt_number=state.attempts,
-                        idempotency_suffix=f":poll:{uuid.uuid4().hex[:8]}",
+                        attempt_number=state.attempts * 1000 + poll_no,
+                        task_phase="poll",
                     )
                     self._apply_attempt_meta(state, meta)
                 except Exception as exc:  # noqa: BLE001 - recorded as task error
@@ -1786,9 +1834,9 @@ class Orchestrator:
                 arguments = _resolve_templates(comp.get("arguments", {}), results)
                 result, meta = self._execute_once(
                     plan, task, root, spec, arguments,
-                    attempt_number=state.attempts,
+                    attempt_number=max(1, state.attempts),
                     resource=str(comp.get("resource", task.resource)),
-                    idempotency_suffix=":compensate",
+                    task_phase="compensate",
                 )
             except Exception as exc:  # noqa: BLE001
                 state.error = scrub_text(f"compensation failed: {type(exc).__name__}: {exc}")[:500]
@@ -1953,6 +2001,7 @@ def client_orchestrator(client: Any, *, simulated: bool = False,
                         owner_key_bytes: bytes | None = None,
                         session_signer: Identity | None = None,
                         session_signer_key_bytes: bytes | None = None,
+                        plan_approval: dict[str, Any] | None = None,
                         ) -> Orchestrator:
     """Build a client-side Orchestrator against a kernel process.
 
@@ -2006,12 +2055,21 @@ def client_orchestrator(client: Any, *, simulated: bool = False,
         issuer = None
         registrar = None
         opener = None
+    if actor is None and plan_approval is not None:
+        # The signed document names the machine actor(s); the
+        # first is this orchestrator's actor (bound beforehand by
+        # an owner envelope, verified by the kernel at execute).
+        approved_actors = plan_approval.get("actors") or []
+        if approved_actors:
+            actor = Identity(
+                id=str(approved_actors[0]["actor_id"]), kind="agent")
     return Orchestrator(
         kernel_client=client,
         registry=registry,
         catalog=catalog,
         owner=owner or info_owner,
         actor=actor or Identity(id=info["actor"]["id"], kind=info["actor"]["kind"]),
+        plan_approval=plan_approval,
         approver=approver,
         approval_provider=(
             (lambda _operation, _digest: approver) if simulated else None),

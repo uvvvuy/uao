@@ -578,6 +578,28 @@ def plan_run_handler(payload: dict[str, Any], ctx: JobContext) -> dict[str, Any]
             os.environ.get("UAO_OWNER_PRINCIPAL")
         owner_key_file = payload.get("owner_key_file") or \
             os.environ.get("UAO_OWNER_KEY_FILE")
+        # Round 5 P4 (W1): an owner key in this automated worker
+        # process is a declared delegation or the job refuses;
+        # UAO_OWNER_KEY_FILE alone never delegates silently.  The
+        # preferred path is a pre-signed plan approval document.
+        delegated = bool(payload.get("owner_key_delegation")) or \
+            os.environ.get("UAO_OWNER_KEY_DELEGATION", "").strip() \
+            in {"1", "true", "yes"}
+        if owner_key_file and not delegated:
+            raise QueueError(
+                "W1: owner key file in an automated worker "
+                "process without declared delegation is refused; "
+                "pass --owner-key-delegation to declare it, or "
+                "run from a pre-signed plan approval document")
+        if owner_id and owner_key_file and delegated:
+            kernel_process.client.call("audit_note", {
+                "event_type": "external.owner_key_delegation",
+                "subject": str(owner_id),
+                "payload": {
+                    "process": "worker",
+                    "warning_ar": (
+                        "مفتاح المالك داخل عملية آلية؛ كل ما "
+                        "تصدره هذه العملية يعادل توقيع المالك")}})
         if owner_id and owner_key_file:
             from .kernel.client import KernelClient
             from .models import Identity as _Identity
@@ -591,10 +613,18 @@ def plan_run_handler(payload: dict[str, Any], ctx: JobContext) -> dict[str, Any]
                 socket_path=kernel_process.client.socket_path,
                 principal_id=owner.id, principal_kind=owner.kind,
                 key_bytes=owner_key)
+        plan_approval = None
+        approval_file = payload.get("plan_approval_file") or \
+            os.environ.get("UAO_PLAN_APPROVAL_FILE")
+        if approval_file:
+            import json as _json
+            plan_approval = _json.loads(
+                Path(approval_file).read_text(encoding="utf-8"))
         orchestrator = client_orchestrator(
             kernel_process.client, simulated=False,
             owner_client=owner_client, owner=owner,
-            owner_key_bytes=owner_key)
+            owner_key_bytes=owner_key,
+            plan_approval=plan_approval)
         status = orchestrator.run(plan_id)
         return {
             "plan_id": plan_id,

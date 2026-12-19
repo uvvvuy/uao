@@ -90,7 +90,9 @@ class GenStatusTests(unittest.TestCase):
             "version": uao.__version__,
             "generated_at": "2026-12-19T00:00:00+00:00",
             "scope": "local-single-host",
-            "trust_model": "kernel_fully_trusted_hmac",
+            "trust_model": "kernel_trusted_for_execution_humans_ed25519",
+            "owner_key_in_process": False,
+            "plan_approvals_active": 0,
             "approval_independence": "quorum_declared",
             "wrappers_without_peercred": [],
             "stages": [
@@ -147,7 +149,7 @@ class GenStatusTests(unittest.TestCase):
             self.assertIn("4242", text)  # Ran N from the report, not AST
             self.assertIn("mutations=25, survived=0", text)
             self.assertIn(
-                "trust_model: kernel_fully_trusted_hmac", text)
+                "trust_model: kernel_trusted_for_execution_humans_ed25519", text)
             self.assertIn(
                 "approval_independence: quorum_declared", text)
             self.assertIn("wrappers_without_peercred: none", text)

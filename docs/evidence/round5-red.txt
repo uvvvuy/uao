@@ -1,0 +1,541 @@
+round5 red proof
+base: 3a059d1
+mode: fallback: pristine base src copy at /tmp/uao-base-src (no local git history; worktree on 3a059d1 unavailable here)
+command: PYTHONPATH=<base>/src python3 -m unittest tests.adversarial.test_round5 -v
+---
+test_e10_declared_delegation_is_labelled (tests.adversarial.test_round5.Round5Tests.test_e10_declared_delegation_is_labelled) ... ERROR
+test_e11_plan_digest_field_is_unknown (tests.adversarial.test_round5.Round5Tests.test_e11_plan_digest_field_is_unknown) ... FAIL
+test_e13_external_verify_catches_forged_approval (tests.adversarial.test_round5.Round5Tests.test_e13_external_verify_catches_forged_approval) ... FAIL
+test_e16_hmac_human_enroll_after_migration_refused (tests.adversarial.test_round5.Round5Tests.test_e16_hmac_human_enroll_after_migration_refused) ... FAIL
+test_e1_attempt_must_belong_to_plan_task (tests.adversarial.test_round5.Round5Tests.test_e1_attempt_must_belong_to_plan_task) ... ERROR
+test_e2_attempt_proves_one_task_only (tests.adversarial.test_round5.Round5Tests.test_e2_attempt_proves_one_task_only) ... ERROR
+test_e3_execute_must_match_task_definition (tests.adversarial.test_round5.Round5Tests.test_e3_execute_must_match_task_definition) ... ERROR
+test_e4_kernel_resolves_references (tests.adversarial.test_round5.Round5Tests.test_e4_kernel_resolves_references) ... ERROR
+test_e5_plan_runs_without_owner_key_in_service (tests.adversarial.test_round5.Round5Tests.test_e5_plan_runs_without_owner_key_in_service) ... FAIL
+test_e6_plan_edit_after_approval_refused (tests.adversarial.test_round5.Round5Tests.test_e6_plan_edit_after_approval_refused) ... FAIL
+test_e7_session_outside_approval_refused (tests.adversarial.test_round5.Round5Tests.test_e7_session_outside_approval_refused) ... FAIL
+test_e8_approval_bounds_refuse (tests.adversarial.test_round5.Round5Tests.test_e8_approval_bounds_refuse) ... FAIL
+test_e9_owner_key_without_delegation_refused (tests.adversarial.test_round5.Round5Tests.test_e9_owner_key_without_delegation_refused) ... FAIL
+test_p5_plan_show_and_ui_export (tests.adversarial.test_round5.Round5Tests.test_p5_plan_show_and_ui_export) ... FAIL
+test_authority_table (unittest.loader._FailedTest.test_authority_table) ... ERROR
+test_ed25519_verify (unittest.loader._FailedTest.test_ed25519_verify) ... ERROR
+
+======================================================================
+ERROR: test_e10_declared_delegation_is_labelled (tests.adversarial.test_round5.Round5Tests.test_e10_declared_delegation_is_labelled)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 552, in test_e10_declared_delegation_is_labelled
+    config = ServiceConfig(
+             ^^^^^^^^^^^^^^
+TypeError: ServiceConfig.__init__() got an unexpected keyword argument 'owner_key_delegation'
+
+======================================================================
+ERROR: test_e1_attempt_must_belong_to_plan_task (tests.adversarial.test_round5.Round5Tests.test_e1_attempt_must_belong_to_plan_task)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 237, in test_e1_attempt_must_belong_to_plan_task
+    session = self.open_session(
+              ^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 164, in open_session
+    return client.call("actor_session_open", fields)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/kernel/client.py", line 135, in call
+    raise exc_type(message_text)
+uao.errors.ValidationError: ValidationError: unknown field(s) ['session_binding_digest'] for message 'actor_session_open' on profile 'universal-service'; dispatch tables are per-profile with additionalProperties: false
+
+======================================================================
+ERROR: test_e2_attempt_proves_one_task_only (tests.adversarial.test_round5.Round5Tests.test_e2_attempt_proves_one_task_only)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 284, in test_e2_attempt_proves_one_task_only
+    session = self.open_session(
+              ^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 164, in open_session
+    return client.call("actor_session_open", fields)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/kernel/client.py", line 135, in call
+    raise exc_type(message_text)
+uao.errors.ValidationError: ValidationError: unknown field(s) ['session_binding_digest'] for message 'actor_session_open' on profile 'universal-service'; dispatch tables are per-profile with additionalProperties: false
+
+======================================================================
+ERROR: test_e3_execute_must_match_task_definition (tests.adversarial.test_round5.Round5Tests.test_e3_execute_must_match_task_definition)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 306, in test_e3_execute_must_match_task_definition
+    session = self.open_session(
+              ^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 164, in open_session
+    return client.call("actor_session_open", fields)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/kernel/client.py", line 135, in call
+    raise exc_type(message_text)
+uao.errors.ValidationError: ValidationError: unknown field(s) ['session_binding_digest'] for message 'actor_session_open' on profile 'universal-service'; dispatch tables are per-profile with additionalProperties: false
+
+======================================================================
+ERROR: test_e4_kernel_resolves_references (tests.adversarial.test_round5.Round5Tests.test_e4_kernel_resolves_references)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 331, in test_e4_kernel_resolves_references
+    session = self.open_session(
+              ^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 164, in open_session
+    return client.call("actor_session_open", fields)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/kernel/client.py", line 135, in call
+    raise exc_type(message_text)
+uao.errors.ValidationError: ValidationError: unknown field(s) ['session_binding_digest'] for message 'actor_session_open' on profile 'universal-service'; dispatch tables are per-profile with additionalProperties: false
+
+======================================================================
+ERROR: test_authority_table (unittest.loader._FailedTest.test_authority_table)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_authority_table
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/unittest/loader.py", line 137, in loadTestsFromName
+    module = __import__(module_name)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/kernel/test_authority_table.py", line 20, in <module>
+    from uao.kernel.authority_table import AUTHORITY_TABLE  # noqa: E402
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ModuleNotFoundError: No module named 'uao.kernel.authority_table'
+
+
+======================================================================
+ERROR: test_ed25519_verify (unittest.loader._FailedTest.test_ed25519_verify)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_ed25519_verify
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/unittest/loader.py", line 137, in loadTestsFromName
+    module = __import__(module_name)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/test_ed25519_verify.py", line 21, in <module>
+    from uao.kernel.ed25519_verify import (  # noqa: E402
+ModuleNotFoundError: No module named 'uao.kernel.ed25519_verify'
+
+
+======================================================================
+FAIL: test_e11_plan_digest_field_is_unknown (tests.adversarial.test_round5.Round5Tests.test_e11_plan_digest_field_is_unknown)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 619, in test_e11_plan_digest_field_is_unknown
+    with self.assertRaises(REFUSALS) as caught:
+AssertionError: (<class 'uao.errors.AuthorizationError'>, <class 'uao.errors.IdentityError'>, <class 'uao.errors.ValidationError'>) not raised
+
+======================================================================
+FAIL: test_e13_external_verify_catches_forged_approval (tests.adversarial.test_round5.Round5Tests.test_e13_external_verify_catches_forged_approval)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/argparse.py", line 1941, in parse_known_args
+    namespace, args = self._parse_known_args(args, namespace)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2144, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2121, in consume_positionals
+    take_action(action, args)
+  File "/usr/lib/python3.12/argparse.py", line 2001, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2554, in _get_values
+    self._check_value(action, value[0])
+  File "/usr/lib/python3.12/argparse.py", line 2600, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument command: invalid choice: 'identity' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 211, in cli
+    rc = cli_main(argv)
+         ^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/cli.py", line 794, in main
+    args = parser.parse_args(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1908, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1943, in parse_known_args
+    self.error(str(err))
+  File "/usr/lib/python3.12/argparse.py", line 2677, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "/usr/lib/python3.12/argparse.py", line 2664, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 693, in test_e13_external_verify_catches_forged_approval
+    ssh_key = self.rotate_owner_to_ed25519()
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 680, in rotate_owner_to_ed25519
+    report = self.h.cli([
+             ^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 213, in cli
+    self.fail(f"uao {' '.join(argv)} exited {exc.code}: "
+AssertionError: uao identity rotate --state /tmp/tmpa174qy8a/state/state.db --id vooo --to-ssh-pubkey /tmp/tmpa174qy8a/vooo-ed25519.pub --key-file /tmp/tmpa174qy8a/state-vooo.key exited 2: usage: uao [-h]
+           {demo,status,init,principal,admin,migrate,list-capabilities,list-contracts,benchmark,bench,capabilities,plan-demo,plan-status,scale-test,validate-manifest,validate-contract,scan-inbox,inbox,goal-review,conformance,backup,restore,health,gate-report,serve,serve-kernel,worker,queue,discover,evaluate,anchor,supply-chain,chaos,release-check,cluster,vault,actor,context,grant,approve,reconcile,bootstrap}
+           ...
+uao: error: argument command: invalid choice: 'identity' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+
+======================================================================
+FAIL: test_e16_hmac_human_enroll_after_migration_refused (tests.adversarial.test_round5.Round5Tests.test_e16_hmac_human_enroll_after_migration_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/argparse.py", line 1941, in parse_known_args
+    namespace, args = self._parse_known_args(args, namespace)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2144, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2121, in consume_positionals
+    take_action(action, args)
+  File "/usr/lib/python3.12/argparse.py", line 2001, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2554, in _get_values
+    self._check_value(action, value[0])
+  File "/usr/lib/python3.12/argparse.py", line 2600, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument command: invalid choice: 'identity' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 211, in cli
+    rc = cli_main(argv)
+         ^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/cli.py", line 794, in main
+    args = parser.parse_args(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1908, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1943, in parse_known_args
+    self.error(str(err))
+  File "/usr/lib/python3.12/argparse.py", line 2677, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "/usr/lib/python3.12/argparse.py", line 2664, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 782, in test_e16_hmac_human_enroll_after_migration_refused
+    self.rotate_owner_to_ed25519()
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 680, in rotate_owner_to_ed25519
+    report = self.h.cli([
+             ^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 213, in cli
+    self.fail(f"uao {' '.join(argv)} exited {exc.code}: "
+AssertionError: uao identity rotate --state /tmp/tmpj03pimpj/state/state.db --id vooo --to-ssh-pubkey /tmp/tmpj03pimpj/vooo-ed25519.pub --key-file /tmp/tmpj03pimpj/state-vooo.key exited 2: usage: uao [-h]
+           {demo,status,init,principal,admin,migrate,list-capabilities,list-contracts,benchmark,bench,capabilities,plan-demo,plan-status,scale-test,validate-manifest,validate-contract,scan-inbox,inbox,goal-review,conformance,backup,restore,health,gate-report,serve,serve-kernel,worker,queue,discover,evaluate,anchor,supply-chain,chaos,release-check,cluster,vault,actor,context,grant,approve,reconcile,bootstrap}
+           ...
+uao: error: argument command: invalid choice: 'identity' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+
+======================================================================
+FAIL: test_e5_plan_runs_without_owner_key_in_service (tests.adversarial.test_round5.Round5Tests.test_e5_plan_runs_without_owner_key_in_service)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/argparse.py", line 1941, in parse_known_args
+    namespace, args = self._parse_known_args(args, namespace)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2144, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2121, in consume_positionals
+    take_action(action, args)
+  File "/usr/lib/python3.12/argparse.py", line 2001, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2554, in _get_values
+    self._check_value(action, value[0])
+  File "/usr/lib/python3.12/argparse.py", line 2600, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 211, in cli
+    rc = cli_main(argv)
+         ^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/cli.py", line 794, in main
+    args = parser.parse_args(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1908, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1943, in parse_known_args
+    self.error(str(err))
+  File "/usr/lib/python3.12/argparse.py", line 2677, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "/usr/lib/python3.12/argparse.py", line 2664, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 360, in test_e5_plan_runs_without_owner_key_in_service
+    document, _report = self.approve_plan_cli(
+                        ^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 226, in approve_plan_cli
+    report = self.h.cli(argv)
+             ^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 213, in cli
+    self.fail(f"uao {' '.join(argv)} exited {exc.code}: "
+AssertionError: uao plan approve --plan /tmp/tmpgw4vwh9s/plan-r5-service.json --key-file /tmp/tmpgw4vwh9s/state-vooo.key --owner vooo --out /tmp/tmpgw4vwh9s/plan-r5-service-approval.json --actor agent-a --bound-runtime runtime:service --context-id ctx-plan-r5-service --operations uao.agent-planner:plan --resources none --max-sessions 10 --max-calls 50 --budget-units 50 exited 2: usage: uao [-h]
+           {demo,status,init,principal,admin,migrate,list-capabilities,list-contracts,benchmark,bench,capabilities,plan-demo,plan-status,scale-test,validate-manifest,validate-contract,scan-inbox,inbox,goal-review,conformance,backup,restore,health,gate-report,serve,serve-kernel,worker,queue,discover,evaluate,anchor,supply-chain,chaos,release-check,cluster,vault,actor,context,grant,approve,reconcile,bootstrap}
+           ...
+uao: error: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+
+======================================================================
+FAIL: test_e6_plan_edit_after_approval_refused (tests.adversarial.test_round5.Round5Tests.test_e6_plan_edit_after_approval_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/argparse.py", line 1941, in parse_known_args
+    namespace, args = self._parse_known_args(args, namespace)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2144, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2121, in consume_positionals
+    take_action(action, args)
+  File "/usr/lib/python3.12/argparse.py", line 2001, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2554, in _get_values
+    self._check_value(action, value[0])
+  File "/usr/lib/python3.12/argparse.py", line 2600, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 211, in cli
+    rc = cli_main(argv)
+         ^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/cli.py", line 794, in main
+    args = parser.parse_args(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1908, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1943, in parse_known_args
+    self.error(str(err))
+  File "/usr/lib/python3.12/argparse.py", line 2677, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "/usr/lib/python3.12/argparse.py", line 2664, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 401, in test_e6_plan_edit_after_approval_refused
+    document, _ = self.approve_plan_cli(
+                  ^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 226, in approve_plan_cli
+    report = self.h.cli(argv)
+             ^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 213, in cli
+    self.fail(f"uao {' '.join(argv)} exited {exc.code}: "
+AssertionError: uao plan approve --plan /tmp/tmp2q0nlpqs/plan-r5-edit.json --key-file /tmp/tmp2q0nlpqs/state-vooo.key --owner vooo --out /tmp/tmp2q0nlpqs/plan-r5-edit-approval.json --actor agent-a --bound-runtime runtime:service --context-id ctx-plan-r5-edit --operations uao.agent-planner:plan --resources none --max-sessions 10 --max-calls 50 --budget-units 50 exited 2: usage: uao [-h]
+           {demo,status,init,principal,admin,migrate,list-capabilities,list-contracts,benchmark,bench,capabilities,plan-demo,plan-status,scale-test,validate-manifest,validate-contract,scan-inbox,inbox,goal-review,conformance,backup,restore,health,gate-report,serve,serve-kernel,worker,queue,discover,evaluate,anchor,supply-chain,chaos,release-check,cluster,vault,actor,context,grant,approve,reconcile,bootstrap}
+           ...
+uao: error: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+
+======================================================================
+FAIL: test_e7_session_outside_approval_refused (tests.adversarial.test_round5.Round5Tests.test_e7_session_outside_approval_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/argparse.py", line 1941, in parse_known_args
+    namespace, args = self._parse_known_args(args, namespace)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2144, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2121, in consume_positionals
+    take_action(action, args)
+  File "/usr/lib/python3.12/argparse.py", line 2001, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2554, in _get_values
+    self._check_value(action, value[0])
+  File "/usr/lib/python3.12/argparse.py", line 2600, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 211, in cli
+    rc = cli_main(argv)
+         ^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/cli.py", line 794, in main
+    args = parser.parse_args(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1908, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1943, in parse_known_args
+    self.error(str(err))
+  File "/usr/lib/python3.12/argparse.py", line 2677, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "/usr/lib/python3.12/argparse.py", line 2664, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 421, in test_e7_session_outside_approval_refused
+    document, _ = self.approve_plan_cli(
+                  ^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 226, in approve_plan_cli
+    report = self.h.cli(argv)
+             ^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 213, in cli
+    self.fail(f"uao {' '.join(argv)} exited {exc.code}: "
+AssertionError: uao plan approve --plan /tmp/tmp_8m97p6b/plan-r5-session.json --key-file /tmp/tmp_8m97p6b/state-vooo.key --owner vooo --out /tmp/tmp_8m97p6b/plan-r5-session-approval.json --actor agent-a --bound-runtime runtime:service --context-id ctx-plan-r5-session --operations uao.agent-planner:plan --resources none --max-sessions 10 --max-calls 50 --budget-units 50 exited 2: usage: uao [-h]
+           {demo,status,init,principal,admin,migrate,list-capabilities,list-contracts,benchmark,bench,capabilities,plan-demo,plan-status,scale-test,validate-manifest,validate-contract,scan-inbox,inbox,goal-review,conformance,backup,restore,health,gate-report,serve,serve-kernel,worker,queue,discover,evaluate,anchor,supply-chain,chaos,release-check,cluster,vault,actor,context,grant,approve,reconcile,bootstrap}
+           ...
+uao: error: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+
+======================================================================
+FAIL: test_e8_approval_bounds_refuse (tests.adversarial.test_round5.Round5Tests.test_e8_approval_bounds_refuse)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/argparse.py", line 1941, in parse_known_args
+    namespace, args = self._parse_known_args(args, namespace)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2144, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2121, in consume_positionals
+    take_action(action, args)
+  File "/usr/lib/python3.12/argparse.py", line 2001, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2554, in _get_values
+    self._check_value(action, value[0])
+  File "/usr/lib/python3.12/argparse.py", line 2600, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 211, in cli
+    rc = cli_main(argv)
+         ^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/cli.py", line 794, in main
+    args = parser.parse_args(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1908, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1943, in parse_known_args
+    self.error(str(err))
+  File "/usr/lib/python3.12/argparse.py", line 2677, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "/usr/lib/python3.12/argparse.py", line 2664, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 453, in test_e8_approval_bounds_refuse
+    document, _ = self.approve_plan_cli(
+                  ^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 226, in approve_plan_cli
+    report = self.h.cli(argv)
+             ^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 213, in cli
+    self.fail(f"uao {' '.join(argv)} exited {exc.code}: "
+AssertionError: uao plan approve --plan /tmp/tmppt9bh7h0/plan-r5-bounds.json --key-file /tmp/tmppt9bh7h0/state-vooo.key --owner vooo --out /tmp/tmppt9bh7h0/plan-r5-bounds-approval.json --actor agent-a --bound-runtime runtime:service --context-id ctx-plan-r5-bounds --operations uao.agent-planner:plan --resources none --max-sessions 1 --max-calls 1 --budget-units 1 exited 2: usage: uao [-h]
+           {demo,status,init,principal,admin,migrate,list-capabilities,list-contracts,benchmark,bench,capabilities,plan-demo,plan-status,scale-test,validate-manifest,validate-contract,scan-inbox,inbox,goal-review,conformance,backup,restore,health,gate-report,serve,serve-kernel,worker,queue,discover,evaluate,anchor,supply-chain,chaos,release-check,cluster,vault,actor,context,grant,approve,reconcile,bootstrap}
+           ...
+uao: error: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+
+======================================================================
+FAIL: test_e9_owner_key_without_delegation_refused (tests.adversarial.test_round5.Round5Tests.test_e9_owner_key_without_delegation_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 516, in test_e9_owner_key_without_delegation_refused
+    with self.assertRaises(REFUSALS) as caught:
+AssertionError: (<class 'uao.errors.AuthorizationError'>, <class 'uao.errors.IdentityError'>, <class 'uao.errors.ValidationError'>) not raised
+
+======================================================================
+FAIL: test_p5_plan_show_and_ui_export (tests.adversarial.test_round5.Round5Tests.test_p5_plan_show_and_ui_export)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/argparse.py", line 1941, in parse_known_args
+    namespace, args = self._parse_known_args(args, namespace)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2144, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2121, in consume_positionals
+    take_action(action, args)
+  File "/usr/lib/python3.12/argparse.py", line 2001, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 2554, in _get_values
+    self._check_value(action, value[0])
+  File "/usr/lib/python3.12/argparse.py", line 2600, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 211, in cli
+    rc = cli_main(argv)
+         ^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/src/uao/cli.py", line 794, in main
+    args = parser.parse_args(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1908, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/argparse.py", line 1943, in parse_known_args
+    self.error(str(err))
+  File "/usr/lib/python3.12/argparse.py", line 2677, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "/usr/lib/python3.12/argparse.py", line 2664, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 629, in test_p5_plan_show_and_ui_export
+    document, _ = self.approve_plan_cli(
+                  ^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round5.py", line 226, in approve_plan_cli
+    report = self.h.cli(argv)
+             ^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.S06LJ63hhH/tree/tests/adversarial/test_round4.py", line 213, in cli
+    self.fail(f"uao {' '.join(argv)} exited {exc.code}: "
+AssertionError: uao plan approve --plan /tmp/tmp2xjp7zx2/plan-r5-show.json --key-file /tmp/tmp2xjp7zx2/state-vooo.key --owner vooo --out /tmp/tmp2xjp7zx2/plan-r5-show-approval.json --actor agent-a --bound-runtime runtime:service --context-id ctx-plan-r5-show --operations uao.agent-planner:plan --resources none --max-sessions 10 --max-calls 50 --budget-units 50 exited 2: usage: uao [-h]
+           {demo,status,init,principal,admin,migrate,list-capabilities,list-contracts,benchmark,bench,capabilities,plan-demo,plan-status,scale-test,validate-manifest,validate-contract,scan-inbox,inbox,goal-review,conformance,backup,restore,health,gate-report,serve,serve-kernel,worker,queue,discover,evaluate,anchor,supply-chain,chaos,release-check,cluster,vault,actor,context,grant,approve,reconcile,bootstrap}
+           ...
+uao: error: argument command: invalid choice: 'plan' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+
+----------------------------------------------------------------------
+Ran 16 tests in 45.966s
+
+FAILED (failures=9, errors=7)
+---
+RESULT: RED ON BASE (unittest exit 1) -- E1-E11 and E13-E18 fail on 3a059d1 as required

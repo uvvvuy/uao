@@ -120,6 +120,90 @@ def _sign_envelope(actor: Identity, key_bytes: bytes, purpose: str,
     return keyring.sign(signer=actor, purpose=purpose, payload=payload)
 
 
+def _format_plan_show_ar(document: dict[str, Any]) -> str:
+    """Arabic signing summary: every signed field, before signing.
+
+    P5: if signing is hard, people put the key back in the
+    service.  This prints the plan tasks/operations/resources,
+    actors, context, grant template and every bound, in Arabic,
+    for an approval document or a bare plan.json.
+    """
+    plan = document.get("plan") if isinstance(
+        document.get("plan"), dict) else document
+    lines = ["وثيقة اعتماد خطة — ما سيوقّعه المالك بالضبط", ""]
+    lines.append(f"الخطة: {plan.get('id', document.get('plan_id', ''))}")
+    lines.append(f"الهدف: {plan.get('goal', '')}")
+    if document.get("plan_definition_digest"):
+        lines.append(
+            "بصمة تعريف الخطة plan_definition_digest: "
+            f"{document['plan_definition_digest']}")
+    if document.get("plan_approval_digest"):
+        lines.append(
+            "بصمة وثيقة الاعتماد plan_approval_digest: "
+            f"{document['plan_approval_digest']}")
+    lines.append("")
+    lines.append("المهام:")
+    for task in plan.get("tasks", []):
+        if not isinstance(task, dict):
+            continue
+        operation = (
+            f"{task.get('component_id')}:{task.get('operation_id')}"
+            if task.get("component_id") else task.get("capability"))
+        lines.append(
+            f"- {task.get('id')}: العملية {operation}، "
+            f"المورد {task.get('resource')}، "
+            f"يعتمد على {task.get('depends_on') or []}، "
+            f"المعاملات {json.dumps(task.get('arguments') or {}, ensure_ascii=False)}")
+        if task.get("compensation"):
+            lines.append(
+                "  التعويض: " + json.dumps(
+                    task["compensation"], ensure_ascii=False))
+    lines.append("")
+    lines.append(
+        f"حدود الخطة: max_parallel={plan.get('max_parallel')}، "
+        f"max_calls={plan.get('max_calls')}، "
+        f"max_cost_units={plan.get('max_cost_units')}، "
+        f"max_seconds={plan.get('max_seconds')}")
+    if document.get("actors") is not None:
+        lines.append("")
+        lines.append("الفاعلون المسموحون:")
+        for actor in document.get("actors", []):
+            lines.append(
+                f"- {actor.get('actor_id')} عبر الغلاف "
+                f"{actor.get('bound_runtime_principal')}")
+        lines.append(f"السياق context_id: {document.get('context_id')}")
+        template = document.get("grant_template") or {}
+        lines.append("قالب المنحة grant_template:")
+        lines.append(f"- الموضوع subject: {template.get('subject')}")
+        lines.append(
+            "- العمليات operations: "
+            + ", ".join(template.get("operations", [])))
+        lines.append(
+            "- الموارد resources: "
+            + ", ".join(template.get("resources", [])))
+        lines.append(
+            "- النطاقات scopes: "
+            + ", ".join(template.get("scopes", [])))
+        lines.append(
+            f"- ttl_seconds={template.get('ttl_seconds')}، "
+            f"max_calls={template.get('max_calls')}، "
+            f"depth_remaining={template.get('depth_remaining')}، "
+            f"budget_units={template.get('budget_units')}، "
+            f"allow_wildcard={template.get('allow_wildcard')}")
+        lines.append("")
+        lines.append(f"الانتهاء expires_at: {document.get('expires_at')}")
+        lines.append(
+            f"max_sessions={document.get('max_sessions')}، "
+            f"max_calls={document.get('max_calls')}، "
+            f"budget_units={document.get('budget_units')}")
+        lines.append(f"المالك الموقّع: {document.get('owner_id', '')}")
+    lines.append("")
+    lines.append(
+        "التوقيع يتم محليًا بأمر uao plan approve؛ المفتاح لا "
+        "يُرسَل إلى أي خادم أبدًا.")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="uao", description="UAO walking skeleton")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -321,6 +405,91 @@ def main(argv: list[str] | None = None) -> int:
         help="مفتاح النواة للتحقق من MAC سجلات الخطة والمهام (U3)؛ "
              "بدونه يُستعمل UAO_KERNEL_KEY_FILE ويفشل التحميل مغلقًا إن غاب")
 
+    # Round 5 P7: human Ed25519 identity + external audit verify.
+    identity_cmd = sub.add_parser(
+        "identity", help="هوية بشرية Ed25519 عبر SSHSIG")
+    identity_sub = identity_cmd.add_subparsers(
+        dest="identity_command", required=True)
+    identity_enroll = identity_sub.add_parser(
+        "enroll", help="تسجيل إنسان بمفتاحه العام وحده")
+    identity_enroll.add_argument("--state", required=True)
+    identity_enroll.add_argument("--id", dest="principal_id",
+                                 required=True)
+    identity_enroll.add_argument("--kind", default="human",
+                                 choices=("human", "user"))
+    identity_enroll.add_argument("--controller", required=True)
+    identity_enroll.add_argument("--ssh-pubkey", required=True,
+                                 help="ملف مفتاح SSH العام")
+    identity_enroll.add_argument("--roles", default="")
+    identity_enroll.add_argument("--by", required=True)
+    identity_enroll.add_argument("--by-key", required=True)
+    identity_enroll.add_argument("--by-kind", default="human",
+                                 choices=("human", "user"))
+    identity_rotate = identity_sub.add_parser(
+        "rotate", help="تدوير إنسان من HMAC إلى Ed25519")
+    identity_rotate.add_argument("--state", required=True)
+    identity_rotate.add_argument("--id", dest="principal_id",
+                                 required=True)
+    identity_rotate.add_argument("--to-ssh-pubkey", required=True)
+    identity_rotate.add_argument("--key-file", required=True,
+                                 help="مفتاح HMAC الحالي للإنسان")
+    identity_rotate.add_argument("--kind", default="human",
+                                 choices=("human", "user"))
+    audit_cmd = sub.add_parser(
+        "audit", help="تصدير التدقيق والتحقق الخارجي")
+    audit_sub = audit_cmd.add_subparsers(
+        dest="audit_command", required=True)
+    audit_export = audit_sub.add_parser(
+        "export", help="تصدير أحداث التدقيق ووثائق الاعتماد")
+    audit_export.add_argument("--state", required=True)
+    audit_export.add_argument("--out", required=True)
+    audit_verify = audit_sub.add_parser(
+        "verify-external",
+        help="تحقق خارجي من الآثار البشرية دون مفتاح النواة")
+    audit_verify.add_argument("--allowed-signers", required=True)
+    audit_verify.add_argument("--export", required=True)
+
+    # Round 5 P1/P5: owner signing helper, outside the machine.
+    plan_cmd = sub.add_parser(
+        "plan", help="اعتماد خطة بوثيقة موقعة خارج الآلة")
+    plan_sub = plan_cmd.add_subparsers(
+        dest="plan_command", required=True)
+    plan_approve = plan_sub.add_parser(
+        "approve", help="توقيع وثيقة اعتماد خطة بمفتاح المالك محليًا")
+    plan_approve.add_argument("--plan", required=True,
+                              help="ملف plan.json")
+    plan_approve.add_argument("--key-file", required=True,
+                              help="ملف مفتاح المالك (0600)؛ لا يغادر هذا الجهاز")
+    plan_approve.add_argument("--owner", required=True,
+                              help="مبدأ المالك البشري الموقّع")
+    plan_approve.add_argument("--owner-kind", default="human")
+    plan_approve.add_argument("--out", required=True,
+                              help="ملف وثيقة الاعتماد approval.json")
+    plan_approve.add_argument("--actor", required=True,
+                              help="الفاعل الآلي المسموح")
+    plan_approve.add_argument("--bound-runtime",
+                              default="runtime:service")
+    plan_approve.add_argument("--context-id", required=True)
+    plan_approve.add_argument(
+        "--operations", required=True,
+        help="عمليات قالب المنحة مفصولة بفواصل")
+    plan_approve.add_argument(
+        "--resources", default="none",
+        help="موارد قالب المنحة مفصولة بفواصل")
+    plan_approve.add_argument("--scopes", default="")
+    plan_approve.add_argument("--ttl-seconds", type=int, default=86400)
+    plan_approve.add_argument("--max-sessions", type=int, default=100)
+    plan_approve.add_argument("--max-calls", type=int, default=1000)
+    plan_approve.add_argument("--budget-units", type=int, default=1000)
+    plan_approve.add_argument("--expires-days", type=float, default=7)
+    plan_approve.add_argument("--expires-at",
+                              help="انتهاء ISO-8601 صريح بدل الأيام")
+    plan_approve.add_argument("--allow-wildcard",
+                              action="store_true")
+    plan_show = plan_sub.add_parser(
+        "show", help="عرض كل ما سيوقّعه المالك بالعربية")
+    plan_show.add_argument("path", help="approval.json أو plan.json")
+
     scale = sub.add_parser(
         "scale-test",
         help="إثبات حجم محلي: 1000 وكيل و1000 أداة واكتشاف صغير وتنفيذ متزامن",
@@ -446,7 +615,13 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--tls-client-ca", help="CA اختياري لشهادات العملاء mTLS")
     serve.add_argument("--owner", help="مبدأ المالك البشري مُصدِر المنح الجذرية")
     serve.add_argument("--owner-key-file",
-                       help="ملف مفتاح المالك (0600) لتوقيع ظروف المنح")
+                       help="ملف مفتاح المالك (0600)؛ يتطلب --owner-key-delegation")
+    serve.add_argument(
+        "--owner-key-delegation", action="store_true",
+        help="إعلان علني أن عملية الخدمة تحمل مفتاح المالك")
+    serve.add_argument(
+        "--plan-approval-file",
+        help="وثيقة اعتماد خطة موقعة مسبقًا؛ بلا مفتاح مالك في الخدمة")
     serve.add_argument("--cors-origins",
                        help="أصول CORS مسموحة مفصولة بفواصل؛ الافتراضي مغلق")
 
@@ -485,6 +660,12 @@ def main(argv: list[str] | None = None) -> int:
     worker.add_argument("--max-jobs", type=int)
     worker.add_argument("--idle-timeout", type=float,
                         help="إيقاف بعد ثواني خمول؛ بدونه يعمل حتى الإيقاف اليدوي")
+    worker.add_argument(
+        "--owner-key-delegation", action="store_true",
+        help="إعلان علني أن عملية العامل تحمل مفتاح المالك")
+    worker.add_argument(
+        "--plan-approval-file",
+        help="وثيقة اعتماد خطة موقعة مسبقًا؛ بلا مفتاح مالك في العامل")
 
     queue_cmd = sub.add_parser("queue", help="حالة طابور العمال والمهام")
     queue_cmd.add_argument("--queue", required=True)
@@ -794,6 +975,190 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "identity":
+            from .canonical import digest as _digest
+            from .kernel.ed25519_verify import parse_ssh_public_key
+
+            public_key = parse_ssh_public_key(
+                Path(args.ssh_pubkey if args.identity_command
+                     == "enroll" else args.to_ssh_pubkey)
+                .read_text(encoding="utf-8")).hex()
+            if args.identity_command == "enroll":
+                roles = [role.strip() for role in
+                         args.roles.split(",") if role.strip()]
+                payload = {
+                    "principal_id": args.principal_id,
+                    "kind": args.kind,
+                    "controller": args.controller,
+                    "key_fingerprint": _digest(
+                        {"key": public_key}),
+                    "roles": sorted(roles), "os_uid": None,
+                    "no_peercred": False}
+                envelope = _sign_envelope(
+                    Identity(id=args.by, kind=args.by_kind),
+                    _read_identity_key_file(args.by_key),
+                    "principal_enroll", payload)
+                kernel_process = _kernel_for(
+                    args.state, "bare", principal_id=args.by,
+                    principal_kind=args.by_kind,
+                    key_file=args.by_key)
+                try:
+                    record = kernel_process.client.call("enroll", {
+                        "envelope": envelope, "envelopes": [],
+                        "principal_id": args.principal_id,
+                        "kind": args.kind,
+                        "controller": args.controller,
+                        "key_hex": "", "roles": roles,
+                        "os_uid": None, "no_peercred": False,
+                        "key_alg": "ed25519-sshsig",
+                        "public_key": public_key})
+                finally:
+                    kernel_process.close()
+                _print({
+                    "valid": True, **record,
+                    "key_alg": "ed25519-sshsig",
+                    "public_key": public_key,
+                    "message_ar": (
+                        "سُجّل الإنسان بمفتاحه العام وحده؛ النواة "
+                        "لا تملك أي سر له")})
+                return 0
+            envelope = _sign_envelope(
+                Identity(id=args.principal_id, kind=args.kind),
+                _read_identity_key_file(args.key_file),
+                "identity_rotate",
+                {"principal_id": args.principal_id,
+                 "public_key": public_key})
+            kernel_process = _kernel_for(
+                args.state, "bare",
+                principal_id=args.principal_id,
+                principal_kind=args.kind, key_file=args.key_file)
+            try:
+                record = kernel_process.client.call(
+                    "identity_rotate", {
+                        "envelope": envelope,
+                        "principal_id": args.principal_id,
+                        "public_key": public_key})
+            finally:
+                kernel_process.close()
+            _print({
+                "valid": True, **record,
+                "message_ar": (
+                    "دُوّر الإنسان إلى Ed25519 ومُحي سر HMAC "
+                    "من المخزن")})
+            return 0
+
+        if args.command == "audit":
+            from .audit import export_audit, verify_external
+
+            if args.audit_command == "export":
+                _print(export_audit(args.state, args.out))
+                return 0
+            report = verify_external(
+                args.allowed_signers, args.export)
+            _print(report)
+            return 0 if report["ok"] else 1
+
+        if args.command == "plan":
+            # Round 5 P1/P5: signing happens here, in the owner's
+            # own process; the document travels without the key.
+            from datetime import datetime, timedelta, timezone
+
+            from .kernel.client import sign_plan_approval_envelope
+            from .models import (
+                plan_approval_fields, plan_approval_fields_digest,
+                plan_definition_digest)
+
+            if args.plan_command == "show":
+                document = json.loads(Path(args.path).read_text(
+                    encoding="utf-8"))
+                print(_format_plan_show_ar(document))
+                return 0
+            plan = json.loads(Path(args.plan).read_text(
+                encoding="utf-8"))
+            if isinstance(plan, dict) and isinstance(
+                    plan.get("plan"), dict):
+                plan = plan["plan"]
+            if not isinstance(plan, dict) or not plan.get("id"):
+                raise UAOError("plan file must contain a plan object")
+            expires_at = args.expires_at or (
+                datetime.now(timezone.utc)
+                + timedelta(days=args.expires_days)).isoformat()
+            fields = plan_approval_fields(
+                plan_id=str(plan["id"]),
+                plan_definition_digest_value=plan_definition_digest(
+                    plan),
+                actors=[{
+                    "actor_id": args.actor,
+                    "bound_runtime_principal": args.bound_runtime}],
+                context_id=args.context_id,
+                grant_template={
+                    "subject": args.actor,
+                    "operations": [
+                        item.strip() for item in
+                        args.operations.split(",") if item.strip()],
+                    "resources": [
+                        item.strip() for item in
+                        args.resources.split(",") if item.strip()],
+                    "scopes": [
+                        item.strip() for item in
+                        args.scopes.split(",") if item.strip()],
+                    "ttl_seconds": args.ttl_seconds,
+                    "max_calls": args.max_calls,
+                    "depth_remaining": 2,
+                    "budget_units": args.budget_units,
+                    "allow_wildcard": args.allow_wildcard},
+                expires_at=expires_at,
+                max_sessions=args.max_sessions,
+                max_calls=args.max_calls,
+                budget_units=args.budget_units)
+            owner = Identity(id=args.owner, kind=args.owner_kind)
+            key_text = Path(args.key_file).read_text(
+                encoding="utf-8", errors="ignore")
+            if "PRIVATE KEY" in key_text:
+                # P7: SSH private key -> OpenSSH signs locally;
+                # uao never reads the key bytes.
+                from .kernel.client import (
+                    sign_plan_approval_envelope_sshsig)
+                envelope = sign_plan_approval_envelope_sshsig(
+                    owner=owner, ssh_key_file=args.key_file,
+                    fields=fields)
+            else:
+                envelope = sign_plan_approval_envelope(
+                    owner=owner,
+                    owner_key_bytes=_read_identity_key_file(
+                        args.key_file),
+                    fields=fields)
+            document = {
+                **fields,
+                "plan": plan,
+                "plan_approval_digest":
+                    plan_approval_fields_digest(fields),
+                "owner_id": args.owner,
+                "envelope": envelope,
+            }
+            out = Path(args.out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(out, os.O_CREAT | os.O_TRUNC | os.O_WRONLY,
+                         0o600)
+            try:
+                os.write(fd, json.dumps(
+                    document, ensure_ascii=False, indent=2,
+                    sort_keys=True).encode("utf-8"))
+            finally:
+                os.close(fd)
+            _print({
+                "plan_id": fields["plan_id"],
+                "plan_definition_digest":
+                    fields["plan_definition_digest"],
+                "plan_approval_digest":
+                    document["plan_approval_digest"],
+                "expires_at": expires_at,
+                "out": str(out),
+                "message_ar": (
+                    "وُقّعت وثيقة اعتماد الخطة محليًا؛ سلّم "
+                    "الوثيقة للخدمة، فالمفتاح لا يغادر جهازك")})
+            return 0
+
         if args.command == "init":
             # First-admin creation runs in a kernel subprocess; the
             # CLI never builds a Kernel in its own process (Q5).
@@ -1265,7 +1630,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "bootstrap":
             from .kernel.bootstrap import (
-                load_bootstrap_document, sign_bootstrap_payload)
+                load_bootstrap_document, sign_bootstrap_payload,
+                sign_bootstrap_payload_sshsig)
             if args.key_file or args.signer or args.role:
                 # One human, their own key file (T6): the kernel
                 # verifies at startup and never signs for anyone.
@@ -1276,11 +1642,19 @@ def main(argv: list[str] | None = None) -> int:
                 document = load_bootstrap_document(
                     args.in_path if args.in_path else None)
                 payload = document["payload"]
-                signature = sign_bootstrap_payload(
-                    payload, signer_id=args.signer,
-                    signer_kind=args.signer_kind,
-                    key_bytes=_read_identity_key_file(args.key_file),
-                    role=args.role)
+                if "PRIVATE KEY" in Path(args.key_file).read_text(
+                        encoding="utf-8", errors="ignore"):
+                    signature = sign_bootstrap_payload_sshsig(
+                        payload, signer_id=args.signer,
+                        signer_kind=args.signer_kind,
+                        ssh_key_file=args.key_file, role=args.role)
+                else:
+                    signature = sign_bootstrap_payload(
+                        payload, signer_id=args.signer,
+                        signer_kind=args.signer_kind,
+                        key_bytes=_read_identity_key_file(
+                            args.key_file),
+                        role=args.role)
                 signatures = [
                     item for item in document.get("signatures", [])
                     if not (isinstance(item, dict)
@@ -1706,15 +2080,30 @@ def main(argv: list[str] | None = None) -> int:
                     o.strip() for o in args.cors_origins.split(",") if o.strip()
                 ) if args.cors_origins else None,
             )
-            if args.owner or args.owner_key_file:
+            if args.owner or args.owner_key_file \
+                    or args.owner_key_delegation \
+                    or args.plan_approval_file:
                 from .service import validate_service_config
-                config.owner_principal_id = args.owner
-                config.owner_key_file = args.owner_key_file
+                if args.owner:
+                    config.owner_principal_id = args.owner
+                if args.owner_key_file:
+                    config.owner_key_file = args.owner_key_file
+                config.owner_key_delegation = bool(
+                    args.owner_key_delegation)
+                if args.plan_approval_file:
+                    config.plan_approval_file = \
+                        args.plan_approval_file
                 validate_service_config(config)
             serve_api(config)
             return 0
         if args.command == "worker":
             from .workers import JobQueue, Worker
+
+            if args.owner_key_delegation:
+                os.environ["UAO_OWNER_KEY_DELEGATION"] = "1"
+            if args.plan_approval_file:
+                os.environ["UAO_PLAN_APPROVAL_FILE"] = \
+                    args.plan_approval_file
 
             with JobQueue(args.queue) as queue:
                 result = Worker(

@@ -320,13 +320,16 @@ class ServiceConfig:
     tls_client_cafile: str | None = None
     # Exact allowlisted CORS origins; empty = CORS fully closed.
     cors_origins: tuple[str, ...] = ()
-    # T4 root-grant issuer: a human owner principal + their 0600
-    # key file, supplied explicitly by the operator.  Without it,
-    # plans needing a fresh root grant fail closed; the runtime
-    # wrapper (runtime:service) can never issue root grants.
+    # Round 5 P4 (W1): an owner key inside this automated
+    # process is a declared delegation or it refuses startup.
+    # The preferred production path holds no owner key at all:
+    # a pre-signed plan approval document (plan_approval_file)
+    # the owner signed offline with `uao plan approve`.
     owner_principal_id: str | None = None
     owner_key_file: str | None = None
     owner_kind: str = "human"
+    owner_key_delegation: bool = False
+    plan_approval_file: str | None = None
     # T7 kernel key custody: file outside the state directory
     # (or UAO_KERNEL_KEY_FILE).  The kernel refuses the default
     # sibling key on the non-simulated service profile.
@@ -352,6 +355,16 @@ def validate_service_config(config: ServiceConfig) -> None:
     """
     if not isinstance(config.state_path, str) or not config.state_path.strip():
         raise ValidationError("state_path must be a non-empty path")
+    # W1 refusal first: silent owner-key custody is named before
+    # any other configuration complaint.
+    if config.owner_key_file and not config.owner_key_delegation:
+        raise ValidationError(
+            "W1: owner key file in an automated service process "
+            "without declared delegation is refused; pass "
+            "--owner-key-delegation to declare that this process "
+            "holds the owner's key (status/gate/audit will name "
+            "it), or run without the key from a pre-signed plan "
+            "approval document (--plan-approval-file)")
     if config.queue_path is not None and (
         not isinstance(config.queue_path, str) or not config.queue_path.strip()
     ):
@@ -436,7 +449,13 @@ def validate_service_config(config: ServiceConfig) -> None:
     if bool(config.owner_principal_id) != bool(config.owner_key_file):
         raise ValidationError(
             "owner_principal_id and owner_key_file must be supplied "
-            "together (root-grant issuer, T4)")
+            "together (declared owner-key delegation, P4)")
+    if config.plan_approval_file:
+        approval_path = Path(config.plan_approval_file)
+        if not approval_path.is_file() or approval_path.is_symlink():
+            raise ValidationError(
+                "plan_approval_file must be an existing regular "
+                "file (the owner-signed approval document)")
     if config.owner_kind not in {"human", "user"}:
         raise ValidationError("owner_kind must be human or user")
     if config.owner_key_file:
@@ -885,10 +904,80 @@ class UaoService:
                     or os.environ.get("UAO_KERNEL_KEY_FILE") or None)
         return self._kernel_process.client
 
+    def _declare_owner_key_delegation(self, client: Any) -> None:
+        """Announce declared owner-key custody to the kernel (P4).
+
+        Once per service instance; the audit event makes status,
+        gate and issued_via labelling name it from then on.
+        """
+        if not self.config.owner_key_delegation:
+            return
+        if getattr(self, "_delegation_declared", False):
+            return
+        client.call("audit_note", {
+            "event_type": "external.owner_key_delegation",
+            "subject": self.config.owner_principal_id or "",
+            "payload": {
+                "process": "service",
+                "warning_ar": (
+                    "مفتاح المالك داخل عملية آلية؛ كل ما تصدره "
+                    "هذه العملية يعادل توقيع المالك")}})
+        self._delegation_declared = True
+
+    def _plan_approval_document(self) -> dict[str, Any] | None:
+        if not self.config.plan_approval_file:
+            return None
+        return json.loads(Path(
+            self.config.plan_approval_file).read_text(
+                encoding="utf-8"))
+
+    def health(self) -> dict[str, Any]:
+        """Service health incl. declared owner-key custody (P4)."""
+        delegated = bool(
+            self.config.owner_key_file
+            and self.config.owner_key_delegation)
+        if delegated:
+            self._declare_owner_key_delegation(self._client())
+        return {
+            "ok": True, "service": "uao-local",
+            "owner_key_in_process": delegated,
+            "owner_key_warning_ar": (
+                "مفتاح المالك داخل عملية آلية؛ كل ما تصدره هذه "
+                "العملية يعادل توقيع المالك" if delegated else None),
+            "plan_approval_file": self.config.plan_approval_file,
+            "message_ar": "الخدمة المحلية تعمل",
+        }
+
+    def ui_html(self) -> str:
+        return UI_HTML
+
+    def export_plan(self, plan_id: str) -> dict[str, Any]:
+        """Export plan.json for offline owner signing (P5).
+
+        The key never comes to the server: the owner signs the
+        exported plan with `uao plan approve` locally and the
+        service later loads only the signed approval document.
+        """
+        def run(system: Any) -> dict[str, Any]:
+            plan = system.orchestrator.plans.get(plan_id)
+            if plan is None:
+                raise _ApiError(
+                    404, f"unknown plan {plan_id}",
+                    "لا توجد خطة بهذا المعرف")
+            return {
+                "plan": plan.to_record(),
+                "message_ar": (
+                    "تصدير للتوقيع: وقّع هذه الخطة محليًا بأمر "
+                    "uao plan approve؛ المفتاح لا يُرسَل إلى "
+                    "الخادم أبدًا"),
+            }
+        return self._with_system(run)
+
     def _with_system(self, fn: Any) -> Any:
         """Run fn against a client-side system view (kernel subprocess)."""
         with self._system_lock:
             client = self._client()
+            self._declare_owner_key_delegation(client)
             catalog_payload = client.call("catalog", {})
             from .catalog import catalog_view, registry_replica
             registry = registry_replica(catalog_payload)
@@ -914,7 +1003,8 @@ class UaoService:
                 catalog_payload=catalog_payload,
                 orchestrator=client_orchestrator(
                     client, simulated=False, owner_client=owner_client,
-                    owner=owner, owner_key_bytes=owner_key))
+                    owner=owner, owner_key_bytes=owner_key,
+                    plan_approval=self._plan_approval_document()))
             return fn(system)
 
     # -- endpoints -----------------------------------------------------------
@@ -987,6 +1077,10 @@ class UaoService:
                  "owner_principal_id": self.config.owner_principal_id,
                  "owner_key_file": self.config.owner_key_file,
                  "owner_kind": self.config.owner_kind,
+                 "owner_key_delegation":
+                     self.config.owner_key_delegation,
+                 "plan_approval_file":
+                     self.config.plan_approval_file,
                  "kernel_key_file": self.config.kernel_key_file},
                 idempotency_key=key,
             )
@@ -1386,10 +1480,7 @@ def make_server(service: UaoService) -> ThreadingHTTPServer:
                     )
                     return
                 if method == "GET" and path == "/api/health":
-                    self._send_json(200, {
-                        "ok": True, "service": "uao-local",
-                        "message_ar": "الخدمة المحلية تعمل",
-                    })
+                    self._send_json(200, service.health())
                     return
                 identity = service.authenticate(
                     method=method, path=path, headers=self.headers,
@@ -1426,6 +1517,11 @@ def make_server(service: UaoService) -> ThreadingHTTPServer:
                 elif method == "GET" and path == "/api/plans":
                     service.require(identity, "viewer", "operator")
                     self._send_json(200, service.list_plans())
+                elif method == "GET" and len(parts) == 4 and parts[:2] == ["api", "plans"] and parts[3] == "export":
+                    # P5: export plan.json for offline signing;
+                    # no key field is ever accepted here.
+                    service.require(identity, "viewer", "operator")
+                    self._send_json(200, service.export_plan(parts[2]))
                 elif method == "GET" and len(parts) == 3 and parts[:2] == ["api", "plans"]:
                     service.require(identity, "viewer", "operator")
                     self._send_json(200, service.plan_status(parts[2]))
@@ -1583,6 +1679,19 @@ def config_from_env(
     fail-closed validation as programmatic config — e.g. a
     non-loopback ``UAO_HOST`` without TLS is refused here.
     """
+    # W1 first: UAO_OWNER_KEY_FILE without the declared
+    # delegation variable refuses before anything else parses.
+    if os.environ.get("UAO_OWNER_KEY_FILE") and \
+            os.environ.get("UAO_OWNER_KEY_DELEGATION", "").strip() \
+            not in {"1", "true", "yes"}:
+        raise ValidationError(
+            "W1: UAO_OWNER_KEY_FILE in an automated service "
+            "process without declared delegation is refused; "
+            "pass --owner-key-delegation (or set "
+            "UAO_OWNER_KEY_DELEGATION=1) to declare that this "
+            "process holds the owner's key, or run without the "
+            "key from a pre-signed plan approval document "
+            "(--plan-approval-file)")
     identities = load_identities_from_env()
     file_path = identities_file or os.environ.get("UAO_API_IDENTITIES_FILE", "")
     if file_path:
@@ -1640,6 +1749,13 @@ def config_from_env(
         cors_origins=cors_origins,
         owner_principal_id=os.environ.get("UAO_OWNER_PRINCIPAL") or None,
         owner_key_file=os.environ.get("UAO_OWNER_KEY_FILE") or None,
+        # P4: UAO_OWNER_KEY_FILE alone never delegates silently;
+        # the declaration is its own explicit variable.
+        owner_key_delegation=os.environ.get(
+            "UAO_OWNER_KEY_DELEGATION", "").strip() in {
+                "1", "true", "yes"},
+        plan_approval_file=os.environ.get(
+            "UAO_PLAN_APPROVAL_FILE") or None,
         kernel_key_file=os.environ.get("UAO_KERNEL_KEY_FILE") or None,
     )
 
@@ -1763,6 +1879,7 @@ async function refreshAll(){
   document.getElementById('plans').innerHTML=plans.status==='fulfilled'?(plans.value.plans.length?plans.value.plans.map(p=>
     `<p><b>${esc(p.plan_id)}</b> — ${esc(p.status)} — ${esc(p.goal)}
      <button class="secondary" data-action="run-plan" data-id="${esc(p.plan_id)}">تنفيذ</button>
+     <button class="secondary" data-action="export-plan" data-id="${esc(p.plan_id)}">تصدير للتوقيع</button>
      <button class="secondary" data-action="cancel-plan" data-id="${esc(p.plan_id)}">إلغاء</button></p>`).join(''):'لا خطط بعد'):denied;
   document.getElementById('humans').innerHTML=humans.status==='fulfilled'?(humans.value.human_tasks.length?humans.value.human_tasks.map(t=>
     `<p><b>${esc(t.title)}</b> — ${esc(t.status)} — المسند إليه: ${esc(t.assignee)}
@@ -1781,6 +1898,11 @@ async function createGoal(){try{
 }catch(e){document.getElementById('goalOut').textContent='خطأ: '+e.message}}
 async function runPlan(id){try{await api('POST',`/api/plans/${id}/run`,{mode:'queue'});refreshAll()}catch(e){alert(e.message)}}
 async function cancelPlan(id){try{await api('POST',`/api/plans/${id}/cancel`,{});refreshAll()}catch(e){alert(e.message)}}
+async function exportPlan(id){try{const data=await api('GET',`/api/plans/${id}/export`);
+  const blob=new Blob([JSON.stringify(data.plan,null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download=id+'.json';a.click();URL.revokeObjectURL(a.href);
+  alert(data.message_ar)}catch(e){alert(e.message)}}
 async function humanAction(id,action){try{await api('POST',`/api/human-tasks/${id}/${action}`,{});refreshAll()}catch(e){alert(e.message)}}
 async function humanComplete(id){
   const ref=prompt('مرجع الدليل (مثال evidence://report-1)');
@@ -1798,6 +1920,7 @@ document.addEventListener('click', event => {
     'create-goal': () => createGoal(),
     'run-plan': () => runPlan(id),
     'cancel-plan': () => cancelPlan(id),
+    'export-plan': () => exportPlan(id),
     'human-accept': () => humanAction(id, 'accept'),
     'human-complete': () => humanComplete(id),
   };

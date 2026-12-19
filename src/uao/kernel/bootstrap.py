@@ -92,6 +92,35 @@ def sign_bootstrap_payload(payload: dict[str, Any], *, signer_id: str,
     return envelope
 
 
+def sign_bootstrap_payload_sshsig(payload: dict[str, Any], *,
+                                  signer_id: str, signer_kind: str,
+                                  ssh_key_file: str,
+                                  role: str) -> dict[str, Any]:
+    """Bootstrap signature by OpenSSH in the human's process (P7)."""
+    import subprocess
+    import tempfile
+
+    envelope = bootstrap_envelope(
+        payload, signer_id=signer_id, signer_kind=signer_kind,
+        role=role)
+    envelope["algorithm"] = "ed25519-sshsig"
+    message = canonical_json(envelope).encode("utf-8")
+    with tempfile.TemporaryDirectory(prefix="uao-sshsig-") as tmp:
+        message_path = Path(tmp) / "message"
+        message_path.write_bytes(message)
+        proc = subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-f", ssh_key_file,
+             "-n", "uao-bootstrap", str(message_path)],
+            capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0:
+            raise IdentityError(
+                "ssh-keygen -Y sign failed: "
+                + (proc.stderr or proc.stdout)[-500:])
+        envelope["signature"] = Path(
+            str(message_path) + ".sig").read_text(encoding="utf-8")
+    return envelope
+
+
 def verify_bootstrap_document(document: dict[str, Any],
                               principals: Any, *,
                               allow_simulated: bool = False,
@@ -140,10 +169,33 @@ def verify_bootstrap_document(document: dict[str, Any],
             raise IdentityError("bootstrap signature does not bind the payload")
         signed = {key: value for key, value in envelope.items()
                   if key != "signature"}
-        # Verification without exporting the signer's key (T6/A8).
-        if not principals.keyring.verify_hmac(
+        # P7: an Ed25519 human signs bootstrap with SSHSIG
+        # (namespace uao-bootstrap); verification uses only the
+        # enrolled public key.  HMAC remains for legacy humans
+        # pending rotation.
+        if getattr(record, "key_alg", "hmac-sha256") == \
+                "ed25519-sshsig":
+            from .ed25519_verify import SignatureError, verify_sshsig
+            if envelope.get("algorithm") != "ed25519-sshsig":
+                raise IdentityError(
+                    "bootstrap signer is Ed25519-enrolled; an "
+                    "HMAC bootstrap signature cannot be verified "
+                    "after rotation -- re-sign with "
+                    "'uao bootstrap sign --key-file <ssh key>'")
+            try:
+                verify_sshsig(
+                    bytes.fromhex(record.public_key),
+                    namespace="uao-bootstrap",
+                    message=canonical_json(signed).encode("utf-8"),
+                    armored=str(envelope.get("signature", "")))
+            except SignatureError as exc:
+                raise IdentityError(
+                    f"bootstrap signature is forged or invalid: "
+                    f"{exc}") from exc
+        elif not principals.keyring.verify_hmac(
                 signer_id, canonical_json(signed).encode("utf-8"),
                 str(envelope.get("signature", ""))):
+            # Verification without exporting the signer's key.
             raise IdentityError("bootstrap signature is forged or invalid")
         by_role[role] = record
     if set(by_role) != {"owner", "approver"}:

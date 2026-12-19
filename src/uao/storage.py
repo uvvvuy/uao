@@ -196,6 +196,16 @@ CREATE TABLE IF NOT EXISTS orchestration_tasks (
     payload_json TEXT NOT NULL,
     mac TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS plan_approvals (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS attempt_proves (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS human_tasks (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL,
@@ -244,6 +254,8 @@ _TABLES = {
     "metadata",
     "orchestration_plans",
     "orchestration_tasks",
+    "plan_approvals",
+    "attempt_proves",
     "human_tasks",
     "capability_health",
     "signed_nonces",
@@ -257,7 +269,10 @@ _TABLES = {
 # verifies every row and fails closed on SQLite tampering (or on a
 # pre-U3 unsigned row: empty MAC is never laundered into trust).
 _MAC_RECORD_TABLES = frozenset({
-    "orchestration_plans", "orchestration_tasks", "human_tasks"})
+    "orchestration_plans", "orchestration_tasks", "human_tasks",
+    # Round 5: plan approval documents and the attempt_proves
+    # index are kernel evidence; MAC-signed like task state.
+    "plan_approvals", "attempt_proves"})
 
 # -- default audit anchor (M3) ------------------------------------------
 ANCHOR_KIND = "uao-default-audit-anchor"
@@ -2016,6 +2031,11 @@ class SQLiteStore:
                     policy_decision_id=data.get("policy_decision_id"),
                     approval_id=data.get("approval_id"),
                     action_fingerprint=str(data.get("action_fingerprint") or ""),
+                    plan_id=str(data.get("plan_id") or ""),
+                    task_id=str(data.get("task_id") or ""),
+                    task_phase=str(data.get("task_phase") or ""),
+                    arguments_digest=str(
+                        data.get("arguments_digest") or ""),
                     created_at=created,
                     updated_at=updated,
                 )
@@ -2201,6 +2221,7 @@ class SQLiteStore:
     # -- orchestration / human tasks / health (schema v2) ----------------
     _RECORD_TABLES = frozenset({
         "orchestration_plans", "orchestration_tasks",
+        "plan_approvals", "attempt_proves",
         "human_tasks", "capability_health",
         "signed_nonces", "webhook_events", "ops_events",
     })
@@ -2391,6 +2412,40 @@ class SQLiteStore:
         except Exception:
             return mismatch
 
+    def _human_key_algs(self, tables: set) -> dict[str, int]:
+        if "principals" not in tables:
+            return {}
+        counts: dict[str, int] = {}
+        for (payload_json,) in self._execute(
+                "SELECT payload_json FROM principals").fetchall():
+            try:
+                record = json.loads(payload_json)
+            except ValueError:
+                continue
+            if (record.get("status", "active") == "active"
+                    and record.get("kind") in {"human", "user"}
+                    and record.get("trust", "enrolled")
+                    == "enrolled"):
+                alg = str(record.get("key_alg", "hmac-sha256"))
+                counts[alg] = counts.get(alg, 0) + 1
+        return counts
+
+    def _active_plan_approvals(self) -> int:
+        """Registered approval documents not yet expired (P6)."""
+        now = datetime.now(timezone.utc)
+        active = 0
+        for (payload_json,) in self._execute(
+                "SELECT payload_json FROM plan_approvals").fetchall():
+            try:
+                record = json.loads(payload_json)
+                expires = datetime.fromisoformat(
+                    str(record["expires_at"]).replace("Z", "+00:00"))
+            except (ValueError, KeyError, TypeError):
+                continue
+            if expires.tzinfo is not None and expires > now:
+                active += 1
+        return active
+
     def summary(self) -> dict[str, Any]:
         def count(table: str) -> int:
             return int(self._execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
@@ -2554,9 +2609,23 @@ class SQLiteStore:
             "approval_independence": approval_independence,
             # U5: wrappers lacking SO_PEERCRED, named.
             "wrappers_without_peercred": wrappers_without_peercred,
+            # Round 5 (W1/P4): a declared owner-key delegation in
+            # an automated process is named, never silent; the
+            # declaration is an audit event, so it survives the
+            # process that declared it.
+            "owner_key_in_process": any(
+                str(json.loads(payload_json).get("event_type", ""))
+                == "external.owner_key_delegation"
+                for (payload_json,) in self._execute(
+                    "SELECT payload_json FROM audit_events").fetchall()
+                if payload_json),
+            "plan_approvals_active": (
+                self._active_plan_approvals()
+                if "plan_approvals" in tables else 0),
+            "human_key_algs": self._human_key_algs(tables),
             # T7 declared trust model (option b): symmetric HMAC,
             # kernel fully trusted; see SECURITY.md.
-            "trust_model": "kernel_fully_trusted_hmac",
+            "trust_model": "kernel_trusted_for_execution_humans_ed25519",
             "kernel_key_location": (
                 "explicit_key_bytes" if self._kernel_key_file is None
                 else "state_directory" if (

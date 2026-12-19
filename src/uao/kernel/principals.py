@@ -120,6 +120,12 @@ class PrincipalRecord:
     # second founder's own separate ritual over the socket), or
     # "" (not a founding admin).
     founding_via: str = ""
+    # Round 5 P7: humans sign with Ed25519/SSHSIG in production;
+    # the kernel stores only the public key (hex).  HMAC remains
+    # for wrappers/system principals and legacy humans pending
+    # rotation (declared yellow, never silent).
+    key_alg: str = "hmac-sha256"  # hmac-sha256 | ed25519-sshsig
+    public_key: str = ""
 
 
 _SIMULATED_BOOTSTRAP = {
@@ -215,6 +221,8 @@ class PrincipalRegistry:
                     no_peercred=data.get("no_peercred") is True,
                     os_uid_source=str(data.get("os_uid_source", "")),
                     founding_via=str(data.get("founding_via", "")),
+                    key_alg=str(data.get("key_alg", "hmac-sha256")),
+                    public_key=str(data.get("public_key", "")),
                 )
                 if "trust" not in data and is_simulated_bootstrap_record(
                         record):
@@ -233,7 +241,8 @@ class PrincipalRegistry:
                         **record.__dict__,
                         "roles": frozenset(record.roles) | {"owner"}})
                 self.records[record.id] = record
-                if key_bytes is not None and record.id not in self.keyring.keys:
+                if key_bytes and record.key_alg != "ed25519-sshsig" \
+                        and record.id not in self.keyring.keys:
                     self.keyring.import_key(
                         Identity(id=record.id, kind=record.kind,
                                  tenant_id=record.tenant_id,
@@ -250,10 +259,20 @@ class PrincipalRegistry:
     def _persist(self, record: PrincipalRecord) -> None:
         if self.store is not None:
             # Wrapped persistence without raw key bytes leaving the
-            # keyring (T6/A8: no public key export).
+            # keyring (T6/A8: no public key export).  Ed25519
+            # humans persist an empty wrapped value: only the
+            # public key exists in the store (E17).
+            if record.key_alg == "ed25519-sshsig":
+                self.store.save_principal(
+                    self._record_dict(record), b"")
+                return
             self.keyring._persist_principal(
                 self.store,
-                {
+                self._record_dict(record))
+
+    @staticmethod
+    def _record_dict(record: PrincipalRecord) -> dict[str, Any]:
+        return {
                     "id": record.id, "kind": record.kind,
                     "tenant_id": record.tenant_id,
                     "deployment_id": record.deployment_id,
@@ -266,8 +285,10 @@ class PrincipalRegistry:
                     "os_uid": record.os_uid,
                     "no_peercred": record.no_peercred,
                     "os_uid_source": record.os_uid_source,
-                    "founding_via": record.founding_via,
-                })
+            "founding_via": record.founding_via,
+            "key_alg": record.key_alg,
+            "public_key": record.public_key,
+        }
 
     def _add(self, identity: Identity, *, controller: str, org_id: str,
              roles: frozenset[str], key_bytes: bytes | None,
@@ -276,7 +297,9 @@ class PrincipalRegistry:
              os_uid: int | None = None,
              no_peercred: bool = False,
              os_uid_source: str = "",
-             founding_via: str = "") -> PrincipalRecord:
+             founding_via: str = "",
+             key_alg: str = "hmac-sha256",
+             public_key: str = "") -> PrincipalRecord:
         if trust not in {"enrolled", "simulated", "simulated_legacy"}:
             raise IdentityError(f"unknown principal trust label: {trust!r}")
         with self._lock:
@@ -288,12 +311,24 @@ class PrincipalRegistry:
             if existing is not None and existing.status == "active":
                 raise IdentityError(
                     f"principal already enrolled: {identity.id}")
-            if key_bytes is not None and len(key_bytes) < 32:
+            if key_alg not in {"hmac-sha256", "ed25519-sshsig"}:
+                raise IdentityError(f"unknown key_alg: {key_alg!r}")
+            if key_alg == "ed25519-sshsig":
+                if len(public_key) != 64:
+                    raise IdentityError(
+                        "ed25519 public_key must be 32 bytes hex")
+                bytes.fromhex(public_key)
+                if key_bytes:
+                    raise IdentityError(
+                        "ed25519 principal must not carry a secret")
+            elif key_bytes is not None and len(key_bytes) < 32:
                 raise IdentityError(
                     "principal HMAC key must be at least 32 bytes")
             self.identities.claim(
                 identity.id, identity.kind, source="principal")
-            if key_bytes is not None:
+            if key_alg == "ed25519-sshsig":
+                pass  # public key only; nothing secret to import
+            elif key_bytes is not None:
                 self.keyring.import_key(identity, key_bytes)
             elif identity.id not in self.keyring.keys:
                 self.keyring.create(identity)
@@ -307,6 +342,7 @@ class PrincipalRegistry:
                 os_uid=os_uid, no_peercred=bool(no_peercred),
                 os_uid_source=os_uid_source,
                 founding_via=founding_via,
+                key_alg=key_alg, public_key=public_key,
             )
             self._persist(record)
             self.records[identity.id] = record
@@ -573,7 +609,9 @@ class PrincipalRegistry:
                org_id: str = "", trust: str = "enrolled",
                envelopes: Any = None,
                os_uid: int | None = None,
-               no_peercred: bool = False) -> PrincipalRecord:
+               no_peercred: bool = False,
+               key_alg: str = "hmac-sha256",
+               public_key: str = "") -> PrincipalRecord:
         """Enroll a principal with signed admin envelope(s) (Q2/T8).
 
         Non-sensitive roles take one admin envelope.  Sensitive
@@ -608,6 +646,22 @@ class PrincipalRegistry:
                 "--os-uid) or a declared --no-peercred exception "
                 "bound by the enrollment envelope; the peercred "
                 "layer does not fall away silently (U5)")
+        # P7/E16 migration rule: once any human is enrolled with
+        # Ed25519, this deployment has migrated and a new human
+        # HMAC enrollment in production refuses.  Simulated
+        # enrollment is labelled simulated and exempt.  Legacy
+        # HMAC humans before migration stay until rotated and
+        # turn status/release yellow (human_key_algs).
+        if (kind in {"human", "user"} and key_alg == "hmac-sha256"
+                and trust != "simulated" and not self.simulated
+                and any(record.kind in {"human", "user"}
+                        and record.key_alg == "ed25519-sshsig"
+                        and record.status == "active"
+                        for record in self.records.values())):
+            raise IdentityError(
+                "human HMAC enrollment refused in production "
+                "after Ed25519 migration (E16); enroll with "
+                "--ssh-pubkey (ed25519-sshsig) instead")
         all_envelopes = [envelope, *list(envelopes or ())]
         signers: list[PrincipalRecord] = []
         for item in all_envelopes:
@@ -619,7 +673,10 @@ class PrincipalRegistry:
             expected = {
                 "principal_id": principal_id, "kind": kind,
                 "controller": controller,
-                "key_fingerprint": key_fingerprint(key_bytes),
+                "key_fingerprint": (
+                    key_fingerprint(bytes.fromhex(public_key))
+                    if key_alg == "ed25519-sshsig"
+                    else key_fingerprint(key_bytes)),
             }
             for field_name, value in expected.items():
                 if payload.get(field_name) != value:
@@ -672,11 +729,15 @@ class PrincipalRegistry:
             signers = independent
         return self._add(
             Identity(id=principal_id, kind=kind), controller=controller,
-            org_id=org_id, roles=roles, key_bytes=key_bytes, trust=trust,
+            org_id=org_id, roles=roles,
+            key_bytes=(None if key_alg == "ed25519-sshsig"
+                       else key_bytes),
+            trust=trust,
             enrollment_root=tuple(sorted(
                 signer.id for signer in signers)),
             os_uid=os_uid, no_peercred=bool(no_peercred),
-            os_uid_source="declared" if os_uid is not None else "")
+            os_uid_source="declared" if os_uid is not None else "",
+            key_alg=key_alg, public_key=public_key)
 
     def join_founding_admin(
             self, *, envelope: dict[str, Any], principal_id: str,
@@ -777,7 +838,8 @@ class PrincipalRegistry:
             record = self.records.get(principal_id)
             if record is None:
                 raise IdentityError(f"unknown principal: {principal_id}")
-            self.keyring.revoke(principal_id)
+            if principal_id in self.keyring.keys:
+                self.keyring.revoke(principal_id)
             revoked = PrincipalRecord(
                 **{**record.__dict__, "status": "revoked"})
             self._persist(revoked)
@@ -843,6 +905,55 @@ class PrincipalRegistry:
                     marked.append(record.id)
         return marked
 
+    def human_key_algs(self) -> dict[str, int]:
+        """Active enrolled humans per key algorithm (P7)."""
+        counts: dict[str, int] = {}
+        for record in self.records.values():
+            if (record.status == "active"
+                    and record.kind in {"human", "user"}
+                    and record.trust == "enrolled"):
+                counts[record.key_alg] = \
+                    counts.get(record.key_alg, 0) + 1
+        return counts
+
+    def rotate_to_ed25519(self, *, envelope: dict[str, Any],
+                          principal_id: str,
+                          public_key: str) -> PrincipalRecord:
+        """Rotate a human from HMAC to Ed25519 (P7 migration).
+
+        Authorized by the human's own current envelope binding
+        the new public key fingerprint; the HMAC secret is then
+        erased from the keyring and the store row rewrites with
+        an empty wrapped value.
+        """
+        record = self.records.get(principal_id)
+        if record is None or record.status != "active":
+            raise IdentityError(f"unknown principal: {principal_id}")
+        if record.kind not in {"human", "user"}:
+            raise IdentityError("only humans rotate to Ed25519")
+        signer, payload = self.verify(
+            envelope, purpose="identity_rotate")
+        if signer.id != principal_id:
+            raise IdentityError(
+                "rotation envelope must be the human's own")
+        if payload.get("principal_id") != principal_id or \
+                payload.get("public_key") != public_key:
+            raise IdentityError(
+                "rotation envelope does not bind the new public key")
+        if len(public_key) != 64:
+            raise IdentityError(
+                "ed25519 public_key must be 32 bytes hex")
+        bytes.fromhex(public_key)
+        with self._lock:
+            rotated = PrincipalRecord(**{
+                **record.__dict__,
+                "key_alg": "ed25519-sshsig",
+                "public_key": public_key})
+            self._persist(rotated)
+            self.records[principal_id] = rotated
+            self.keyring.keys.pop(principal_id, None)
+            return rotated
+
     def sign_simulated_bootstrap_envelope(
             self, envelope: dict[str, Any]) -> dict[str, Any]:
         """Sign a bootstrap envelope for a simulated principal only.
@@ -892,12 +1003,103 @@ class PrincipalRegistry:
             raise IdentityError(
                 "simulated_legacy principal cannot sign: enroll a real "
                 "owner and revoke the simulated bootstrap principals")
-        payload = self.keyring.verify(
-            envelope, purpose=purpose, different_from=different_from,
-            consume_nonce=consume_nonce)
+        if record.key_alg == "ed25519-sshsig":
+            payload = self._verify_sshsig_envelope(
+                record, envelope, purpose=purpose,
+                different_from=different_from,
+                consume_nonce=consume_nonce)
+        else:
+            if envelope.get("algorithm") == "ed25519-sshsig":
+                raise IdentityError(
+                    "signer is not enrolled with ed25519-sshsig")
+            payload = self.keyring.verify(
+                envelope, purpose=purpose,
+                different_from=different_from,
+                consume_nonce=consume_nonce)
         if record.kind != str(envelope.get("signer_kind", "")):
             raise IdentityError("signer kind does not match registry")
         return record, payload
+
+    def _verify_sshsig_envelope(self, record, envelope, *,
+                                purpose, different_from,
+                                consume_nonce):
+        """P7: verify a human SSHSIG envelope with public key only.
+
+        Namespace is ``uao-<purpose>`` exactly (E14); the signed
+        message is the canonical unsigned envelope, recomputed
+        here (I-BIND/I-PROV), never taken from the carrier.
+        """
+        from datetime import datetime, timedelta, timezone
+
+        from .ed25519_verify import SignatureError, verify_sshsig
+
+        if envelope.get("kind") != "uao-signed-envelope" or \
+                envelope.get("algorithm") != "ed25519-sshsig":
+            raise IdentityError("unsupported signed envelope")
+        if envelope.get("purpose") != purpose:
+            raise IdentityError("signed envelope purpose mismatch")
+        if different_from and record.id == different_from:
+            raise IdentityError(
+                "separation of duties: signer must differ from "
+                "requester")
+        payload = envelope.get("payload")
+        if not isinstance(payload, dict):
+            raise IdentityError("signed envelope is malformed")
+        if digest(payload) != envelope.get("payload_digest"):
+            raise IdentityError(
+                "signed envelope payload digest mismatch")
+        try:
+            issued_at = datetime.fromisoformat(
+                str(envelope["issued_at"]).replace("Z", "+00:00"))
+            expires_at = datetime.fromisoformat(
+                str(envelope["expires_at"]).replace("Z", "+00:00"))
+            nonce = envelope["nonce"]
+            signature = envelope["signature"]
+        except Exception as exc:
+            raise IdentityError(
+                "signed envelope is malformed") from exc
+        now = datetime.now(timezone.utc)
+        duration = (expires_at - issued_at).total_seconds()
+        if (issued_at.tzinfo is None or expires_at.tzinfo is None
+                or duration <= 0 or duration > (
+                    31 * 24 * 3600 if purpose == "plan_approve"
+                    else 3600)
+                or issued_at > now + timedelta(seconds=60)
+                or now >= expires_at
+                or not isinstance(nonce, str)
+                or not 8 <= len(nonce) <= 256
+                or not isinstance(signature, str)):
+            raise IdentityError(
+                "signed envelope expired or has an invalid lifetime")
+        unsigned = {k: v for k, v in envelope.items()
+                    if k != "signature"}
+        try:
+            verify_sshsig(
+                bytes.fromhex(record.public_key),
+                namespace=f"uao-{purpose}",
+                message=canonical_json(unsigned).encode("utf-8"),
+                armored=signature)
+        except SignatureError as exc:
+            raise IdentityError(str(exc)) from exc
+        if consume_nonce:
+            nonce_id = f"{record.id}:{purpose}:{nonce}"
+            with self._lock:
+                if nonce_id in self.keyring._seen_nonces:
+                    raise IdentityError(
+                        "signed envelope replay detected")
+                if self.store is not None:
+                    try:
+                        self.store.insert_record("signed_nonces", {
+                            "id": nonce_id,
+                            "signer_id": record.id,
+                            "purpose": purpose,
+                            "expires_at": envelope["expires_at"],
+                            "consumed_at": now.isoformat()})
+                    except Exception as exc:
+                        raise IdentityError(
+                            "signed envelope replay detected") from exc
+                self.keyring._seen_nonces.add(nonce_id)
+        return dict(payload)
 
     def distinct_humans(self, a_id: str, b_id: str) -> bool:
         """True only for two active humans independent by root (T8).

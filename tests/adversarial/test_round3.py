@@ -1015,8 +1015,8 @@ class Round3Tests(unittest.TestCase):
         with self.universal_kernel() as client:
             status = client.status()
             self.assertEqual(
-                status["trust_model"], "kernel_fully_trusted_hmac")
-            self.assertIn("sign as any human",
+                status["trust_model"], "kernel_trusted_for_execution_humans_ed25519")
+            self.assertIn("cannot forge a human signature",
                           status["trust_model_detail"])
             self.assertEqual(
                 status["approval_independence"], "single_operator")

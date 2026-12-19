@@ -3,8 +3,9 @@
 قسم يدوي قصير؛ كل الأرقام في الكتلة المولّدة أسفل هذا الملف،
 ومصدرها الوحيد `release.json` الناتج عن `release-check`
 (`scripts/gen-status.py` يفشل ولا يكتب بلا تقرير ناجح).
-السرد التاريخي في `CHANGELOG.md`، وحالة مراحل التوجيه الثالث في
-`docs/HARDENING_DIRECTIVE_3.md`. يتحقق
+السرد التاريخي في `CHANGELOG.md`، وحالة مراحل التوجيه الخامس في
+`docs/HARDENING_DIRECTIVE_5.md` (وفيه STOPات صريحة: هجمات جدول
+السلطة المولّدة لكل صف، وتعميم توقيع CLI البشري). يتحقق
 `scripts/check-status-truth.py` من مطابقة الكتلة المولّدة
 لـ`release.json`.
 
@@ -20,12 +21,13 @@
 - الاكتمال محلي على مضيف واحد ضمن النطاق المختبر فقط: لا إنتاج
   موزع، ولا شبكة أو أجهزة حقيقية، ولا مزود حقيقي بمفاتيح وحصص،
   ولا KMS/HSM/IdP، ولا عزل حاويات منفذ فعليًا، ولا إغلاق S0-013.
-- الهوية HMAC محلية بمفاتيح متماثلة، لا مفاتيح عامة ولا IdP.
-  نموذج الثقة معلن (الخيار ب): `trust_model` في الكتلة المولّدة
-  أسفل — النواة موثوقة بالكامل وتحفظ سرّ كل إنسان، واختراقها
-  كلي؛ الحماية عزل نظام التشغيل (مفتاح نواة خارج مجلد الحالة،
-  مستخدم نظام مستقل، `SO_PEERCRED` على Linux) لا تشفير غير
-  متماثل. `approval_independence` لكل تثبيت بدرجته الفعلية:
+- توقيع الإنسان Ed25519/SSHSIG خارج الآلة والنواة تحفظ المفتاح
+  العام وحده؛ `trust_model` في الكتلة المولّدة أسفل. النواة
+  موثوقة للتنفيذ: اختراقها يتيح التنفيذ ويكشفه التحقق الخارجي
+  لاحقًا ولا يمنعه، ولا يثبت التوقيع أن وراء المفتاح إنسانًا.
+  البشر القدامى على HMAC حتى التدوير وبند gate أصفر
+  `human_key_algs`. الخدمة والعامل بلا مفتاح مالك إلا بتفويض
+  معلن أصفر `owner_key_in_process`. `approval_independence` لكل تثبيت بدرجته الفعلية:
   `simulated` أو `single_operator` أو `quorum_declared`
   (نِصاب من طقس واحد، أصفر `sod_independence` مع التحذير
   العربي) أو `quorum_os_separated` (فصل مستخدمي نظام مثبت
@@ -47,14 +49,16 @@
 <!-- GENERATED:BEGIN -->
 ## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)
 
-- إصدار الحزمة: 0.7.0
+- إصدار الحزمة: 0.8.0
 - نتيجة release-check: pass (ok=true)
-- توليد التقرير: 2026-12-19T08:10:02.364814+00:00
-- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 528
-- بوابة الطفرات: mutations=55, survived=0
+- توليد التقرير: 2026-12-19T11:07:47.813735+00:00
+- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 548
+- بوابة الطفرات: mutations=71, survived=0
 - نطاق الفحص: local-single-host
-- trust_model: kernel_fully_trusted_hmac
+- trust_model: kernel_trusted_for_execution_humans_ed25519
 - approval_independence: simulated
 - wrappers_without_peercred: none
+- owner_key_in_process: false
+- plan_approvals_active: 0
 - بصمة HEAD: غير متاحة — الشجرة المحلية بلا commits والدفع قرار مالك لاحق؛ هذا حد صريح، ولا ادعاء HEAD نظيف أو commit منشور.
 <!-- GENERATED:END -->

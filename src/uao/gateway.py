@@ -83,6 +83,14 @@ class ToolCallAttempt:
     policy_decision_id: str | None = None
     approval_id: str | None = None
     action_fingerprint: str = ""
+    # Round 5 (P3): kernel-stamped plan-task binding.  Set only
+    # by kernel_host after it verified the execute against the
+    # saved plan definition; empty for non-plan executes.  An
+    # attempt proves only the task named here.
+    plan_id: str = ""
+    task_id: str = ""
+    task_phase: str = ""
+    arguments_digest: str = ""
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
 
@@ -467,6 +475,9 @@ class ToolGateway:
         grant_id: str | None = None,
         approval_id: str | None = None,
         budget_cost: int = 1,
+        plan_id: str = "",
+        task_id: str = "",
+        task_phase: str = "",
     ) -> GatewayResult:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
             raise ValidationError("idempotency_key is required")
@@ -742,6 +753,10 @@ class ToolGateway:
             policy_decision_id=decision.id,
             approval_id=approval_id,
             action_fingerprint=fingerprint,
+            plan_id=plan_id,
+            task_id=task_id,
+            task_phase=task_phase,
+            arguments_digest=digest(arguments),
         )
         # Reserve intent, idempotency, approval consumption, grant call
         # budget, and the audit event atomically before any effect.  If

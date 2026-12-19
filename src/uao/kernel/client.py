@@ -267,17 +267,122 @@ def sign_context_register_envelope(
                  context_pack_fields_digest(canonical)})
 
 
+def _plan_approval_ttl(fields: dict[str, Any]) -> int:
+    """Envelope lives as long as the document it signs (P1/P7).
+
+    A plan approval is signed once, outside the machine, and
+    carried in later; a 300s envelope would make a 7-day document
+    unregistrable after five minutes.  The envelope expiry is the
+    document expiry, capped at 31 days, and replay is bounded by
+    the document idempotency + nonce consumption.
+    """
+    from datetime import datetime, timezone
+
+    expires = datetime.fromisoformat(
+        str(fields["expires_at"]).replace("Z", "+00:00"))
+    seconds = int((expires - datetime.now(timezone.utc)
+                   ).total_seconds())
+    return max(60, min(seconds, 31 * 24 * 3600))
+
+
+def sign_plan_approval_envelope(
+    *, owner: Identity, owner_key_bytes: bytes,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    """Owner envelope over a plan approval document (P1).
+
+    Signing side only, in the owner's own process: the document
+    then travels without the key, and the kernel measures every
+    act against it.
+    """
+    from ..models import plan_approval_fields_digest
+
+    keyring = IdentityKeyring()
+    keyring.load_signing_key(owner, owner_key_bytes)
+    return keyring.sign(
+        signer=owner, purpose="plan_approve",
+        ttl_seconds=_plan_approval_ttl(fields),
+        payload={"plan_approval_digest":
+                 plan_approval_fields_digest(fields)})
+
+
+def sign_envelope_sshsig(
+    *, signer: Identity, ssh_key_file: str, purpose: str,
+    payload: dict[str, Any], ttl_seconds: int = 300,
+) -> dict[str, Any]:
+    """Human envelope signed by OpenSSH in the human's process (P7).
+
+    ``ssh-keygen -Y sign -n uao-<purpose>`` signs the canonical
+    unsigned envelope; uao itself contains no Ed25519 signing
+    code and never reads the private key bytes.
+    """
+    import subprocess
+    import tempfile
+    import uuid
+    from datetime import datetime, timedelta, timezone
+
+    from ..canonical import canonical_json, digest
+
+    now = datetime.now(timezone.utc)
+    envelope: dict[str, Any] = {
+        "kind": "uao-signed-envelope",
+        "algorithm": "ed25519-sshsig",
+        "signer_id": signer.id,
+        "signer_kind": signer.kind,
+        "tenant_id": signer.tenant_id,
+        "deployment_id": signer.deployment_id,
+        "purpose": purpose,
+        "payload": payload,
+        "payload_digest": digest(payload),
+        "nonce": uuid.uuid4().hex,
+        "issued_at": now.isoformat(),
+        "expires_at": (now + timedelta(
+            seconds=ttl_seconds)).isoformat(),
+        "key_version": 1,
+    }
+    message = canonical_json(envelope).encode("utf-8")
+    with tempfile.TemporaryDirectory(prefix="uao-sshsig-") as tmp:
+        message_path = Path(tmp) / "message"
+        message_path.write_bytes(message)
+        proc = subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-f", ssh_key_file,
+             "-n", f"uao-{purpose}", str(message_path)],
+            capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0:
+            raise IdentityError(
+                "ssh-keygen -Y sign failed: "
+                + (proc.stderr or proc.stdout)[-500:])
+        envelope["signature"] = Path(
+            str(message_path) + ".sig").read_text(encoding="utf-8")
+    return envelope
+
+
+def sign_plan_approval_envelope_sshsig(
+    *, owner: Identity, ssh_key_file: str,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    """Plan approval signed Ed25519/SSHSIG (P7 before P1)."""
+    from ..models import plan_approval_fields_digest
+
+    return sign_envelope_sshsig(
+        signer=owner, ssh_key_file=ssh_key_file,
+        purpose="plan_approve",
+        ttl_seconds=_plan_approval_ttl(fields),
+        payload={"plan_approval_digest":
+                 plan_approval_fields_digest(fields)})
+
+
 def actor_session_fields(
     *, actor_id: str, bound_runtime_principal: str,
     context_id: str, grant_id: str,
 ) -> dict[str, Any]:
-    """The five U6 session fields; plan_digest binds the other four."""
+    """The five U6 session fields; the binding digest binds four."""
     return {
         "actor_id": actor_id,
         "bound_runtime_principal": bound_runtime_principal,
         "context_id": context_id,
         "grant_id": grant_id,
-        "plan_digest": _canonical_digest({
+        "session_binding_digest": _canonical_digest({
             "actor_id": actor_id,
             "bound_runtime_principal": bound_runtime_principal,
             "context_id": context_id,
@@ -336,17 +441,23 @@ def open_actor_session(
     signer_key_bytes: bytes | None = None,
     simulated: bool = False,
     parent_session: dict[str, Any] | None = None,
+    plan_approval_id: str | None = None,
 ) -> dict[str, Any]:
-    """Open an actor session through a runtime client (U6).
+    """Open an actor session through a runtime client (U6/P2).
 
-    Exactly one proof: a signer envelope (human self / owner plan),
-    a parent session narrowed to a descendant grant, or -- only on
-    a simulated kernel, labelled -- simulated=True.
+    Exactly one proof: a signer envelope (human self / owner), a
+    parent session narrowed to a descendant grant, a registered
+    plan approval document (plan_approval_id; no owner key in
+    this process), or -- only on a simulated kernel, labelled --
+    simulated=True.
     """
     fields = actor_session_fields(
         actor_id=actor_id,
         bound_runtime_principal=bound_runtime_principal,
         context_id=context_id, grant_id=grant_id)
+    if plan_approval_id:
+        return client.call("actor_session_open", {
+            **fields, "plan_approval_id": plan_approval_id})
     if simulated:
         return client.call("actor_session_open", {
             **fields, "simulated_proof": True})

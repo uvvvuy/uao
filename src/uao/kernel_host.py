@@ -60,10 +60,11 @@ approval_independence is graded simulated | single_operator |
 quorum_declared | quorum_os_separated (never a bare quorum), and
 ``admin_join`` is the second founder's own socket ritual with
 the joiner os_uid taken from SO_PEERCRED.  The declared
-trust model (T7, option b) is ``kernel_fully_trusted_hmac``: HMAC
-is symmetric, the kernel holds every human's secret wrapped under
-the kernel key, and whoever owns the kernel can sign as any human
--- stated in status and SECURITY.md, never hidden.
+trust model (round 5 P7) is
+``kernel_trusted_for_execution_humans_ed25519``: humans sign
+Ed25519/SSHSIG outside the machine, the kernel holds only public
+keys and cannot forge a human signature; it remains trusted for
+execution, stated in status and SECURITY.md, never hidden.
 """
 
 from __future__ import annotations
@@ -89,8 +90,10 @@ from .kernel import Kernel
 from .kernel.bootstrap import activate_components, ensure_bootstrap
 from .models import (
     Component, ComponentKind, ContextPack, Identity, LifecycleState,
-    Operation, SideEffect, root_grant_fields, root_grant_fields_digest,
-    utcnow,
+    Operation, SideEffect, plan_approval_fields,
+    plan_approval_fields_digest, plan_definition_digest,
+    plan_task_idempotency_key,
+    root_grant_fields, root_grant_fields_digest, utcnow,
 )
 from .registry import CapabilityRegistry
 from .storage import SQLiteStore
@@ -141,11 +144,18 @@ RPC_ROLES: dict[str, frozenset[str]] = {
     "actor_session_close": frozenset({"runtime"}),
     "plan_save": frozenset({"runtime"}),
     "task_transition": frozenset({"runtime"}),
+    # Round 5 P1: any wrapper may carry the owner's signed plan
+    # approval document; authority is the inner owner envelope,
+    # never the carrier.
+    "plan_approval_register": frozenset(
+        {"runtime", "owner", "admin"}),
     "attempt_result": frozenset({"runtime"}),
     "demo_info": frozenset({"runtime", "admin", "owner", "observer"}),
     "universal_info": frozenset(
         {"runtime", "admin", "owner", "observer"}),
     "enroll": frozenset({"admin"}),
+    "identity_rotate": frozenset(
+        {"runtime", "owner", "admin", "approver"}),
     # U4: admin_join's signer is unenrolled by definition; it is
     # dispatched before the RPC-role check, and the registry
     # founding-window + SO_PEERCRED conditions decide authority.
@@ -181,18 +191,23 @@ _SIMULATED_RPC_ROLES: dict[str, frozenset[str]] = {
 SIMULATED_PROFILES = frozenset({"demo", "universal-reference"})
 NON_SIMULATED_PROFILES = frozenset({"bare", "universal-service"})
 
-# T7 declared trust model (option b, documented in SECURITY.md):
-# HMAC is symmetric, so the kernel is fully trusted with every
-# human's secret.  No Ed25519 verifier is activated; claiming one
-# without an implementation would be the silent third option the
-# directive forbids.
-TRUST_MODEL = "kernel_fully_trusted_hmac"
+# P7 declared trust model: humans sign Ed25519/SSHSIG outside
+# the machine and the kernel holds only public keys, so it
+# cannot forge a human signature and every human act is
+# externally verifiable.  The kernel remains trusted for
+# execution (it is the gate); a compromised kernel can act and
+# external verification detects it afterwards, not prevent it.
+# Legacy HMAC humans pending rotation are counted in
+# status.human_key_algs and turn release-check yellow.
+TRUST_MODEL = "kernel_trusted_for_execution_humans_ed25519"
 TRUST_MODEL_DETAIL = (
-    "HMAC is symmetric: the kernel holds every human's secret "
-    "wrapped under the kernel key, and whoever owns the kernel "
-    "and its key can sign as any human. The kernel is therefore "
-    "declared fully trusted (trust_model="
-    "kernel_fully_trusted_hmac); run it as a dedicated OS user "
+    "Humans sign Ed25519/SSHSIG outside the machine; the kernel "
+    "holds only public keys and cannot forge a human signature. "
+    "The kernel is still trusted for execution: a compromised "
+    "kernel can execute, and external verification "
+    "(uao audit verify-external) detects it afterwards. "
+    "Legacy HMAC humans pending rotation are named in "
+    "human_key_algs. Run the kernel as a dedicated OS user "
     "holding the kernel key outside the state directory "
     "(docs/DEPLOYMENT_KERNEL.md).")
 
@@ -208,7 +223,11 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
         "actor", "actor_id", "context", "context_id", "grant_id",
         "component_id", "operation_id", "arguments", "resource",
         "idempotency_key", "approval_id", "budget_cost",
-        "session_id", "session_mac"}),
+        "session_id", "session_mac",
+        # Round 5 P3: plan-task binding.  For a plan task the
+        # kernel derives the idempotency key itself; a carrier
+        # key is refused there.
+        "plan_id", "task_id", "task_phase", "attempt_no"}),
     "approve": frozenset({"approval_id", "envelope"}),
     "reject": frozenset({"approval_id", "envelope"}),
     "reconcile": frozenset({
@@ -225,10 +244,16 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
         "grant_id", "session_id", "session_mac"}),
     # U6 contract fields; parent_* is the narrowing derivation
     # proof, ttl_seconds is bounded by the kernel (default 900).
+    # Round 5 P2/E11: the binding digest is named for what it
+    # binds (actor/wrapper/context/grant), never the old plan-digest name;
+    # the old field is unknown here.  plan_approval_id is the
+    # fourth proof: a registered owner-signed approval document.
     "actor_session_open": frozenset({
         "actor_id", "bound_runtime_principal", "context_id",
-        "grant_id", "plan_digest", "envelope", "ttl_seconds",
-        "parent_session_id", "parent_session_mac"}),
+        "grant_id", "session_binding_digest", "envelope",
+        "ttl_seconds", "parent_session_id", "parent_session_mac",
+        "plan_approval_id"}),
+    "plan_approval_register": frozenset({"document"}),
     "actor_session_close": frozenset({"session_id", "session_mac"}),
     "has_attempt": frozenset({
         "actor", "actor_id", "operation_key", "idempotency_key"}),
@@ -269,7 +294,10 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
     "universal_info": frozenset(),
     "enroll": frozenset({
         "envelope", "envelopes", "principal_id", "kind",
-        "controller", "key_hex", "roles", "os_uid", "no_peercred"}),
+        "controller", "key_hex", "roles", "os_uid", "no_peercred",
+        "key_alg", "public_key"}),
+    "identity_rotate": frozenset({
+        "envelope", "principal_id", "public_key"}),
     # U4: no os_uid field exists here -- the kernel records the
     # joiner uid from SO_PEERCRED, so asserting one is an
     # unknown field.
@@ -672,6 +700,265 @@ def _resolve_actor(host: HostedSystem, signer_id: str,
     return identity
 
 
+# -- Round 5: plan approvals + declared owner-key delegation -------------
+#
+# P1/P2: the owner's will is a signed document registered in the
+# kernel (MAC row), not a key inside the automated process.  P4:
+# an owner key inside a service/worker process is allowed only as
+# a declared delegation: the process announces it with an
+# external.owner_key_delegation audit note, status names
+# owner_key_in_process, the gate goes yellow, and every grant /
+# session / context issued under it is audited
+# issued_via=delegated_owner_key.  Silent custody (W1) is the
+# failure this round removes.
+
+OWNER_KEY_DELEGATION_WARNING_AR = (
+    "مفتاح المالك داخل عملية آلية؛ كل ما تصدره هذه العملية "
+    "يعادل توقيع المالك")
+
+
+def _owner_key_delegated(host: HostedSystem) -> bool:
+    if getattr(host.kernel, "owner_key_delegated", False):
+        return True
+    declared = any(
+        event.event_type == "external.owner_key_delegation"
+        for event in host.kernel.audit.events)
+    if declared:
+        host.kernel.owner_key_delegated = True
+    return declared
+
+
+def _issued_via(host: HostedSystem, default: str = "owner_envelope") -> str:
+    """Audit label for an owner-envelope issuance (P4/E10)."""
+    if _owner_key_delegated(host):
+        return "delegated_owner_key"
+    return default
+
+
+def _approval_memory(host: HostedSystem) -> dict[str, dict[str, Any]]:
+    memory = getattr(host.kernel, "_plan_approvals_memory", None)
+    if memory is None:
+        memory = {}
+        host.kernel._plan_approvals_memory = memory
+    return memory
+
+
+def _approval_records(host: HostedSystem) -> list[dict[str, Any]]:
+    if host.store is not None:
+        return host.store.load_records("plan_approvals")
+    # Memory fallback shares the dict with attempt_proves rows
+    # (keyed "attempt_proves:<id>"); only approval documents are
+    # approvals, never attempt index rows.
+    return [copy.deepcopy(record)
+            for key, record in _approval_memory(host).items()
+            if not key.startswith("attempt_proves:")]
+
+
+def _approval_get(host: HostedSystem,
+                  approval_id: str) -> dict[str, Any] | None:
+    if host.store is not None:
+        return host.store.load_record("plan_approvals", approval_id)
+    record = _approval_memory(host).get(approval_id)
+    return copy.deepcopy(record) if record is not None else None
+
+
+def _approval_put(host: HostedSystem, record: dict[str, Any]) -> None:
+    if host.store is not None:
+        host.store.save_record("plan_approvals", record)
+        return
+    _approval_memory(host)[str(record["id"])] = copy.deepcopy(record)
+
+
+def _approval_for_plan(host: HostedSystem,
+                       plan_id: str) -> dict[str, Any] | None:
+    """Latest registered approval naming this plan, if any."""
+    matches = [record for record in _approval_records(host)
+               if record.get("plan_id") == plan_id]
+    if not matches:
+        return None
+    return sorted(
+        matches, key=lambda r: str(r.get("registered_at", "")))[-1]
+
+
+def _approval_expired(record: dict[str, Any]) -> bool:
+    expires = datetime.fromisoformat(
+        str(record["expires_at"]).replace("Z", "+00:00"))
+    return utcnow() >= expires
+
+
+def _handle_plan_approval_register(
+        host: HostedSystem, signer_id: str,
+        payload: dict[str, Any]) -> dict[str, Any]:
+    """Register an owner-signed plan approval document (P1).
+
+    The carrier is any wrapper; authority is the owner's envelope
+    over the canonical approval fields.  The kernel registers the
+    plan context from the signed terms and issues the root grant
+    from grant_template itself -- no owner key is needed in the
+    carrying process, and the audit says
+    issued_via=plan_approval:<id>.  Re-registering the same
+    document is idempotent (same id, same grant, counters kept).
+    """
+    document = payload.get("document")
+    if not isinstance(document, dict):
+        raise ValidationError(
+            "plan_approval_register requires a document object")
+    try:
+        fields = plan_approval_fields(
+            plan_id=str(document.get("plan_id", "")),
+            plan_definition_digest_value=str(
+                document.get("plan_definition_digest", "")),
+            actors=document.get("actors"),
+            context_id=str(document.get("context_id", "")),
+            grant_template=document.get("grant_template") or {},
+            expires_at=str(document.get("expires_at", "")),
+            max_sessions=document.get("max_sessions"),
+            max_calls=document.get("max_calls"),
+            budget_units=document.get("budget_units"))
+    except Exception as exc:  # noqa: BLE001 - named refusal
+        raise ValidationError(
+            f"plan approval document invalid: {exc}") from None
+    approval_digest = plan_approval_fields_digest(fields)
+    if document.get("plan_approval_digest") != approval_digest:
+        raise AuthorizationError(
+            "plan approval document plan_approval_digest does not "
+            "match its fields; the document was altered after "
+            "signing")
+    envelope = document.get("envelope")
+    if not isinstance(envelope, dict):
+        raise AuthorizationError(
+            "plan approval document requires the owner's envelope "
+            "(purpose plan_approve); an unsigned document is not "
+            "the owner's will")
+    approval_id = "plan-approval-" + digest(envelope)[:16]
+    existing = _approval_get(host, approval_id)
+    if existing is not None:
+        grant = host.kernel.authority.verify(
+            str(existing.get("grant_id", "")))
+        return {
+            "plan_approval_id": approval_id,
+            "plan_id": existing["plan_id"],
+            "context_id": existing["context_id"],
+            "grant": _grant_record(grant) if grant else None,
+            "expires_at": existing["expires_at"],
+            "already_registered": True}
+    signer, signed_payload = host.kernel.principals.verify(
+        envelope, purpose="plan_approve")
+    if signer.kind not in {"human", "user"} \
+            or "owner" not in signer.roles:
+        raise AuthorizationError(
+            "plan approval requires a human owner's envelope; "
+            f"signer {signer.id!r} kind={signer.kind!r} roles="
+            f"{sorted(signer.roles)} cannot approve a plan")
+    if signed_payload.get("plan_approval_digest") != approval_digest:
+        raise AuthorizationError(
+            "plan approval envelope does not bind the document "
+            "fields: plan_approval_digest mismatch")
+    record = {
+        "id": approval_id,
+        **fields,
+        "plan_approval_digest": approval_digest,
+        "owner_id": signer.id,
+        "envelope_digest": digest(envelope),
+        # P7/E13: the signed document itself is stored so
+        # external verification needs no kernel key; a forged
+        # row with a valid MAC but no Ed25519 envelope fails it.
+        "envelope": envelope,
+        "document": {
+            **fields,
+            "plan_approval_digest": approval_digest,
+            "owner_id": signer.id,
+            "envelope": envelope},
+        "grant_id": "",
+        "sessions_used": 0,
+        "calls_used": 0,
+        "budget_used": 0,
+        "registered_at": utcnow().isoformat(),
+        "transport_principal": signer_id,
+    }
+    if _approval_expired(record):
+        host.kernel.audit.append(
+            "plan_approval.refused_expired", actor=signer.id,
+            subject=approval_id,
+            payload={"plan_id": fields["plan_id"],
+                     "expires_at": fields["expires_at"],
+                     "transport_principal": signer_id})
+        raise AuthorizationError(
+            f"plan approval {approval_id!r} expired at "
+            f"{fields['expires_at']}; the owner must sign a fresh "
+            "approval document")
+    template = fields["grant_template"]
+    wildcard = "*" in template["operations"] or \
+        "*" in template["resources"]
+    if wildcard and not template["allow_wildcard"]:
+        raise AuthorizationError(
+            "plan approval grant_template wildcard requires "
+            "allow_wildcard=true inside the signed document")
+    # Context from the signed terms (operations/resources of the
+    # template); immutable once registered (T3 rules apply).
+    from .kernel.contexts import RegisteredContext, fields_from_record
+    context_fields = fields_from_record({
+        "id": fields["context_id"],
+        "goal": f"plan approval {fields['plan_id']}",
+        "allowed_operations": template["operations"],
+        "allowed_resources": template["resources"],
+        "policy_profile": "approved_write",
+        "risk_level": "medium"})
+    registered_context = _contexts(host)._record(RegisteredContext(
+        fields=context_fields, created_by=signer.id,
+        trust="enrolled"))
+    host.kernel.audit.append(
+        "context.registered", actor=signer.id,
+        subject=registered_context.id,
+        payload={"context_digest": registered_context.context_digest,
+                 "allowed_operations":
+                     registered_context.fields["allowed_operations"],
+                 "issued_via": f"plan_approval:{approval_id}",
+                 "transport_principal": signer_id})
+    # Root grant from the template, issued by the kernel on the
+    # owner's documented will -- issuer is the signing owner.
+    grant = host.kernel.authority.issue_root(
+        issuer=Identity(id=signer.id, kind=signer.kind,
+                        tenant_id=signer.tenant_id,
+                        deployment_id=signer.deployment_id),
+        subject=template["subject"],
+        operations=frozenset(template["operations"]),
+        resources=tuple(template["resources"]),
+        scopes=frozenset(template["scopes"]),
+        ttl_seconds=template["ttl_seconds"],
+        max_calls=template["max_calls"],
+        depth_remaining=template["depth_remaining"],
+        context_pack_id=fields["context_id"],
+        budget_units=template["budget_units"])
+    record["grant_id"] = grant.id
+    _approval_put(host, record)
+    host.kernel.audit.append(
+        "plan_approval.registered", actor=signer.id,
+        subject=approval_id,
+        payload={"plan_id": fields["plan_id"],
+                 "plan_definition_digest":
+                     fields["plan_definition_digest"],
+                 "plan_approval_digest": approval_digest,
+                 "context_id": fields["context_id"],
+                 "grant_id": grant.id,
+                 "issued_via": f"plan_approval:{approval_id}",
+                 "transport_principal": signer_id})
+    host.kernel.audit.append(
+        "grant.issued", actor=signer.id, subject=grant.id,
+        payload={"issuer": grant.issuer, "subject": grant.subject,
+                 "operations": sorted(grant.operations),
+                 "resources": list(grant.resources),
+                 "issued_via": f"plan_approval:{approval_id}",
+                 "transport_principal": signer_id})
+    return {
+        "plan_approval_id": approval_id,
+        "plan_id": fields["plan_id"],
+        "context_id": fields["context_id"],
+        "grant": _grant_record(grant),
+        "expires_at": fields["expires_at"],
+        "already_registered": False}
+
+
 # -- U6: actor sessions (the carrier carries, the actor proves) ----------
 #
 # A session is short-lived (default 15 minutes), bound to
@@ -696,10 +983,10 @@ ACTOR_SESSION_MAX_TTL_SECONDS = 3600
 _HUMAN_ACTOR_KINDS = frozenset({"human", "user"})
 
 
-def actor_session_plan_digest(actor_id: str,
+def actor_session_binding_digest(actor_id: str,
                               bound_runtime_principal: str,
                               context_id: str, grant_id: str) -> str:
-    """The plan digest the proof envelope signs (U6 contract)."""
+    """Digest binding actor/wrapper/context/grant (U6/P2)."""
     return digest({
         "actor_id": actor_id,
         "bound_runtime_principal": bound_runtime_principal,
@@ -728,8 +1015,11 @@ class _ActorSession:
     wrapped_key: dict[str, str]
     record_mac: str
     proof_digest: str
-    proof_type: str  # human_envelope|owner_plan_envelope|parent_session|simulated
+    # human_envelope|owner_plan_envelope|parent_session|
+    # plan_approval|simulated
+    proof_type: str
     parent_session_id: str = ""
+    plan_approval_id: str = ""
     closed: bool = False
 
     def record_fields(self) -> dict[str, Any]:
@@ -743,6 +1033,7 @@ class _ActorSession:
             "proof_digest": self.proof_digest,
             "proof_type": self.proof_type,
             "parent_session_id": self.parent_session_id,
+            "plan_approval_id": self.plan_approval_id,
             "closed": self.closed}
 
 
@@ -957,7 +1248,7 @@ def _handle_actor_session_open(
     bound_runtime = str(payload.get("bound_runtime_principal") or "")
     context_id = str(payload.get("context_id") or "")
     grant_id = str(payload.get("grant_id") or "")
-    plan_digest = str(payload.get("plan_digest") or "")
+    binding_digest = str(payload.get("session_binding_digest") or "")
     if not actor_id or not bound_runtime or not context_id or not grant_id:
         raise ValidationError(
             "actor session open requires actor_id, "
@@ -968,11 +1259,11 @@ def _handle_actor_session_open(
             "actor session does not match actor: bound_runtime_"
             f"principal {bound_runtime!r} is not the signing runtime "
             f"{signer_id!r}; the named carrier must transport the proof")
-    expected_digest = actor_session_plan_digest(
+    expected_digest = actor_session_binding_digest(
         actor_id, bound_runtime, context_id, grant_id)
-    if plan_digest != expected_digest:
+    if binding_digest != expected_digest:
         raise AuthorizationError(
-            "actor session plan_digest does not bind actor_id/"
+            "actor session session_binding_digest does not bind actor_id/"
             "bound_runtime_principal/context_id/grant_id; the proof "
             "envelope must sign exactly those five fields")
     # The actor must be bound to the named carrier, the context
@@ -1007,18 +1298,87 @@ def _handle_actor_session_open(
             f"{ACTOR_SESSION_DEFAULT_TTL_SECONDS})")
     envelope = payload.get("envelope")
     simulated_proof = payload.get("simulated_proof") is True
+    plan_approval_id = str(payload.get("plan_approval_id") or "")
     parent_session_id = str(payload.get("parent_session_id") or "")
     parent_session_mac = str(payload.get("parent_session_mac") or "")
     proof_type = ""
     proof_digest = ""
     parent: _ActorSession | None = None
-    if envelope is None and not simulated_proof and not parent_session_id:
+    if envelope is None and not simulated_proof \
+            and not parent_session_id and not plan_approval_id:
         raise AuthorizationError(
-            "actor session requires an envelope proof from above: "
-            "the human's own envelope for a human actor, or the "
-            "owner's plan envelope for a machine actor; the runtime "
-            "wrapper cannot mint an actor session")
-    if simulated_proof:
+            "actor session requires an envelope proof from above: the "
+            "human's own envelope for a human actor, the owner's "
+            "envelope for a machine actor, or a registered "
+            "plan_approval_id document; the runtime wrapper "
+            "cannot mint an actor session")
+    approval_record: dict[str, Any] | None = None
+    if plan_approval_id:
+        # P2: session from the owner's signed document, no fresh
+        # owner envelope and no owner key in this process.  The
+        # document must cover actor, carrier, context and grant,
+        # be live, and have sessions left (E7/E8).
+        if actor.kind in _HUMAN_ACTOR_KINDS:
+            raise AuthorizationError(
+                "actor session for a human actor requires the "
+                "human's own envelope; a plan approval document "
+                "never represents a human")
+        approval_record = _approval_get(host, plan_approval_id)
+        if approval_record is None:
+            raise AuthorizationError(
+                f"plan_approval_id {plan_approval_id!r} is not a "
+                "registered plan approval document")
+        covered = {
+            (str(item.get("actor_id")),
+             str(item.get("bound_runtime_principal")))
+            for item in approval_record.get("actors", [])}
+        if (actor_id, bound_runtime) not in covered:
+            raise AuthorizationError(
+                f"actor session actor {actor_id!r} bound to "
+                f"{bound_runtime!r} is not covered by plan "
+                f"approval {plan_approval_id!r}")
+        if approval_record.get("context_id") != context_id:
+            raise AuthorizationError(
+                f"actor session context_id {context_id!r} is not "
+                f"covered by plan approval {plan_approval_id!r} "
+                f"(context {approval_record.get('context_id')!r})")
+        if approval_record.get("grant_id") != grant_id and not \
+                _grant_descends_from(
+                    host, grant_id,
+                    str(approval_record.get("grant_id", ""))):
+            raise AuthorizationError(
+                f"actor session grant {grant_id!r} is not covered "
+                f"by plan approval {plan_approval_id!r}")
+        if _approval_expired(approval_record):
+            host.kernel.audit.append(
+                "plan_approval.refused_expired",
+                actor=actor_id, subject=plan_approval_id,
+                payload={"plan_id": approval_record.get("plan_id"),
+                         "expires_at":
+                             approval_record.get("expires_at"),
+                         "transport_principal": signer_id})
+            raise AuthorizationError(
+                f"plan approval {plan_approval_id!r} expired at "
+                f"{approval_record.get('expires_at')}; sessions "
+                "from an expired approval document are refused")
+        if int(approval_record.get("sessions_used", 0)) >= int(
+                approval_record.get("max_sessions", 0)):
+            host.kernel.audit.append(
+                "plan_approval.session_bound_refused",
+                actor=actor_id, subject=plan_approval_id,
+                payload={"max_sessions":
+                             approval_record.get("max_sessions"),
+                         "sessions_used":
+                             approval_record.get("sessions_used"),
+                         "transport_principal": signer_id})
+            raise AuthorizationError(
+                f"plan approval {plan_approval_id!r} max_sessions "
+                f"{approval_record.get('max_sessions')} reached; "
+                "no further actor sessions from this document")
+        proof_type = "plan_approval"
+        proof_digest = str(
+            approval_record.get("plan_approval_digest", ""))
+    elif simulated_proof:
         if not host.kernel.simulated:
             raise AuthorizationError(
                 "actor session simulated_proof is refused on a "
@@ -1050,7 +1410,7 @@ def _handle_actor_session_open(
             "actor_id": actor_id,
             "bound_runtime_principal": bound_runtime,
             "context_id": context_id, "grant_id": grant_id,
-            "plan_digest": plan_digest,
+            "session_binding_digest": binding_digest,
             "parent_session_id": parent_session_id}
         expected_mac = hmac.new(
             registry.unwrap_key(parent),
@@ -1076,13 +1436,13 @@ def _handle_actor_session_open(
         proof_type = "parent_session"
         proof_digest = digest({
             "parent_session_id": parent_session_id,
-            "plan_digest": plan_digest})
+            "session_binding_digest": binding_digest})
     else:
         fields = {
             "actor_id": actor_id,
             "bound_runtime_principal": bound_runtime,
             "context_id": context_id, "grant_id": grant_id,
-            "plan_digest": plan_digest}
+            "session_binding_digest": binding_digest}
         try:
             signer, signed_payload = host.kernel.principals.verify(
                 envelope, purpose="actor_session_open")
@@ -1094,7 +1454,7 @@ def _handle_actor_session_open(
             raise AuthorizationError(
                 "actor session envelope proof does not bind exactly "
                 "actor_id/bound_runtime_principal/context_id/"
-                "grant_id/plan_digest")
+                "grant_id/session_binding_digest")
         if actor.kind in _HUMAN_ACTOR_KINDS:
             if signer.id != actor_id or signer.kind != actor.kind:
                 raise AuthorizationError(
@@ -1142,8 +1502,13 @@ def _handle_actor_session_open(
         wrapped_key=registry.wrap_key(
             session_id, bytes.fromhex(session_key)),
         record_mac="", proof_digest=proof_digest,
-        proof_type=proof_type, parent_session_id=parent_session_id)
+        proof_type=proof_type, parent_session_id=parent_session_id,
+        plan_approval_id=plan_approval_id)
     registry.add(session)
+    if approval_record is not None:
+        approval_record["sessions_used"] = int(
+            approval_record.get("sessions_used", 0)) + 1
+        _approval_put(host, approval_record)
     host.kernel.audit.append(
         "actor_session.opened_simulated" if proof_type == "simulated"
         else "actor_session.opened",
@@ -1154,6 +1519,14 @@ def _handle_actor_session_open(
             "expires_at": expires_at.isoformat(),
             "proof_type": proof_type, "proof_digest": proof_digest,
             "parent_session_id": parent_session_id,
+            "plan_approval_id": plan_approval_id,
+            "issued_via": (
+                f"plan_approval:{plan_approval_id}"
+                if proof_type == "plan_approval"
+                else _issued_via(host)
+                if proof_type in {"owner_plan_envelope",
+                                  "human_envelope"}
+                else proof_type),
             "transport_principal": signer_id})
     return {
         "session_id": session_id,
@@ -1439,15 +1812,27 @@ def _orchestration_put(host: HostedSystem, kind: str,
             copy.deepcopy(record)
 
 
+def _attempt_proves_record(host: HostedSystem,
+                           attempt_id: str) -> dict[str, Any] | None:
+    """Kernel attempt_proves index row (MAC'd in store)."""
+    if host.store is not None:
+        return host.store.load_record("attempt_proves", attempt_id)
+    return _approval_memory(host).get(f"attempt_proves:{attempt_id}")
+
+
 def _validate_attempt_evidence(host: HostedSystem, signer_id: str,
                                payload: dict[str, Any],
                                status: str) -> Any:
-    """U3: succeeded/compensated requires a ledger attempt.
+    """U3+P3: succeeded/compensated requires *this task's* attempt.
 
     The attempt must exist in the kernel gateway ledger, be
     succeeded, match (actor, operation_key, idempotency_key), the
-    actor must be bound to the signing wrapper, and result_digest
-    must equal the digest of the result stored in the ledger.
+    actor must be bound to the signing wrapper, result_digest
+    must equal the digest of the result stored in the ledger --
+    and (round 5) the attempt must carry the kernel-stamped
+    plan_id/task_id of the transitioning task.  An attempt the
+    carrier executed outside the plan, or for another task,
+    proves nothing here (W2/E1).
     """
     attempt_id = str(payload.get("attempt_id") or "")
     if not attempt_id:
@@ -1480,6 +1865,30 @@ def _validate_attempt_evidence(host: HostedSystem, signer_id: str,
             f"task_transition to {status!r} refused: attempt_id "
             f"{attempt_id!r} ledger status is {attempt.status!r}, "
             "not 'succeeded'")
+    plan_id = str(payload.get("plan_id") or "")
+    task_id = str(payload.get("task_id") or "")
+    if status in {"succeeded", "compensated"}:
+        # P3/E2 first: an attempt already proving another task
+        # is named as such, not merely as foreign evidence.
+        proves = _attempt_proves_record(host, attempt.id)
+        if proves is not None and (
+                proves.get("plan_id") != plan_id
+                or proves.get("task_id") != task_id):
+            raise AuthorizationError(
+                f"attempt already proves task "
+                f"{proves.get('plan_id')}:{proves.get('task_id')}; "
+                f"attempt_id {attempt.id!r} cannot also prove "
+                f"{plan_id}:{task_id}")
+    if getattr(attempt, "plan_id", "") != plan_id \
+            or getattr(attempt, "task_id", "") != task_id:
+        raise AuthorizationError(
+            f"attempt does not belong to plan task "
+            f"{plan_id}:{task_id}: attempt_id {attempt_id!r} was "
+            f"recorded for plan_id="
+            f"{getattr(attempt, 'plan_id', '')!r} task_id="
+            f"{getattr(attempt, 'task_id', '')!r}; a carrier "
+            "attempt outside the task definition is not evidence "
+            "for this task")
     ledger_digest = digest(attempt.result or {})
     if str(payload.get("result_digest") or "") != ledger_digest:
         raise AuthorizationError(
@@ -1502,11 +1911,232 @@ def _human_task_exists(host: HostedSystem, human_task_id: str) -> bool:
     return False
 
 
-def _plan_definition_digest(record: dict[str, Any]) -> str:
-    return digest({
-        field: record.get(field) for field in (
-            "goal", "tasks", "max_parallel", "max_calls",
-            "max_cost_units", "max_seconds")})
+
+
+def _kernel_resolve_refs(host: HostedSystem, plan_id: str,
+                         value: Any) -> Any:
+    """Resolve ``$task.path`` references from the kernel ledger.
+
+    P3/E4: the referenced result is read by the task's pinned
+    attempt_id from the gateway ledger -- never from a carrier
+    value or the display mirror.  Model output keeps its
+    untrusted mark, exactly as the orchestrator marks it.
+    """
+    if isinstance(value, str) and value.startswith("$"):
+        parts = value[1:].split(".")
+        ref_task = parts[0]
+        record = _orchestration_get(
+            host, "tasks", f"{plan_id}:{ref_task}")
+        if record is None or not record.get("attempt_id"):
+            raise AuthorizationError(
+                f"plan task reference {value!r} cannot be resolved "
+                "by the kernel: referenced task has no pinned "
+                "attempt in the kernel ledger")
+        attempt = host.kernel.gateway.attempts.get(
+            str(record["attempt_id"]))
+        if attempt is None or attempt.status != "succeeded":
+            raise AuthorizationError(
+                f"plan task reference {value!r} cannot be resolved "
+                "by the kernel: pinned attempt is not a succeeded "
+                "ledger attempt")
+        current: Any = copy.deepcopy(attempt.result or {})
+        if record.get("result_trust") == "untrusted":
+            current = {
+                **current, "_untrusted": True,
+                "_source_operation":
+                    record.get("selected_operation", "")}
+        for part in parts[1:]:
+            if not isinstance(current, dict) or part not in current:
+                raise AuthorizationError(
+                    f"plan task reference {value!r} path not found "
+                    "in the kernel ledger result")
+            current = current[part]
+        return current
+    if isinstance(value, dict):
+        return {key: _kernel_resolve_refs(host, plan_id, item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_kernel_resolve_refs(host, plan_id, item)
+                for item in value]
+    return value
+
+
+def _validate_plan_task_execute(
+        host: HostedSystem, payload: dict[str, Any],
+        *, actor_id: str) -> dict[str, Any] | None:
+    """P3: a plan-task execute is measured on the saved plan.
+
+    Returns None for a non-plan execute.  For a plan task the
+    kernel loads the MAC-saved definition, compares
+    component/operation/resource, resolves references itself and
+    compares the final arguments, derives the idempotency key
+    (a carrier-chosen key refuses), and enforces the approval
+    document's call/budget bounds when one is registered.
+    Refusals happen before any attempt is recorded (E3).
+    """
+    plan_id = payload.get("plan_id")
+    task_id = payload.get("task_id")
+    if plan_id is None and task_id is None:
+        return None
+    if not isinstance(plan_id, str) or not plan_id \
+            or not isinstance(task_id, str) or not task_id:
+        raise ValidationError(
+            "plan task execute requires both plan_id and task_id")
+    phase = str(payload.get("task_phase") or "execute")
+    if phase not in {"execute", "poll", "compensate"}:
+        raise ValidationError(f"unknown task_phase: {phase!r}")
+    if payload.get("idempotency_key"):
+        raise AuthorizationError(
+            "idempotency_key for a plan task is derived by the "
+            "kernel from plan_id/task_id/attempt_no; a "
+            "carrier-chosen idempotency key is refused")
+    plan = _orchestration_get(host, "plans", plan_id)
+    if plan is None:
+        raise AuthorizationError(
+            f"plan task execute for unknown plan_id {plan_id!r}; "
+            "save the plan with plan_save first")
+    approval = _approval_for_plan(host, plan_id)
+    if approval is not None and \
+            approval.get("plan_definition_digest") != \
+            plan_definition_digest(plan):
+        raise AuthorizationError(
+            "plan definition digest does not match the owner's "
+            f"approval {approval.get('id')!r} for plan "
+            f"{plan_id!r}; refusing to execute an edited plan")
+    task = next(
+        (item for item in plan.get("tasks", [])
+         if isinstance(item, dict) and item.get("id") == task_id),
+        None)
+    if task is None:
+        raise AuthorizationError(
+            f"task_id {task_id!r} is not a task of plan "
+            f"{plan_id!r}")
+    component_id = str(payload.get("component_id", ""))
+    operation_id = str(payload.get("operation_id", ""))
+    arguments = dict(payload.get("arguments") or {})
+    if phase == "poll":
+        # Human-task polling is part of the plan, not a wildcard:
+        # only check_task, only for the task's pinned human task.
+        if operation_id != "check_task":
+            raise AuthorizationError(
+                "plan task poll phase may only execute check_task, "
+                f"not {component_id}:{operation_id}")
+        record = _orchestration_get(
+            host, "tasks", f"{plan_id}:{task_id}")
+        pinned = str((record or {}).get("human_task_id") or "")
+        if not pinned or str(
+                arguments.get("human_task_id") or "") != pinned:
+            raise AuthorizationError(
+                "plan task poll human_task_id does not match the "
+                "kernel task record")
+        if set(arguments) - {"human_task_id", "assignee"}:
+            raise AuthorizationError(
+                "plan task poll arguments may only carry "
+                "human_task_id/assignee")
+        expected_arguments = arguments
+    else:
+        if phase == "compensate":
+            definition = task.get("compensation") or {}
+            if not definition:
+                raise AuthorizationError(
+                    f"plan task {plan_id}:{task_id} has no "
+                    "compensation definition")
+            pinned_component = str(definition.get("component_id", ""))
+            pinned_operation = str(definition.get("operation_id", ""))
+            raw_arguments = definition.get("arguments") or {}
+            task_resource = str(
+                definition.get("resource", task.get("resource", "")))
+        else:
+            pinned_component = str(task.get("component_id", ""))
+            pinned_operation = str(task.get("operation_id", ""))
+            raw_arguments = task.get("arguments") or {}
+            task_resource = str(task.get("resource", ""))
+        if pinned_component and pinned_operation:
+            if (component_id, operation_id) != (
+                    pinned_component, pinned_operation):
+                raise AuthorizationError(
+                    f"plan task {plan_id}:{task_id} pins operation "
+                    f"{pinned_component}:{pinned_operation}, not "
+                    f"{component_id}:{operation_id}")
+        elif phase == "execute" and task.get("capability"):
+            spec = None
+            catalog = getattr(host, "catalog", None)
+            if catalog is not None:
+                spec = catalog.specs.get(
+                    f"{component_id}:{operation_id}")
+            capability = getattr(spec, "capability", None) or \
+                getattr(spec, "discovery_tag", None)
+            if spec is not None and capability != task["capability"]:
+                raise AuthorizationError(
+                    f"plan task {plan_id}:{task_id} capability "
+                    f"{task['capability']!r} does not match "
+                    f"operation {component_id}:{operation_id} "
+                    f"(capability {capability!r})")
+        expected_arguments = _kernel_resolve_refs(
+            host, plan_id, copy.deepcopy(raw_arguments))
+        if digest(arguments) != digest(expected_arguments):
+            raise AuthorizationError(
+                f"execute arguments do not match plan task "
+                f"{plan_id}:{task_id} definition after kernel "
+                "reference resolution; the carrier cannot inject "
+                "arguments the plan did not ask for")
+        resource = payload.get("resource")
+        if resource is not None and task_resource \
+                and "{" not in task_resource \
+                and str(resource) != task_resource:
+            component = host.registry.get(component_id)
+            operation = component.operation(operation_id) \
+                if component else None
+            derived = None
+            if operation is not None and \
+                    operation.resource_template.strip() not in {
+                        "", "none"}:
+                try:
+                    derived = operation.derive_resource(
+                        expected_arguments)
+                except Exception:  # noqa: BLE001
+                    derived = None
+            if derived is None or str(resource) != derived:
+                raise AuthorizationError(
+                    f"execute resource {resource!r} does not match "
+                    f"plan task {plan_id}:{task_id} resource "
+                    f"{task_resource!r}")
+    attempt_no = payload.get("attempt_no", 1)
+    if isinstance(attempt_no, bool) \
+            or not isinstance(attempt_no, int) or attempt_no < 1:
+        raise ValidationError(
+            "plan task attempt_no must be an integer >= 1")
+    derived_key = plan_task_idempotency_key(
+        plan_id, task_id, phase, attempt_no)
+    if approval is not None:
+        budget_cost = int(payload.get("budget_cost", 1))
+        if int(approval.get("calls_used", 0)) + 1 > int(
+                approval.get("max_calls", 0)) or int(
+                approval.get("budget_used", 0)) + budget_cost > int(
+                approval.get("budget_units", 0)):
+            host.kernel.audit.append(
+                "plan_approval.budget_refused", actor=actor_id,
+                subject=str(approval.get("id")),
+                payload={"plan_id": plan_id, "task_id": task_id,
+                         "max_calls": approval.get("max_calls"),
+                         "calls_used": approval.get("calls_used"),
+                         "budget_units":
+                             approval.get("budget_units"),
+                         "budget_used":
+                             approval.get("budget_used")})
+            raise AuthorizationError(
+                f"plan approval {approval.get('id')!r} budget "
+                "exceeded: max_calls/budget_units bound reached; "
+                "the owner's document does not cover this call")
+        approval["calls_used"] = int(
+            approval.get("calls_used", 0)) + 1
+        approval["budget_used"] = int(
+            approval.get("budget_used", 0)) + budget_cost
+        _approval_put(host, approval)
+    return {
+        "plan_id": plan_id, "task_id": task_id,
+        "task_phase": phase, "idempotency_key": derived_key,
+        "arguments": expected_arguments}
 
 
 def _handle_plan_save(host: HostedSystem, signer_id: str,
@@ -1530,9 +2160,20 @@ def _handle_plan_save(host: HostedSystem, signer_id: str,
     status = str(record.get("status") or "")
     if status not in _PLAN_STATUSES:
         raise ValidationError(f"unknown plan status: {status!r}")
+    # P1/E6: a plan with a registered owner approval may only be
+    # saved with the exact approved definition.
+    approval = _approval_for_plan(host, plan_id)
+    if approval is not None and \
+            approval.get("plan_definition_digest") != \
+            plan_definition_digest(record):
+        raise AuthorizationError(
+            "plan definition digest does not match the owner's "
+            f"approval {approval.get('id')!r} for plan "
+            f"{plan_id!r}; the carrier cannot edit an approved "
+            "plan (task, argument, resource or budget)")
     existing = _orchestration_get(host, "plans", plan_id)
-    if existing is not None and _plan_definition_digest(existing) != \
-            _plan_definition_digest(record):
+    if existing is not None and plan_definition_digest(existing) != \
+            plan_definition_digest(record):
         raise AuthorizationError(
             f"plan {plan_id!r} already exists with a different "
             "definition; plan definitions are immutable in the kernel")
@@ -1637,6 +2278,17 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
         raise AuthorizationError(
             "succeeded task attempt_id cannot be swapped; the "
             "ledger attempt that proved success is fixed")
+    if status in {"succeeded", "compensated"} and attempt is not None:
+        # P3/E2: one attempt proves one task, kernel-indexed.
+        proves = _attempt_proves_record(host, attempt.id)
+        if proves is not None and (
+                proves.get("plan_id") != plan_id
+                or proves.get("task_id") != task_id):
+            raise AuthorizationError(
+                f"attempt already proves task "
+                f"{proves.get('plan_id')}:{proves.get('task_id')}; "
+                f"attempt_id {attempt.id!r} cannot also prove "
+                f"{plan_id}:{task_id}")
     record: dict[str, Any] = dict(existing or {})
     record.update({
         "id": record_id, "plan_id": plan_id, "task_id": task_id,
@@ -1721,6 +2373,17 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
         else:
             record.setdefault("result", None)
     _orchestration_put(host, "tasks", record)
+    if status in {"succeeded", "compensated"} and attempt is not None:
+        proves_record = {
+            "id": attempt.id, "plan_id": plan_id,
+            "task_id": task_id, "actor_id": actor_id,
+            "status": status,
+            "proved_at": utcnow().isoformat()}
+        if host.store is not None:
+            host.store.save_record("attempt_proves", proves_record)
+        else:
+            _approval_memory(host)[
+                f"attempt_proves:{attempt.id}"] = proves_record
     host.kernel.audit.append(
         "orchestration.task_transition",
         actor=actor_id or signer_id, subject=record_id,
@@ -1868,6 +2531,25 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             # U6: live actor sessions (keys never leave the kernel
             # except once at open; count only here).
             "actor_sessions": _actor_sessions(host).live_count(),
+            # Round 5 P4/P6: declared owner-key custody + live
+            # plan approval documents, named in status.
+            "owner_key_in_process": _owner_key_delegated(host),
+            "owner_key_warning_ar": (
+                OWNER_KEY_DELEGATION_WARNING_AR
+                if _owner_key_delegated(host) else None),
+            "plan_approvals_active": sum(
+                1 for record in _approval_records(host)
+                if not _approval_expired(record)),
+            # P7: humans per key algorithm; legacy HMAC humans
+            # are counted, never hidden.
+            "human_key_algs":
+                kernel.principals.human_key_algs(),
+            # P9: OS-account separation is not proof of distinct
+            # people; creating a second account defeats it.
+            "approval_independence_detail_ar": (
+                "فصل بحسابات نظام تشغيل، لا إثبات لأشخاص مختلفين"
+                if kernel.principals.approval_independence()
+                == "quorum_os_separated" else None),
             # U2: unresolved identity collisions, named in status;
             # execution under those names refuses until resolved.
             "identity_conflicts": (
@@ -1926,19 +2608,34 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             host, principal_id, payload, actor_id=actor.id,
             context_id=context.id,
             grant_id=str(grant_id) if grant_id else None)
+        # P3: plan-task executes are measured on the saved plan
+        # definition; the kernel resolves references and derives
+        # the idempotency key, and stamps the attempt binding.
+        plan_task = _validate_plan_task_execute(
+            host, payload, actor_id=actor.id)
         result = gateway.execute(
             actor=actor,
             context=context,
             grant_id=payload.get("grant_id"),
             component_id=str(payload.get("component_id", "")),
             operation_id=str(payload.get("operation_id", "")),
-            arguments=dict(payload.get("arguments") or {}),
+            arguments=dict(
+                plan_task["arguments"] if plan_task
+                else payload.get("arguments") or {}),
             resource=payload.get("resource"),
-            idempotency_key=str(payload.get("idempotency_key", "")),
+            idempotency_key=str(
+                plan_task["idempotency_key"] if plan_task
+                else payload.get("idempotency_key", "")),
             approval_id=payload.get("approval_id"),
-            budget_cost=int(payload.get("budget_cost", 1)))
+            budget_cost=int(payload.get("budget_cost", 1)),
+            plan_id=plan_task["plan_id"] if plan_task else "",
+            task_id=plan_task["task_id"] if plan_task else "",
+            task_phase=plan_task["task_phase"] if plan_task else "")
         return {"attempt_id": result.attempt_id,
                 "status": result.status, "result": result.result,
+                "idempotency_key": (
+                    plan_task["idempotency_key"] if plan_task
+                    else str(payload.get("idempotency_key", ""))),
                 # U3: kernel-computed digest of the ledger result;
                 # task_transition must present exactly this.
                 "result_digest": digest(result.result),
@@ -2114,6 +2811,9 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                      "resources": list(grant.resources),
                      "grant_fields_digest":
                          root_grant_fields_digest(fields),
+                     "issued_via": (
+                         "simulated" if simulated_issuer
+                         else _issued_via(host)),
                      "transport_principal": principal_id})
         if wildcard:
             kernel.audit.append(
@@ -2212,6 +2912,9 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                 "tasks": _orchestration_list(host, "tasks")}
     if message == "plan_save":
         return _handle_plan_save(host, principal_id, payload)
+    if message == "plan_approval_register":
+        return _handle_plan_approval_register(
+            host, principal_id, payload)
     if message == "task_transition":
         return _handle_task_transition(host, principal_id, payload)
     if message == "attempt_result":
@@ -2275,10 +2978,12 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             principal_id=str(payload["principal_id"]),
             kind=str(payload["kind"]),
             controller=str(payload["controller"]),
-            key_bytes=bytes.fromhex(str(payload["key_hex"])),
+            key_bytes=bytes.fromhex(str(payload.get("key_hex") or "")),
             roles=frozenset(payload.get("roles", ())),
             os_uid=payload.get("os_uid"),
-            no_peercred=payload.get("no_peercred") is True)
+            no_peercred=payload.get("no_peercred") is True,
+            key_alg=str(payload.get("key_alg") or "hmac-sha256"),
+            public_key=str(payload.get("public_key") or ""))
         return {"principal": record.id, "kind": record.kind,
                 "controller": record.controller,
                 "roles": sorted(record.roles), "trust": record.trust,
@@ -2288,6 +2993,13 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                 "deployment_mode": kernel.principals.deployment_mode,
                 "approval_independence":
                     kernel.principals.approval_independence()}
+    if message == "identity_rotate":
+        record = kernel.rotate_principal_to_ed25519(
+            envelope=payload["envelope"],
+            principal_id=str(payload["principal_id"]),
+            public_key=str(payload["public_key"]))
+        return {"principal": record.id, "key_alg": record.key_alg,
+                "public_key": record.public_key}
     if message == "principal_revoke":
         record = kernel.revoke_principal(
             envelope=payload["envelope"],
@@ -2317,7 +3029,8 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                          "note": "simulated kernel only"})
         else:
             registered = kernel.register_context(
-                envelope=envelope, fields=fields)
+                envelope=envelope, fields=fields,
+                issued_via=_issued_via(host))
         return {"context_id": registered.id,
                 "context_digest": registered.context_digest,
                 "created_by": registered.created_by,

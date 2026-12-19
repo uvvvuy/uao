@@ -110,12 +110,15 @@ class Kernel:
                          trust: str = "enrolled",
                          envelopes: Any = None,
                          os_uid: int | None = None,
-                         no_peercred: bool = False) -> PrincipalRecord:
+                         no_peercred: bool = False,
+                         key_alg: str = "hmac-sha256",
+                         public_key: str = "") -> PrincipalRecord:
         record = self.principals.enroll(
             envelope=envelope, principal_id=principal_id, kind=kind,
             controller=controller, key_bytes=key_bytes, roles=roles,
             org_id=org_id, trust=trust, envelopes=envelopes,
-            os_uid=os_uid, no_peercred=no_peercred)
+            os_uid=os_uid, no_peercred=no_peercred,
+            key_alg=key_alg, public_key=public_key)
         self.audit.append(
             "principal.enrolled", actor=str(envelope.get("signer_id", "")),
             subject=principal_id,
@@ -125,8 +128,22 @@ class Kernel:
                      "os_uid": record.os_uid,
                      "no_peercred": record.no_peercred,
                      "deployment_mode": self.principals.deployment_mode,
+                     "key_alg": record.key_alg,
                      "approval_independence":
                          self.principals.approval_independence()})
+        return record
+
+    def rotate_principal_to_ed25519(
+            self, *, envelope: dict[str, Any], principal_id: str,
+            public_key: str) -> PrincipalRecord:
+        record = self.principals.rotate_to_ed25519(
+            envelope=envelope, principal_id=principal_id,
+            public_key=public_key)
+        self.audit.append(
+            "principal.rotated_to_ed25519", actor=principal_id,
+            subject=principal_id,
+            payload={"key_alg": record.key_alg,
+                     "public_key": record.public_key})
         return record
 
     def join_founding_admin(self, *, envelope: dict[str, Any],
@@ -157,7 +174,9 @@ class Kernel:
         return record
 
     def register_context(self, *, envelope: dict[str, Any],
-                         fields: dict[str, Any]) -> RegisteredContext:
+                         fields: dict[str, Any],
+                         issued_via: str = "owner_envelope",
+                         ) -> RegisteredContext:
         """Owner-signed context registration (T3), audited."""
         registered = self.contexts.register(
             envelope=envelope, fields=fields)
@@ -166,7 +185,8 @@ class Kernel:
             subject=registered.id,
             payload={"context_digest": registered.context_digest,
                      "allowed_operations":
-                         registered.fields["allowed_operations"]})
+                         registered.fields["allowed_operations"],
+                     "issued_via": issued_via})
         return registered
 
     def revoke_principal(self, *, envelope: dict[str, Any],

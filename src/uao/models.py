@@ -377,6 +377,146 @@ def context_pack_fields_digest(fields: dict[str, Any]) -> str:
     return digest({"context_register_fields": fields})
 
 
+# -- Round 5: plan approval document (P1) --------------------------------
+#
+# The owner's will is a document, not a key in the machine: the
+# owner signs these canonical fields once, outside the automated
+# process (purpose ``plan_approve``), and the kernel measures
+# every later act -- plan_save definition, root grant, actor
+# session, execute budget -- against the registered document.
+
+PLAN_DEFINITION_FIELDS = (
+    "id", "goal", "tasks", "max_parallel", "max_calls",
+    "max_cost_units", "max_seconds")
+
+
+def plan_definition_digest(record: dict[str, Any]) -> str:
+    """Canonical digest of a whole plan definition.
+
+    Covers every task (id, capability/pinned operation, arguments
+    with ``$task.path`` references unresolved, resource,
+    dependencies, compensation) and the plan limits.  Volatile
+    run state (status, counters, root_grant_id) is excluded, so
+    the digest the owner approved is the digest plan_save checks.
+    """
+    return digest({
+        field: record.get(field) for field in PLAN_DEFINITION_FIELDS})
+
+
+def plan_approval_fields(
+    *,
+    plan_id: str,
+    plan_definition_digest_value: str,
+    actors: Any,
+    context_id: str,
+    grant_template: dict[str, Any],
+    expires_at: str,
+    max_sessions: int,
+    max_calls: int,
+    budget_units: int,
+) -> dict[str, Any]:
+    """Canonical plan-approval terms the owner envelope signs."""
+    if not isinstance(plan_id, str) or not plan_id.strip():
+        raise ValidationError("plan approval plan_id is required")
+    if not isinstance(plan_definition_digest_value, str) \
+            or not plan_definition_digest_value:
+        raise ValidationError(
+            "plan approval plan_definition_digest is required")
+    if not isinstance(context_id, str) or not context_id.strip():
+        raise ValidationError("plan approval context_id is required")
+    if not isinstance(actors, (list, tuple)) or not actors:
+        raise ValidationError(
+            "plan approval actors must be a non-empty list")
+    canonical_actors = []
+    for entry in actors:
+        if not isinstance(entry, dict):
+            raise ValidationError(
+                "plan approval actors entries must be objects")
+        actor_id = entry.get("actor_id")
+        bound = entry.get("bound_runtime_principal")
+        if not isinstance(actor_id, str) or not actor_id.strip() \
+                or not isinstance(bound, str) or not bound.strip():
+            raise ValidationError(
+                "plan approval actor requires actor_id and "
+                "bound_runtime_principal")
+        canonical_actors.append({
+            "actor_id": actor_id,
+            "bound_runtime_principal": bound})
+    canonical_actors.sort(
+        key=lambda item: (item["actor_id"],
+                          item["bound_runtime_principal"]))
+    if not isinstance(grant_template, dict):
+        raise ValidationError(
+            "plan approval grant_template must be an object")
+    template = root_grant_fields(
+        subject=str(grant_template.get("subject", "")),
+        operations=grant_template.get("operations", ()),
+        resources=grant_template.get("resources", ("*",)),
+        scopes=grant_template.get("scopes", ()),
+        ttl_seconds=grant_template.get("ttl_seconds", 3600),
+        max_calls=grant_template.get("max_calls", 100),
+        depth_remaining=grant_template.get("depth_remaining", 2),
+        context_pack_id=context_id,
+        budget_units=grant_template.get("budget_units", 100),
+        allow_wildcard=grant_template.get("allow_wildcard", False))
+    if template["subject"] not in {
+            item["actor_id"] for item in canonical_actors}:
+        raise ValidationError(
+            "plan approval grant_template subject must be one of "
+            "the approved actors")
+    if not isinstance(expires_at, str) or not expires_at:
+        raise ValidationError(
+            "plan approval expires_at is required (mandatory expiry)")
+    try:
+        parsed = datetime.fromisoformat(
+            expires_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValidationError(
+            "plan approval expires_at must be ISO-8601") from None
+    if parsed.tzinfo is None:
+        raise ValidationError(
+            "plan approval expires_at must carry a timezone")
+    for name, value in (("max_sessions", max_sessions),
+                        ("max_calls", max_calls),
+                        ("budget_units", budget_units)):
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < 1:
+            raise ValidationError(
+                f"plan approval {name} must be an integer >= 1")
+    return {
+        "plan_id": plan_id,
+        "plan_definition_digest": plan_definition_digest_value,
+        "actors": canonical_actors,
+        "context_id": context_id,
+        "grant_template": template,
+        "expires_at": expires_at,
+        "max_sessions": max_sessions,
+        "max_calls": max_calls,
+        "budget_units": budget_units,
+    }
+
+
+def plan_task_idempotency_key(
+    plan_id: str, task_id: str, task_phase: str,
+    attempt_no: int,
+) -> str:
+    """Kernel-derived idempotency key for a plan task (P3).
+
+    The carrier never chooses it; the orchestrator recomputes the
+    same value only to bind an approval action_digest to the
+    exact attempt the kernel will record.
+    """
+    return "plan-task:" + digest({
+        "plan_id": plan_id, "task_id": task_id,
+        "task_phase": task_phase,
+        "attempt_no": attempt_no})[:32]
+
+
+def plan_approval_fields_digest(fields: dict[str, Any]) -> str:
+    """Digest the owner signs (purpose ``plan_approve``)."""
+    return digest({"plan_approve_fields": fields})
+
+
 @dataclass(frozen=True)
 class Provider:
     id: str

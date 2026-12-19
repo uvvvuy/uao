@@ -786,8 +786,11 @@ class IdentityKeyring:
             raise IdentityError("signer key is revoked or identity-mismatched")
         if not isinstance(payload, dict):
             raise IdentityError("envelope payload must be an object")
-        if ttl_seconds <= 0 or ttl_seconds > 3600:
-            raise IdentityError("envelope ttl must be 1..3600 seconds")
+        if ttl_seconds <= 0 or ttl_seconds > (
+                31 * 24 * 3600 if purpose == "plan_approve" else 3600):
+            raise IdentityError(
+                "envelope ttl must be 1..3600 seconds "
+                "(plan_approve documents: up to 31 days)")
         envelope = {
             "kind": "uao-signed-envelope",
             "algorithm": "HMAC-SHA256",
@@ -852,7 +855,9 @@ class IdentityKeyring:
         now = utcnow()
         duration = (expires_at - issued_at).total_seconds()
         if (
-            duration <= 0 or duration > 3600
+            duration <= 0 or duration > (
+                    31 * 24 * 3600 if purpose == "plan_approve"
+                    else 3600)
             or issued_at > now + timedelta(seconds=60)
             or now >= expires_at
         ):

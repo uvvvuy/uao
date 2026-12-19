@@ -102,7 +102,9 @@ def generated_block(root: Path, release_path: Path) -> str:
     # the release report, never hand-written; a report without
     # them cannot generate STATUS.
     for field_name in ("trust_model", "approval_independence",
-                       "wrappers_without_peercred"):
+                       "wrappers_without_peercred",
+                       "owner_key_in_process",
+                       "plan_approvals_active"):
         if report.get(field_name) is None:
             raise SystemExit(
                 f"gen-status: release.json has no {field_name}; "
@@ -129,6 +131,13 @@ def generated_block(root: Path, release_path: Path) -> str:
         "- wrappers_without_peercred: "
         + (", ".join(report["wrappers_without_peercred"])
            if report["wrappers_without_peercred"] else "none"),
+        "- owner_key_in_process: "
+        + str(report["owner_key_in_process"]).lower()
+        + (" — أصفر: مفتاح المالك داخل عملية آلية؛ كل ما تصدره "
+           "هذه العملية يعادل توقيع المالك"
+           if report["owner_key_in_process"] else ""),
+        "- plan_approvals_active: "
+        + str(report["plan_approvals_active"]),
     ]
     if head:
         lines.append(f"- git HEAD: {head}")
