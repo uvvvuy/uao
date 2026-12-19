@@ -61,7 +61,8 @@ _MESSAGES = {
     "inbox_scan", "inbox_stage", "inbox_status", "enroll",
     "principal_revoke", "actor_bind", "actor_binding_revoke",
     "identity_conflict_resolve", "context_register", "admin_join",
-    "plan_approval_register", "identity_rotate",
+    "plan_approval_register", "plan_approval_revoke",
+    "identity_rotate",
 }
 _MAX_FRAME = 4_194_304
 
@@ -230,6 +231,7 @@ class KernelServer:
             except IdentityError:
                 self.host.close()
                 raise
+        client_ssh_public_key_hex: str | None = None
         if client_key_bytes is None and client_key_file is not None:
             # T1/A14: never auto-create a wrapper key; the owner
             # check above runs first so a fresh state reports
@@ -246,14 +248,32 @@ class KernelServer:
                 self.host.close()
                 raise IdentityError(
                     "wrapper key file must be 0600, not a symlink")
-            client_key_bytes = key_file_bytes(key_path.read_bytes())
-        if client_principal_id is not None and client_key_bytes is not None:
-            # T1: verify the enrolled wrapper; auto-enrollment is
-            # simulated-profile only, inside enroll_wrapper_principal.
+            # Q3: a rotated human launches with their SSH key
+            # file; the kernel derives only the public key (via
+            # OpenSSH) and matches it against the registry --
+            # it never reads the private bytes as HMAC material.
+            from ..human_signer import is_ssh_key_file, ssh_public_key
+            if is_ssh_key_file(key_path):
+                try:
+                    client_ssh_public_key_hex = ssh_public_key(
+                        key_path).hex()
+                except IdentityError:
+                    self.host.close()
+                    raise
+            else:
+                client_key_bytes = key_file_bytes(
+                    key_path.read_bytes())
+        if client_principal_id is not None and (
+                client_key_bytes is not None
+                or client_ssh_public_key_hex is not None):
+            # T1: verify the enrolled principal; auto-enrollment
+            # is simulated-profile only, inside
+            # enroll_wrapper_principal.
             enroll_wrapper_principal(
                 self.host, principal_id=client_principal_id,
                 principal_kind=client_principal_kind,
-                key_bytes=client_key_bytes)
+                key_bytes=client_key_bytes,
+                ssh_public_key_hex=client_ssh_public_key_hex)
         self._server: socketserver.UnixStreamServer | None = None
         self._thread: threading.Thread | None = None
 

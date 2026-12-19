@@ -60,7 +60,10 @@ from ..canonical import digest as _canonical_digest
 from ..models import (
     Identity, context_pack_fields, context_pack_fields_digest,
     root_grant_fields, root_grant_fields_digest)
-from ..vault import IdentityKeyring, key_file_bytes
+from ..human_signer import (
+    ED25519_ALG, HMAC_ALG, is_ssh_key_file, registered_key_alg)
+from ..human_signer import sign as _human_sign
+from ..vault import key_file_bytes
 
 _MAX_FRAME = 4_194_304
 # T1: default wrapper principal per profile.  Callers that are a
@@ -103,18 +106,41 @@ class KernelClient:
 
     def __init__(self, *, socket_path: str | Path, principal_id: str,
                  principal_kind: str = "system",
-                 key_bytes: bytes) -> None:
+                 key_bytes: bytes | None = None,
+                 ssh_key_file: str | Path | None = None) -> None:
+        # Q3: transport signing goes through human_signer like
+        # every human envelope.  A wrapper principal signs HMAC
+        # with its enrolled key bytes; a human principal
+        # registered Ed25519 signs each kernel_<message>
+        # envelope SSHSIG with their SSH key file, so a rotated
+        # owner/approver can actually speak to the kernel --
+        # the kernel holds only their public key and verifies.
+        if (key_bytes is None) == (ssh_key_file is None):
+            raise IdentityError(
+                "kernel client requires exactly one of key_bytes "
+                "(HMAC wrapper) or ssh_key_file (Ed25519 human)")
         self.socket_path = str(socket_path)
         self.principal_id = principal_id
         self._identity = Identity(id=principal_id, kind=principal_kind)
-        self._keyring = IdentityKeyring()
-        self._keyring.load_signing_key(self._identity, key_bytes)
+        self._key_bytes = bytes(key_bytes) if key_bytes else None
+        self._ssh_key_file = (
+            str(ssh_key_file) if ssh_key_file else None)
 
     # -- transport ------------------------------------------------------
     def call(self, message: str, payload: dict[str, Any]) -> dict[str, Any]:
-        envelope = self._keyring.sign(
-            signer=self._identity, purpose=f"kernel_{message}",
-            payload={**payload, "message": message})
+        if self._ssh_key_file is not None:
+            envelope = _human_sign(
+                f"kernel_{message}",
+                {**payload, "message": message},
+                signer=self._identity,
+                key_file=self._ssh_key_file,
+                registered_alg=ED25519_ALG)
+        else:
+            envelope = _human_sign(
+                f"kernel_{message}",
+                {**payload, "message": message},
+                signer=self._identity, key_bytes=self._key_bytes,
+                declared_alg=HMAC_ALG)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(120)
             sock.connect(self.socket_path)
@@ -173,11 +199,11 @@ def sign_root_grant_envelope(
     digest from the message fields, so any changed term refuses.
     """
     canonical = root_grant_fields(**fields)
-    keyring = IdentityKeyring()
-    keyring.load_signing_key(issuer, issuer_key_bytes)
-    return keyring.sign(
-        signer=issuer, purpose="grant_issue_root",
-        payload={"grant_fields_digest": root_grant_fields_digest(canonical)})
+    return _human_sign(
+        "grant_issue_root",
+        {"grant_fields_digest": root_grant_fields_digest(canonical)},
+        signer=issuer, key_bytes=issuer_key_bytes,
+        declared_alg=HMAC_ALG)
 
 
 def sign_actor_bind_envelope(
@@ -197,16 +223,16 @@ def sign_actor_bind_envelope(
     """
     from .actor_bindings import actor_bind_payload
 
-    keyring = IdentityKeyring()
-    keyring.load_signing_key(signer, signer_key_bytes)
-    return keyring.sign(
-        signer=signer, purpose="actor_bind",
-        payload=actor_bind_payload(
+    return _human_sign(
+        "actor_bind",
+        actor_bind_payload(
             actor_id=actor_id, kind=kind,
             bound_runtime_principal=bound_runtime_principal,
             org_id=org_id, tenant_id=tenant_id,
             deployment_id=deployment_id, expires_at=expires_at,
-            human_binding_max_hours=human_binding_max_hours))
+            human_binding_max_hours=human_binding_max_hours),
+        signer=signer, key_bytes=signer_key_bytes,
+        declared_alg=HMAC_ALG)
 
 
 def sign_actor_binding_revoke_envelope(
@@ -216,13 +242,13 @@ def sign_actor_binding_revoke_envelope(
     """Revocation envelope (U1: human bindings by the human alone)."""
     from .actor_bindings import actor_binding_revoke_payload
 
-    keyring = IdentityKeyring()
-    keyring.load_signing_key(signer, signer_key_bytes)
-    return keyring.sign(
-        signer=signer, purpose="actor_binding_revoke",
-        payload=actor_binding_revoke_payload(
+    return _human_sign(
+        "actor_binding_revoke",
+        actor_binding_revoke_payload(
             actor_id=actor_id,
-            bound_runtime_principal=bound_runtime_principal))
+            bound_runtime_principal=bound_runtime_principal),
+        signer=signer, key_bytes=signer_key_bytes,
+        declared_alg=HMAC_ALG)
 
 
 def sign_identity_conflict_resolve_envelope(
@@ -230,11 +256,11 @@ def sign_identity_conflict_resolve_envelope(
     identity_id: str, kind: str,
 ) -> dict[str, Any]:
     """Owner/human envelope resolving an identity_conflict (U2)."""
-    keyring = IdentityKeyring()
-    keyring.load_signing_key(signer, signer_key_bytes)
-    return keyring.sign(
-        signer=signer, purpose="identity_conflict_resolve",
-        payload={"identity_id": identity_id, "kind": kind})
+    return _human_sign(
+        "identity_conflict_resolve",
+        {"identity_id": identity_id, "kind": kind},
+        signer=signer, key_bytes=signer_key_bytes,
+        declared_alg=HMAC_ALG)
 
 
 def sign_context_register_envelope(
@@ -259,12 +285,11 @@ def sign_context_register_envelope(
         version=str(fields.get("version", "1")),
         expires_at=fields.get("expires_at"),
         success_criteria=fields.get("success_criteria", ()))
-    keyring = IdentityKeyring()
-    keyring.load_signing_key(owner, owner_key_bytes)
-    return keyring.sign(
-        signer=owner, purpose="context_register",
-        payload={"context_digest":
-                 context_pack_fields_digest(canonical)})
+    return _human_sign(
+        "context_register",
+        {"context_digest": context_pack_fields_digest(canonical)},
+        signer=owner, key_bytes=owner_key_bytes,
+        declared_alg=HMAC_ALG)
 
 
 def _plan_approval_ttl(fields: dict[str, Any]) -> int:
@@ -297,13 +322,13 @@ def sign_plan_approval_envelope(
     """
     from ..models import plan_approval_fields_digest
 
-    keyring = IdentityKeyring()
-    keyring.load_signing_key(owner, owner_key_bytes)
-    return keyring.sign(
-        signer=owner, purpose="plan_approve",
-        ttl_seconds=_plan_approval_ttl(fields),
-        payload={"plan_approval_digest":
-                 plan_approval_fields_digest(fields)})
+    return _human_sign(
+        "plan_approve",
+        {"plan_approval_digest":
+         plan_approval_fields_digest(fields)},
+        signer=owner, key_bytes=owner_key_bytes,
+        declared_alg=HMAC_ALG,
+        ttl_seconds=_plan_approval_ttl(fields))
 
 
 def sign_envelope_sshsig(
@@ -312,49 +337,14 @@ def sign_envelope_sshsig(
 ) -> dict[str, Any]:
     """Human envelope signed by OpenSSH in the human's process (P7).
 
+    Delegates to human_signer (Q3, the one signing layer):
     ``ssh-keygen -Y sign -n uao-<purpose>`` signs the canonical
     unsigned envelope; uao itself contains no Ed25519 signing
     code and never reads the private key bytes.
     """
-    import subprocess
-    import tempfile
-    import uuid
-    from datetime import datetime, timedelta, timezone
-
-    from ..canonical import canonical_json, digest
-
-    now = datetime.now(timezone.utc)
-    envelope: dict[str, Any] = {
-        "kind": "uao-signed-envelope",
-        "algorithm": "ed25519-sshsig",
-        "signer_id": signer.id,
-        "signer_kind": signer.kind,
-        "tenant_id": signer.tenant_id,
-        "deployment_id": signer.deployment_id,
-        "purpose": purpose,
-        "payload": payload,
-        "payload_digest": digest(payload),
-        "nonce": uuid.uuid4().hex,
-        "issued_at": now.isoformat(),
-        "expires_at": (now + timedelta(
-            seconds=ttl_seconds)).isoformat(),
-        "key_version": 1,
-    }
-    message = canonical_json(envelope).encode("utf-8")
-    with tempfile.TemporaryDirectory(prefix="uao-sshsig-") as tmp:
-        message_path = Path(tmp) / "message"
-        message_path.write_bytes(message)
-        proc = subprocess.run(
-            ["ssh-keygen", "-Y", "sign", "-f", ssh_key_file,
-             "-n", f"uao-{purpose}", str(message_path)],
-            capture_output=True, text=True, timeout=60)
-        if proc.returncode != 0:
-            raise IdentityError(
-                "ssh-keygen -Y sign failed: "
-                + (proc.stderr or proc.stdout)[-500:])
-        envelope["signature"] = Path(
-            str(message_path) + ".sig").read_text(encoding="utf-8")
-    return envelope
+    return _human_sign(
+        purpose, payload, signer=signer, key_file=ssh_key_file,
+        declared_alg=ED25519_ALG, ttl_seconds=ttl_seconds)
 
 
 def sign_plan_approval_envelope_sshsig(
@@ -401,14 +391,14 @@ def sign_actor_session_envelope(
     plan.  The runtime wrapper transports this envelope and cannot
     produce it from its own key.
     """
-    keyring = IdentityKeyring()
-    keyring.load_signing_key(signer, signer_key_bytes)
-    return keyring.sign(
-        signer=signer, purpose="actor_session_open",
-        payload=actor_session_fields(
+    return _human_sign(
+        "actor_session_open",
+        actor_session_fields(
             actor_id=actor_id,
             bound_runtime_principal=bound_runtime_principal,
-            context_id=context_id, grant_id=grant_id))
+            context_id=context_id, grant_id=grant_id),
+        signer=signer, key_bytes=signer_key_bytes,
+        declared_alg=HMAC_ALG)
 
 
 def actor_session_mac(session_key_hex: str,
@@ -629,6 +619,81 @@ def _load_client_key(
     return key, key_path
 
 
+
+def _resolve_client_signing(
+    state_path: str | Path, principal_id: str, *,
+    key_file: str | Path | None = None,
+    key_bytes: bytes | None = None, simulated: bool = False,
+    wrapper_key_dir: str | Path | None = None,
+) -> tuple[bytes | None, str | None, Path]:
+    """Transport backend from the registered key_alg (Q3).
+
+    Returns (hmac_key_bytes, ssh_key_file, key_path), exactly
+    one of the first two set.  A human registered
+    ed25519-sshsig speaks SSHSIG with their SSH key file; an
+    HMAC principal speaks HMAC.  A key file that does not
+    match the registered algorithm refuses explicitly --
+    the backend is never silently chosen from the file type
+    when a registry record exists.  With no record (fresh or
+    simulated state) the file type is the only signal and the
+    kernel remains the authority that refuses an unenrolled
+    signer.
+    """
+    key_path = Path(key_file) if key_file is not None else \
+        principal_key_file(state_path, principal_id,
+                           wrapper_key_dir=wrapper_key_dir,
+                           simulated=simulated)
+    assert_wrapper_key_outside_state_dir(
+        state_path, principal_id, key_path, simulated=simulated)
+    registered = None if simulated else registered_key_alg(
+        state_path, principal_id)
+    if key_bytes is not None:
+        if registered == ED25519_ALG:
+            raise IdentityError(
+                f"key material mismatch: principal "
+                f"{principal_id!r} is registered {ED25519_ALG} "
+                "but raw HMAC key bytes were supplied; pass the "
+                "human's SSH key file instead")
+        return bytes(key_bytes), None, key_path
+    if registered == ED25519_ALG:
+        if not key_path.exists():
+            raise IdentityError(
+                f"principal {principal_id!r} is registered "
+                f"{ED25519_ALG} but SSH key file {key_path} does "
+                "not exist; pass --key-file <ssh private key>")
+        if key_path.is_symlink() or \
+                (key_path.stat().st_mode & 0o077):
+            raise IdentityError(
+                f"SSH key file {key_path} must be 0600, "
+                "not a symlink")
+        if not is_ssh_key_file(key_path):
+            raise IdentityError(
+                f"key file type mismatch: principal "
+                f"{principal_id!r} is registered {ED25519_ALG} "
+                f"but key file {key_path} is a raw HMAC key; "
+                "the signing backend comes from the registered "
+                "key_alg, not the file type")
+        return None, str(key_path), key_path
+    if registered == HMAC_ALG and key_path.exists() \
+            and is_ssh_key_file(key_path):
+        raise IdentityError(
+            f"key file type mismatch: principal "
+            f"{principal_id!r} is registered {HMAC_ALG} but "
+            f"key file {key_path} is an SSH private key; the "
+            "signing backend comes from the registered "
+            "key_alg, not the file type -- rotate first "
+            "(uao identity rotate) or pass the HMAC key file")
+    if registered is None and not simulated \
+            and key_path.exists() and is_ssh_key_file(key_path):
+        # Unenrolled signer with an SSH key: speak SSHSIG and
+        # let the kernel refuse the unknown principal by name.
+        return None, str(key_path), key_path
+    loaded, key_path = _load_client_key(
+        state_path, principal_id, key_file=key_file,
+        simulated=simulated, wrapper_key_dir=wrapper_key_dir)
+    return loaded, None, key_path
+
+
 class KernelProcess:
     """A launched kernel subprocess (owned) or a connection to one."""
 
@@ -689,13 +754,14 @@ def connect_kernel(
     socket_path = kernel_socket_path(state_path)
     if not socket_path.exists():
         return None
-    if key_bytes is None:
-        key_bytes, _path = _load_client_key(
-            state_path, principal_id, key_file=key_file,
-            simulated=simulated, wrapper_key_dir=wrapper_key_dir)
+    resolved_bytes, ssh_key_file, _path = _resolve_client_signing(
+        state_path, principal_id, key_file=key_file,
+        key_bytes=key_bytes, simulated=simulated,
+        wrapper_key_dir=wrapper_key_dir)
     client = KernelClient(
         socket_path=socket_path, principal_id=principal_id,
-        principal_kind=principal_kind, key_bytes=key_bytes)
+        principal_kind=principal_kind, key_bytes=resolved_bytes,
+        ssh_key_file=ssh_key_file)
     try:
         client.status()
     except IdentityError as exc:
@@ -737,10 +803,21 @@ def launch_kernel(
     # orphan kernel process behind.
     assert_wrapper_key_outside_state_dir(
         state, principal_id, key_path, simulated=simulated)
-    if simulated and key_bytes is None:
-        key_bytes, key_path = _load_client_key(
-            state, principal_id, key_file=key_file, simulated=True,
-            wrapper_key_dir=wrapper_key_dir)
+    resolved_bytes: bytes | None = None
+    ssh_key_file: str | None = None
+    resolved = False
+    if simulated or key_bytes is not None or key_path.exists():
+        # Resolve the transport backend from the registered
+        # key_alg before spawning (Q3): a mismatch refuses
+        # here, with no orphan kernel.  A missing key file on
+        # a fresh state defers to the kernel below so its
+        # NoOwnerEnrolled / enroll instructions surface first.
+        resolved_bytes, ssh_key_file, key_path = \
+            _resolve_client_signing(
+                state, principal_id, key_file=key_file,
+                key_bytes=key_bytes, simulated=simulated,
+                wrapper_key_dir=wrapper_key_dir)
+        resolved = True
     env = dict(os.environ)
     env.pop("UAO_IN_PROCESS_KERNEL", None)
     if kernel_key_file is not None:
@@ -759,14 +836,16 @@ def launch_kernel(
            if kernel_key_file is not None else []),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
         text=True)
-    if key_bytes is None:
+    if not resolved:
         # Load after spawn: a fresh state must report the kernel's
         # NoOwnerEnrolled, and a missing wrapper key the kernel's
         # enroll instructions -- whichever the kernel hits first.
         try:
-            key_bytes, key_path = _load_client_key(
-                state, principal_id, key_file=key_file,
-                simulated=simulated, wrapper_key_dir=wrapper_key_dir)
+            resolved_bytes, ssh_key_file, key_path = \
+                _resolve_client_signing(
+                    state, principal_id, key_file=key_file,
+                    key_bytes=key_bytes, simulated=simulated,
+                    wrapper_key_dir=wrapper_key_dir)
         except IdentityError:
             try:
                 output, _ = process.communicate(timeout=10)
@@ -778,7 +857,8 @@ def launch_kernel(
                 f"{(output or '')[-2000:]}") from None
     client = KernelClient(
         socket_path=socket_path, principal_id=principal_id,
-        principal_kind=principal_kind, key_bytes=key_bytes)
+        principal_kind=principal_kind, key_bytes=resolved_bytes,
+        ssh_key_file=ssh_key_file)
     deadline = time.time() + timeout_seconds
     last_error: Exception | None = None
     while time.time() < deadline:

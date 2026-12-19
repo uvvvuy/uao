@@ -91,6 +91,11 @@ class DelegationGrant:
     context_pack_id: str = ""
     parent_grant_id: str | None = None
     budget_units: int = 100
+    # Round 6 Q1 (X2): a grant issued from a plan approval
+    # document is bound to that plan ("plan_bound:<plan_id>"
+    # in the MAC-protected record); every child inherits it
+    # and no delegation can drop it.  "" = not plan-bound.
+    plan_bound: str = ""
     issued_at: datetime = field(default_factory=utcnow)
 
     def is_expired(self, now: datetime | None = None) -> bool:
@@ -130,6 +135,7 @@ def grant_digest(grant: "DelegationGrant") -> str:
         "context_pack_id": grant.context_pack_id,
         "parent_grant_id": grant.parent_grant_id,
         "budget_units": grant.budget_units, "issued_at": grant.issued_at,
+        "plan_bound": grant.plan_bound,
     })
 
 
@@ -248,6 +254,7 @@ class DelegationAuthority:
         depth_remaining: int = 3,
         context_pack_id: str = "",
         budget_units: int = 100,
+        plan_bound: str = "",
     ) -> DelegationGrant:
         # T4: no machine is a root of authority.  A system principal
         # can never issue a root grant, even if an admin enrolled it
@@ -277,6 +284,7 @@ class DelegationAuthority:
             deployment_id=issuer.deployment_id,
             context_pack_id=context_pack_id,
             budget_units=budget_units,
+            plan_bound=str(plan_bound or ""),
         )
         with self._lock:
             state = self._record(grant)
@@ -377,6 +385,8 @@ class DelegationAuthority:
             context_pack_id=context_pack_id or parent.context_pack_id,
             parent_grant_id=parent.id,
             budget_units=budget_units,
+            # Q1: plan-bound is inherited, never droppable.
+            plan_bound=parent.plan_bound,
         )
         return child, self._record(child)
 
@@ -699,6 +709,13 @@ class ApprovalStore:
                      approval.status,
                      approval.approval_independence) = snapshot
                 raise
+            if envelope is not None:
+                # Q2: the write-request approval envelope is the
+                # artifact external verification names (Ed25519
+                # backed, or hmac-backed -- never silently ok).
+                self.store.save_authority_artifact(
+                    kind="approval", subject_id=approval.id,
+                    envelope=envelope)
         return approval
 
     def _independence(self) -> str:
@@ -776,6 +793,9 @@ class ApprovalStore:
                 with self._lock:
                     approval.status = snapshot
                 raise
+            self.store.save_authority_artifact(
+                kind="approval_rejection", subject_id=approval.id,
+                envelope=envelope)
         return approval
 
     def consume(

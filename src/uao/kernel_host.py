@@ -98,6 +98,30 @@ from .models import (
 from .registry import CapabilityRegistry
 from .storage import SQLiteStore
 
+def _computed_trust(kernel: Any) -> dict[str, Any]:
+    """Q4/Q3 status facts computed from the registry."""
+    from .human_signer import HMAC_ONLY_PURPOSES
+    from .trust_model import compute_trust_model
+    computed = compute_trust_model(
+        kernel.principals.human_key_algs())
+    return {
+        "trust_model": computed["trust_model"],
+        "trust_model_detail": computed["trust_model_detail"]
+        + " Run the kernel as a dedicated OS user holding "
+        "the kernel key outside the state directory "
+        "(docs/DEPLOYMENT_KERNEL.md).",
+        "trust_model_color": computed["trust_model_color"],
+        "hmac_humans": computed["hmac_humans"],
+        "ed25519_humans": computed["ed25519_humans"],
+        "hmac_only_purposes": list(HMAC_ONLY_PURPOSES),
+    }
+
+
+def _authority_fields_unattacked() -> list[str]:
+    """Q5 STOP list from the authority table (pending rows)."""
+    from .kernel.authority_table import AUTHORITY_FIELDS_UNATTACKED
+    return list(AUTHORITY_FIELDS_UNATTACKED)
+
 PROFILES = ("bare", "demo", "universal-service", "universal-reference")
 _RECORD_TABLES = {"orchestration_plans", "orchestration_tasks",
                   "capability_health"}
@@ -149,6 +173,9 @@ RPC_ROLES: dict[str, frozenset[str]] = {
     # never the carrier.
     "plan_approval_register": frozenset(
         {"runtime", "owner", "admin"}),
+    # Q6: carrier only; the owner envelope inside is authority.
+    "plan_approval_revoke": frozenset(
+        {"runtime", "owner", "admin"}),
     "attempt_result": frozenset({"runtime"}),
     "demo_info": frozenset({"runtime", "admin", "owner", "observer"}),
     "universal_info": frozenset(
@@ -191,25 +218,12 @@ _SIMULATED_RPC_ROLES: dict[str, frozenset[str]] = {
 SIMULATED_PROFILES = frozenset({"demo", "universal-reference"})
 NON_SIMULATED_PROFILES = frozenset({"bare", "universal-service"})
 
-# P7 declared trust model: humans sign Ed25519/SSHSIG outside
-# the machine and the kernel holds only public keys, so it
-# cannot forge a human signature and every human act is
-# externally verifiable.  The kernel remains trusted for
-# execution (it is the gate); a compromised kernel can act and
-# external verification detects it afterwards, not prevent it.
-# Legacy HMAC humans pending rotation are counted in
-# status.human_key_algs and turn release-check yellow.
-TRUST_MODEL = "kernel_trusted_for_execution_humans_ed25519"
-TRUST_MODEL_DETAIL = (
-    "Humans sign Ed25519/SSHSIG outside the machine; the kernel "
-    "holds only public keys and cannot forge a human signature. "
-    "The kernel is still trusted for execution: a compromised "
-    "kernel can execute, and external verification "
-    "(uao audit verify-external) detects it afterwards. "
-    "Legacy HMAC humans pending rotation are named in "
-    "human_key_algs. Run the kernel as a dedicated OS user "
-    "holding the kernel key outside the state directory "
-    "(docs/DEPLOYMENT_KERNEL.md).")
+# Q4 (X3): trust_model is computed from the effective humans
+# in the registry (uao.trust_model.compute_trust_model), never
+# a constant here.  The round-5 constant claimed Ed25519
+# humans even when every human was still HMAC.  Status also
+# carries hmac_humans and the declared hmac_only_purposes
+# STOP list from human_signer.
 
 # T9: per-profile dispatch tables.  Each message lists the exact
 # payload fields it may carry (additionalProperties: false); any
@@ -254,6 +268,9 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
         "ttl_seconds", "parent_session_id", "parent_session_mac",
         "plan_approval_id"}),
     "plan_approval_register": frozenset({"document"}),
+    # Q6: owner-signed revocation of a plan approval document.
+    "plan_approval_revoke": frozenset(
+        {"plan_approval_id", "envelope"}),
     "actor_session_close": frozenset({"session_id", "session_mac"}),
     "has_attempt": frozenset({
         "actor", "actor_id", "operation_key", "idempotency_key"}),
@@ -502,14 +519,20 @@ def _register_simulated_wrapper(host: HostedSystem, *,
 
 
 def enroll_wrapper_principal(host: HostedSystem, *, principal_id: str,
-                             key_bytes: bytes,
-                             principal_kind: str = "system") -> None:
-    """Verify the launching wrapper principal (T1).
+                             key_bytes: bytes | None = None,
+                             principal_kind: str = "system",
+                             ssh_public_key_hex: str | None = None,
+                             ) -> None:
+    """Verify the launching principal (T1/Q3).
 
-    Non-simulated profiles: the wrapper must already be enrolled by
-    an admin envelope and the presented key must match; nothing is
-    auto-enrolled and no key is invented.  Simulated profiles keep
-    their labelled simulated wrapper enrollment.
+    Non-simulated profiles: the principal must already be
+    enrolled by an admin envelope and the presented key must
+    match its registered key_alg -- HMAC bytes for an HMAC
+    wrapper/human, the registered Ed25519 public key for a
+    rotated human launching with their SSH key file; nothing
+    is auto-enrolled and no key is invented.  Simulated
+    profiles keep their labelled simulated wrapper enrollment
+    (HMAC only).
     """
     principals = host.kernel.principals
     if not principals.records and host.profile != "bare":
@@ -521,11 +544,31 @@ def enroll_wrapper_principal(host: HostedSystem, *, principal_id: str,
         if existing.status != "active":
             raise IdentityError(
                 f"wrapper principal {principal_id!r} is not active")
-        if not principals.keyring.key_matches(principal_id, key_bytes):
+        if ssh_public_key_hex is not None:
+            if existing.key_alg != "ed25519-sshsig" or \
+                    existing.public_key != ssh_public_key_hex:
+                raise IdentityError(
+                    f"SSH key does not match the enrolled "
+                    f"principal {principal_id!r} (registered "
+                    f"key_alg={existing.key_alg}); the launching "
+                    "key must be the registered Ed25519 key")
+            return
+        if existing.key_alg == "ed25519-sshsig":
+            raise IdentityError(
+                f"principal {principal_id!r} is registered "
+                "ed25519-sshsig; launch with their SSH key file, "
+                "not raw HMAC key bytes")
+        if key_bytes is None or not principals.keyring.key_matches(
+                principal_id, key_bytes):
             raise IdentityError(
                 f"wrapper key does not match the enrolled principal "
                 f"{principal_id!r}")
         return
+    if ssh_public_key_hex is not None and host.kernel.simulated:
+        raise IdentityError(
+            "simulated wrapper principals sign HMAC only; an SSH "
+            "launching key belongs to an enrolled Ed25519 human "
+            "on a non-simulated profile")
     if host.kernel.simulated:
         _register_simulated_wrapper(
             host, principal_id=principal_id,
@@ -814,7 +857,8 @@ def _handle_plan_approval_register(
             expires_at=str(document.get("expires_at", "")),
             max_sessions=document.get("max_sessions"),
             max_calls=document.get("max_calls"),
-            budget_units=document.get("budget_units"))
+            budget_units=document.get("budget_units"),
+            long_approval=document.get("long_approval", False))
     except Exception as exc:  # noqa: BLE001 - named refusal
         raise ValidationError(
             f"plan approval document invalid: {exc}") from None
@@ -831,8 +875,21 @@ def _handle_plan_approval_register(
             "(purpose plan_approve); an unsigned document is not "
             "the owner's will")
     approval_id = "plan-approval-" + digest(envelope)[:16]
+    # Q6: a revoked document can never be re-registered, even
+    # if its approval row was deleted -- the MAC revocation
+    # list is keyed by the document envelope digest.
+    if _revocation_for(host, digest(envelope), approval_id) \
+            is not None:
+        raise AuthorizationError(
+            "plan approval document was revoked and cannot be "
+            f"re-registered: {approval_id}")
+    _enforce_approval_lifetime(fields, envelope)
     existing = _approval_get(host, approval_id)
     if existing is not None:
+        if existing.get("status") == "revoked":
+            raise AuthorizationError(
+                "plan approval document was revoked and cannot "
+                f"be re-registered: {approval_id}")
         grant = host.kernel.authority.verify(
             str(existing.get("grant_id", "")))
         return {
@@ -859,6 +916,7 @@ def _handle_plan_approval_register(
         **fields,
         "plan_approval_digest": approval_digest,
         "owner_id": signer.id,
+        "status": "active",
         "envelope_digest": digest(envelope),
         # P7/E13: the signed document itself is stored so
         # external verification needs no kernel key; a forged
@@ -929,7 +987,10 @@ def _handle_plan_approval_register(
         max_calls=template["max_calls"],
         depth_remaining=template["depth_remaining"],
         context_pack_id=fields["context_id"],
-        budget_units=template["budget_units"])
+        budget_units=template["budget_units"],
+        # Q1 (X2): the approval grant is bound to the signed
+        # plan in its MAC-protected record; children inherit.
+        plan_bound=fields["plan_id"])
     record["grant_id"] = grant.id
     _approval_put(host, record)
     host.kernel.audit.append(
@@ -957,6 +1018,186 @@ def _handle_plan_approval_register(
         "grant": _grant_record(grant),
         "expires_at": fields["expires_at"],
         "already_registered": False}
+
+
+def _enforce_approval_lifetime(
+        fields: dict[str, Any], envelope: dict[str, Any],
+        ) -> None:
+    """Q6: 7-day default cap, 31-day explicit long approval.
+
+    Measured from the owner envelope's issued_at to the
+    document expires_at, with five minutes of clock tolerance.
+    """
+    try:
+        issued = datetime.fromisoformat(
+            str(envelope["issued_at"]).replace("Z", "+00:00"))
+        expires = datetime.fromisoformat(
+            str(fields["expires_at"]).replace("Z", "+00:00"))
+    except Exception:
+        return  # principals.verify refuses malformed envelopes
+    if issued.tzinfo is None or expires.tzinfo is None:
+        return
+    lifetime = expires - issued
+    tolerance = timedelta(minutes=5)
+    if lifetime > timedelta(days=31) + tolerance:
+        raise AuthorizationError(
+            "plan approval lifetime exceeds the 31-day maximum")
+    if lifetime > timedelta(days=7) + tolerance and \
+            fields.get("long_approval") is not True:
+        raise AuthorizationError(
+            "plan approval lifetime over 7 days requires the "
+            "explicit long_approval flag (uao plan approve "
+            "--allow-long-approval)")
+
+
+def _revocation_records(
+        host: HostedSystem) -> list[dict[str, Any]]:
+    if host.store is not None:
+        return host.store.load_records(
+            "plan_approval_revocations")
+    memory = getattr(
+        host.kernel, "_plan_approval_revocations_memory", None)
+    return list(memory.values()) if memory else []
+
+
+def _revocation_for(
+        host: HostedSystem, envelope_digest: str,
+        approval_id: str) -> dict[str, Any] | None:
+    for record in _revocation_records(host):
+        if record.get("envelope_digest") == envelope_digest \
+                or record.get("plan_approval_id") == approval_id:
+            return record
+    return None
+
+
+def _handle_plan_approval_revoke(
+        host: HostedSystem, signer_id: str,
+        payload: dict[str, Any]) -> dict[str, Any]:
+    """Q6: owner revokes a plan approval document, closing all.
+
+    The carrier is not authority; the inner envelope must be
+    the registered owner's, purpose ``plan_approval_revoke``
+    (namespace ``uao-plan_approval_revoke``), payload exactly
+    ``{plan_approval_id, plan_approval_digest}``.  Effects:
+    every session opened from the document (directly or under
+    its grant's descendants) closes, the document grant and
+    all descendants are revoked, the document is marked
+    revoked, its envelope_digest enters the MAC revocation
+    list so re-registration refuses, the revocation envelope
+    is kept as an authority artifact, and a
+    ``plan_approval.revoked`` audit event is appended.
+    """
+    approval_id = str(payload.get("plan_approval_id") or "")
+    envelope = payload.get("envelope")
+    if not approval_id or not isinstance(envelope, dict):
+        raise ValidationError(
+            "plan_approval_revoke requires plan_approval_id "
+            "and an owner envelope")
+    record = _approval_get(host, approval_id)
+    if record is None:
+        raise AuthorizationError(
+            f"unknown plan approval: {approval_id}")
+    plan_approval_digest = str(
+        record.get("plan_approval_digest") or "")
+    if envelope.get("purpose") != "plan_approval_revoke":
+        raise ValidationError(
+            "plan_approval_revoke requires an owner envelope "
+            "with purpose plan_approval_revoke")
+    signer, signed_payload = host.kernel.principals.verify(
+        envelope, purpose="plan_approval_revoke")
+    if signer.kind not in _HUMAN_ACTOR_KINDS \
+            or "owner" not in signer.roles:
+        raise AuthorizationError(
+            "plan approval revocation must be signed by the "
+            f"registered owner; signer {signer.id!r} "
+            f"kind={signer.kind!r} roles={sorted(signer.roles)}")
+    if signed_payload != {
+            "plan_approval_id": approval_id,
+            "plan_approval_digest": plan_approval_digest}:
+        raise AuthorizationError(
+            "plan_approval_revoke envelope does not bind this "
+            "approval document")
+    if record.get("status") == "revoked":
+        return {"revoked": True, "status": "revoked",
+                "already_revoked": True,
+                "plan_approval_id": approval_id}
+    grant_id = str(record.get("grant_id") or "")
+    registry = _actor_sessions(host)
+    sessions_closed = 0
+    with registry._lock:
+        for session in list(registry.sessions.values()):
+            if session.closed:
+                continue
+            from_document = (
+                session.plan_approval_id == approval_id
+                or (grant_id and session.grant_id
+                    and _grant_descends_from(
+                        host, session.grant_id, grant_id)))
+            if not from_document:
+                continue
+            session.closed = True
+            session.record_mac = registry.record_mac(session)
+            sessions_closed += 1
+            host.kernel.audit.append(
+                "actor_session.closed", actor=signer.id,
+                subject=session.session_id,
+                payload={"reason": "plan_approval_revoked",
+                         "plan_approval_id": approval_id})
+    grant_revoked = False
+    if grant_id and host.kernel.authority.verify(
+            grant_id) is not None:
+        host.kernel.authority.revoke(grant_id)
+        grant_revoked = True
+    now = utcnow().isoformat()
+    envelope_digest = str(record.get("envelope_digest") or "")
+    record = {**record, "status": "revoked",
+              "revoked_at": now, "revoked_by": signer.id,
+              "revocation_envelope_digest": digest(envelope)}
+    _approval_put(host, record)
+    revocation_record = {
+        "id": envelope_digest,
+        "plan_approval_id": approval_id,
+        "plan_approval_digest": plan_approval_digest,
+        "envelope_digest": envelope_digest,
+        "revocation_envelope_digest": digest(envelope),
+        "revoked_by": signer.id,
+        "revoked_at": now,
+        "transport_principal": signer_id,
+    }
+    if host.store is not None:
+        host.store.save_record(
+            "plan_approval_revocations", revocation_record)
+    else:
+        memory = getattr(
+            host.kernel,
+            "_plan_approval_revocations_memory", None)
+        if memory is None:
+            memory = {}
+            host.kernel._plan_approval_revocations_memory = memory
+        memory[envelope_digest] = revocation_record
+    if host.store is not None:
+        host.store.save_authority_artifact(
+            kind="plan_approval_revoke",
+            subject_id=approval_id, envelope=envelope)
+    host.kernel.audit.append(
+        "plan_approval.revoked", actor=signer.id,
+        subject=approval_id,
+        payload={
+            "plan_id": record.get("plan_id"),
+            "plan_approval_digest": plan_approval_digest,
+            "envelope_digest": envelope_digest,
+            "revocation_envelope_digest": digest(envelope),
+            "grant_id": grant_id,
+            "grant_revoked": grant_revoked,
+            "sessions_closed": sessions_closed,
+            "transport_principal": signer_id,
+            "issued_via": "owner_envelope",
+        })
+    return {"revoked": True, "status": "revoked",
+            "plan_approval_id": approval_id,
+            "grant_id": grant_id,
+            "grant_revoked": grant_revoked,
+            "sessions_closed": sessions_closed}
 
 
 # -- U6: actor sessions (the carrier carries, the actor proves) ----------
@@ -1020,6 +1261,10 @@ class _ActorSession:
     proof_type: str
     parent_session_id: str = ""
     plan_approval_id: str = ""
+    # Q1 (X2): plan this session is bound to (opened from a
+    # plan approval, derived from one, or on a plan_bound
+    # grant); "" = not plan-bound.  Part of the MAC'd record.
+    plan_id: str = ""
     closed: bool = False
 
     def record_fields(self) -> dict[str, Any]:
@@ -1034,6 +1279,7 @@ class _ActorSession:
             "proof_type": self.proof_type,
             "parent_session_id": self.parent_session_id,
             "plan_approval_id": self.plan_approval_id,
+            "plan_id": self.plan_id,
             "closed": self.closed}
 
 
@@ -1154,6 +1400,55 @@ def _grant_descends_from(host: HostedSystem, grant_id: str,
             return False
         current = grant.parent_grant_id
     return False
+
+
+OFFPLAN_REFUSAL = (
+    "session opened from plan approval executes plan tasks only")
+
+
+def _grant_plan_bound(host: HostedSystem, grant_id: str) -> str:
+    """Plan a grant (or any ancestor) is bound to, or "".
+
+    Q1 (X2): the binding lives in the grant's MAC-protected
+    record (``plan_bound``) and is inherited by children.  A
+    legacy approval grant issued before round 6 has no such
+    field, so the registered approval record naming an
+    ancestor grant also binds -- deleting the approval row
+    cannot unbind a session, whose own record carries
+    ``plan_id`` (see _session_plan_bound).
+    """
+    if not grant_id:
+        return ""
+    chain = host.kernel.authority.chain(grant_id)
+    if not chain:
+        return ""
+    for grant in chain:
+        bound = str(getattr(grant, "plan_bound", "") or "")
+        if bound:
+            return bound
+    chain_ids = {grant.id for grant in chain}
+    for record in _approval_records(host):
+        if str(record.get("grant_id", "")) in chain_ids:
+            return str(record.get("plan_id", "") or "")
+    return ""
+
+
+def _session_plan_bound(host: HostedSystem,
+                        session: _ActorSession,
+                        grant_id: str | None) -> str:
+    """Plan binding of a session and/or the grant it uses."""
+    if session.plan_id:
+        return session.plan_id
+    if session.plan_approval_id:
+        record = _approval_get(host, session.plan_approval_id)
+        if record is not None and record.get("plan_id"):
+            return str(record["plan_id"])
+    bound = _grant_plan_bound(host, session.grant_id)
+    if bound:
+        return bound
+    if grant_id and grant_id != session.grant_id:
+        return _grant_plan_bound(host, grant_id)
+    return ""
 
 
 def _require_actor_session(
@@ -1328,6 +1623,17 @@ def _handle_actor_session_open(
             raise AuthorizationError(
                 f"plan_approval_id {plan_approval_id!r} is not a "
                 "registered plan approval document")
+        if approval_record.get("status") == "revoked":
+            raise AuthorizationError(
+                "plan approval was revoked; no new session may "
+                f"open from it: {plan_approval_id!r}")
+        _grant_state = host.kernel.authority.state(
+            str(approval_record.get("grant_id") or ""))
+        if _grant_state is not None and \
+                _grant_state.status == "revoked":
+            raise AuthorizationError(
+                "plan approval grant was revoked; no new "
+                f"session may open from it: {plan_approval_id!r}")
         covered = {
             (str(item.get("actor_id")),
              str(item.get("bound_runtime_principal")))
@@ -1491,6 +1797,16 @@ def _handle_actor_session_open(
         raise AuthorizationError(
             "actor session would already be expired (grant, parent "
             "session or actor binding expiry); refusing")
+    # Q1: a session opened from a plan approval, derived from
+    # a plan-bound parent, or on a plan_bound grant carries
+    # the bound plan_id in its MAC'd record.
+    session_plan_id = ""
+    if approval_record is not None:
+        session_plan_id = str(approval_record.get("plan_id", "") or "")
+    if not session_plan_id and parent is not None:
+        session_plan_id = parent.plan_id
+    if not session_plan_id:
+        session_plan_id = _grant_plan_bound(host, grant_id)
     registry = _actor_sessions(host)
     session_id = "session-" + secrets.token_hex(16)
     session_key = secrets.token_hex(32)
@@ -1503,7 +1819,7 @@ def _handle_actor_session_open(
             session_id, bytes.fromhex(session_key)),
         record_mac="", proof_digest=proof_digest,
         proof_type=proof_type, parent_session_id=parent_session_id,
-        plan_approval_id=plan_approval_id)
+        plan_approval_id=plan_approval_id, plan_id=session_plan_id)
     registry.add(session)
     if approval_record is not None:
         approval_record["sessions_used"] = int(
@@ -1520,6 +1836,7 @@ def _handle_actor_session_open(
             "proof_type": proof_type, "proof_digest": proof_digest,
             "parent_session_id": parent_session_id,
             "plan_approval_id": plan_approval_id,
+            "plan_id": session_plan_id,
             "issued_via": (
                 f"plan_approval:{plan_approval_id}"
                 if proof_type == "plan_approval"
@@ -1528,6 +1845,11 @@ def _handle_actor_session_open(
                                   "human_envelope"}
                 else proof_type),
             "transport_principal": signer_id})
+    if proof_type in {"human_envelope", "owner_plan_envelope"} \
+            and isinstance(envelope, dict) and host.store is not None:
+        host.store.save_authority_artifact(
+            kind="actor_session", subject_id=session_id,
+            envelope=envelope)
     return {
         "session_id": session_id,
         # Shown once, to the carrier that presented the proof.
@@ -1536,6 +1858,7 @@ def _handle_actor_session_open(
         "bound_runtime_principal": bound_runtime,
         "context_id": context_id, "grant_id": grant_id,
         "expires_at": expires_at.isoformat(),
+        "plan_id": session_plan_id,
         "proof_type": proof_type}
 
 
@@ -1617,6 +1940,7 @@ def _grant_record(grant: Any) -> dict[str, Any]:
         "context_pack_id": grant.context_pack_id,
         "parent_grant_id": grant.parent_grant_id,
         "budget_units": grant.budget_units,
+        "plan_bound": getattr(grant, "plan_bound", ""),
     }
 
 
@@ -1932,6 +2256,15 @@ def _kernel_resolve_refs(host: HostedSystem, plan_id: str,
                 f"plan task reference {value!r} cannot be resolved "
                 "by the kernel: referenced task has no pinned "
                 "attempt in the kernel ledger")
+        # Q5: a carrier-seeded attempt_id on a task that never
+        # succeeded proves nothing; the referenced task must be
+        # succeeded/compensated in the kernel record and the
+        # pinned attempt must belong to that very task.
+        if record.get("status") not in {"succeeded", "compensated"}:
+            raise AuthorizationError(
+                f"plan task reference {value!r} cannot be resolved "
+                "by the kernel: referenced task is not succeeded "
+                "in the kernel task record")
         attempt = host.kernel.gateway.attempts.get(
             str(record["attempt_id"]))
         if attempt is None or attempt.status != "succeeded":
@@ -1939,12 +2272,25 @@ def _kernel_resolve_refs(host: HostedSystem, plan_id: str,
                 f"plan task reference {value!r} cannot be resolved "
                 "by the kernel: pinned attempt is not a succeeded "
                 "ledger attempt")
+        if getattr(attempt, "plan_id", "") != plan_id \
+                or getattr(attempt, "task_id", "") != ref_task:
+            raise AuthorizationError(
+                f"plan task reference {value!r} cannot be resolved "
+                "by the kernel: pinned attempt does not belong to "
+                f"plan task {plan_id}:{ref_task}")
         current: Any = copy.deepcopy(attempt.result or {})
-        if record.get("result_trust") == "untrusted":
+        # Q5: untrusted marking is derived from the ledger
+        # attempt's operation kind, not only the carrier-written
+        # record fields (which could strip the mark).
+        spec = None
+        catalog = getattr(host, "catalog", None)
+        if catalog is not None:
+            spec = catalog.specs.get(attempt.operation_key)
+        if record.get("result_trust") == "untrusted" or \
+                getattr(spec, "kind", "") == "model":
             current = {
                 **current, "_untrusted": True,
-                "_source_operation":
-                    record.get("selected_operation", "")}
+                "_source_operation": attempt.operation_key}
         for part in parts[1:]:
             if not isinstance(current, dict) or part not in current:
                 raise AuthorizationError(
@@ -1961,9 +2307,32 @@ def _kernel_resolve_refs(host: HostedSystem, plan_id: str,
     return value
 
 
+def _derived_budget_cost(host: HostedSystem, component_id: str,
+                         operation_id: str) -> int:
+    """Kernel-derived execute budget cost (Q5).
+
+    The carrier used to name budget_cost, so it could undercharge
+    the approval document and grant budgets by sending 1 for an
+    expensive operation.  The kernel derives the cost from its
+    own catalog spec (ceil(cost_units), at least 1; 1 when the
+    kernel has no spec for the operation) and refuses a carrier
+    value that disagrees.
+    """
+    import math
+    catalog = getattr(host, "catalog", None)
+    spec = catalog.specs.get(
+        f"{component_id}:{operation_id}") if catalog else None
+    cost = getattr(spec, "cost_units", 1.0)
+    try:
+        return max(1, int(math.ceil(float(cost))))
+    except (TypeError, ValueError):
+        return 1
+
+
 def _validate_plan_task_execute(
         host: HostedSystem, payload: dict[str, Any],
-        *, actor_id: str) -> dict[str, Any] | None:
+        *, actor_id: str, bound_plan_id: str = "",
+        budget_cost: int = 1) -> dict[str, Any] | None:
     """P3: a plan-task execute is measured on the saved plan.
 
     Returns None for a non-plan execute.  For a plan task the
@@ -1976,7 +2345,27 @@ def _validate_plan_task_execute(
     """
     plan_id = payload.get("plan_id")
     task_id = payload.get("task_id")
+    if bound_plan_id:
+        # Q1 (X2), explicit: a plan-bound session/grant never
+        # falls through to a free off-plan execute.  Returning
+        # None here would be the X2 hole, so absence -- or a
+        # different plan -- is a refusal before any attempt.
+        if plan_id != bound_plan_id or not task_id:
+            raise AuthorizationError(
+                f"{OFFPLAN_REFUSAL}: this session/grant is bound "
+                f"to plan {bound_plan_id!r}; execute requires "
+                f"plan_id={bound_plan_id!r} and a task_id of "
+                "that plan, with the signed task definition's "
+                "arguments")
     if plan_id is None and task_id is None:
+        # Q5: plan-only fields without a plan are not silently
+        # ignored; a stray task_phase/attempt_no refuses.
+        if payload.get("task_phase") is not None \
+                or payload.get("attempt_no") is not None:
+            raise ValidationError(
+                "task_phase/attempt_no require plan_id and "
+                "task_id; plan-task fields on an off-plan "
+                "execute are refused, not ignored")
         return None
     if not isinstance(plan_id, str) or not plan_id \
             or not isinstance(task_id, str) or not task_id:
@@ -2066,7 +2455,11 @@ def _validate_plan_task_execute(
                     f"{component_id}:{operation_id}")
             capability = getattr(spec, "capability", None) or \
                 getattr(spec, "discovery_tag", None)
-            if spec is not None and capability != task["capability"]:
+            # Q5: an operation with no catalog spec cannot prove
+            # it provides the signed capability; unknown is not
+            # a pass (the comparison was conditional on the
+            # spec existing).
+            if catalog is not None and capability != task["capability"]:
                 raise AuthorizationError(
                     f"plan task {plan_id}:{task_id} capability "
                     f"{task['capability']!r} does not match "
@@ -2106,10 +2499,29 @@ def _validate_plan_task_execute(
             or not isinstance(attempt_no, int) or attempt_no < 1:
         raise ValidationError(
             "plan task attempt_no must be an integer >= 1")
+    if phase in {"execute", "compensate"}:
+        # Q5: attempt_no feeds the kernel-derived idempotency
+        # key, so an unbounded carrier attempt_no is a fresh
+        # execution of a task whose signed retries are spent.
+        retries = task.get("retries", 0)
+        if isinstance(retries, bool) \
+                or not isinstance(retries, int) \
+                or not 0 <= retries <= 10:
+            raise ValidationError(
+                f"plan task {plan_id}:{task_id} retries must be "
+                "an integer between 0 and 10")
+        if attempt_no > retries + 1:
+            raise AuthorizationError(
+                f"plan task {plan_id}:{task_id} attempt_no "
+                f"{attempt_no} exceeds the signed retries bound "
+                f"({retries} retries, at most {retries + 1} "
+                "attempts); a carrier-chosen attempt_no cannot "
+                "re-execute a spent task")
     derived_key = plan_task_idempotency_key(
         plan_id, task_id, phase, attempt_no)
     if approval is not None:
-        budget_cost = int(payload.get("budget_cost", 1))
+        # Q5: budget_cost here is kernel-derived (parameter),
+        # never the carrier's number.
         if int(approval.get("calls_used", 0)) + 1 > int(
                 approval.get("max_calls", 0)) or int(
                 approval.get("budget_used", 0)) + budget_cost > int(
@@ -2136,6 +2548,7 @@ def _validate_plan_task_execute(
     return {
         "plan_id": plan_id, "task_id": task_id,
         "task_phase": phase, "idempotency_key": derived_key,
+        "budget_cost": budget_cost,
         "arguments": expected_arguments}
 
 
@@ -2157,6 +2570,13 @@ def _handle_plan_save(host: HostedSystem, signer_id: str,
     if any(not isinstance(task_id, str) or not task_id
            for task_id in task_ids) or len(set(task_ids)) != len(task_ids):
         raise ValidationError("plan record task ids must be unique strings")
+    for task in tasks:
+        retries = task.get("retries", 0) if isinstance(task, dict) else 0
+        if isinstance(retries, bool) or not isinstance(retries, int) \
+                or not 0 <= retries <= 10:
+            raise ValidationError(
+                "plan task retries must be an integer between "
+                "0 and 10")
     status = str(record.get("status") or "")
     if status not in _PLAN_STATUSES:
         raise ValidationError(f"unknown plan status: {status!r}")
@@ -2289,17 +2709,150 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
                 f"{proves.get('plan_id')}:{proves.get('task_id')}; "
                 f"attempt_id {attempt.id!r} cannot also prove "
                 f"{plan_id}:{task_id}")
+    # Q5: evidence/display fields are not carrier-writable
+    # assertions.  Attempt/compensation evidence may only enter
+    # the kernel record through _validate_attempt_evidence
+    # above; seeding attempt_id/result_digest on a pending or
+    # running task (then resolving $task references from it, or
+    # pinning a human task for poll) is refused.  Display fields
+    # are bounded, and succeeded/compensated selection/trust are
+    # derived from the ledger attempt below.
+    existing_record = existing or {}
+    if attempt is None:
+        for field in ("attempt_id", "result_digest",
+                      "compensation_attempt_id",
+                      "compensation_result_digest"):
+            seeded = str(payload.get(field) or "")
+            if seeded and seeded != str(
+                    existing_record.get(field, "") or ""):
+                raise AuthorizationError(
+                    f"task_transition {field} cannot be seeded "
+                    f"on a {status!r} task without validated "
+                    "attempt evidence; evidence enters the kernel "
+                    "record only from the attempt ledger")
+    if status != "waiting_human":
+        seeded_human = str(payload.get("human_task_id") or "")
+        if seeded_human and seeded_human != str(
+                existing_record.get("human_task_id", "") or ""):
+            raise AuthorizationError(
+                "task_transition human_task_id may only be set "
+                "by a waiting_human transition naming a human "
+                "task in the kernel; it cannot be pre-seeded "
+                "for a later poll")
+    if status != "waiting_approval":
+        # The orchestrator records the approval it requested
+        # before the waiting_approval transition; a real kernel
+        # approval id may be carried, an invented one may not
+        # be seeded into the record.
+        seeded_approval = str(payload.get("approval_id") or "")
+        if seeded_approval and seeded_approval != str(
+                existing_record.get("approval_id", "") or "") \
+                and seeded_approval not in \
+                host.kernel.approvals.approvals:
+            raise AuthorizationError(
+                "task_transition approval_id does not name an "
+                "approval in the kernel; it cannot be seeded "
+                "into the task record")
+    task_definition = next(
+        (item for item in plan.get("tasks", [])
+         if isinstance(item, dict) and item.get("id") == task_id),
+        {})
+    retries = task_definition.get("retries", 0)
+    if isinstance(retries, bool) or not isinstance(retries, int) \
+            or not 0 <= retries <= 10:
+        retries = 0
+    attempts_value = payload.get(
+        "attempts", existing_record.get("attempts", 0))
+    if isinstance(attempts_value, bool) \
+            or not isinstance(attempts_value, int) \
+            or not 0 <= attempts_value <= retries + 1:
+        raise ValidationError(
+            f"task_transition attempts {attempts_value!r} must "
+            f"be an integer between 0 and {retries + 1} (the "
+            "task definition's retries bound)")
+    latency_value = payload.get(
+        "latency_ms", existing_record.get("latency_ms", 0.0))
+    if isinstance(latency_value, bool) \
+            or not isinstance(latency_value, (int, float)) \
+            or not 0 <= float(latency_value) <= 31 * 24 * 3600 * 1000:
+        raise ValidationError(
+            f"task_transition latency_ms {latency_value!r} must "
+            "be a bounded non-negative number")
+    for field, cap in (("error", 2000), ("selection_reason", 1000)):
+        value = payload.get(field, existing_record.get(field, ""))
+        if value is not None and len(str(value)) > cap:
+            raise ValidationError(
+                f"task_transition {field} exceeds {cap} "
+                "characters; display fields are bounded")
+    if status in {"succeeded", "compensated"} and str(
+            payload.get("error") or ""):
+        raise ValidationError(
+            f"task_transition to {status!r} cannot carry an "
+            "error; a succeeded task's record is kernel-derived")
+    trust_value = str(payload.get(
+        "result_trust", existing_record.get("result_trust", "")) or "")
+    if trust_value not in {"", "untrusted"}:
+        raise ValidationError(
+            f"task_transition result_trust {trust_value!r} must "
+            "be '' or 'untrusted'")
+    known_operations = {
+        f"{component.id}:{operation.id}"
+        for component in host.registry.components.values()
+        for operation in component.operations}
+    catalog = getattr(host, "catalog", None)
+    if catalog is not None:
+        known_operations.update(catalog.specs)
+    selected_value = str(payload.get(
+        "selected_operation",
+        existing_record.get("selected_operation", "")) or "")
+    if selected_value and known_operations \
+            and selected_value not in known_operations:
+        raise ValidationError(
+            f"task_transition selected_operation "
+            f"{selected_value!r} is not an operation in the "
+            "kernel catalog/registry")
+    shortlist_value = payload.get(
+        "shortlist", existing_record.get("shortlist", []))
+    if not isinstance(shortlist_value, list) \
+            or len(shortlist_value) > 50 or any(
+                not isinstance(item, str)
+                or (known_operations
+                    and item not in known_operations)
+                for item in shortlist_value):
+        raise ValidationError(
+            "task_transition shortlist must be a bounded list "
+            "of operations in the kernel catalog/registry")
+    updated_value = payload.get("updated_at")
+    if updated_value:
+        try:
+            parsed_updated = datetime.fromisoformat(
+                str(updated_value).replace("Z", "+00:00"))
+        except ValueError:
+            raise ValidationError(
+                "task_transition updated_at must be ISO-8601"
+            ) from None
+        if parsed_updated.tzinfo is None:
+            from datetime import timezone as _tz
+            parsed_updated = parsed_updated.replace(tzinfo=_tz.utc)
+        if parsed_updated > utcnow() + timedelta(seconds=300):
+            raise ValidationError(
+                "task_transition updated_at is in the future; "
+                "the kernel stamps task records itself")
+    if "result" in payload and payload.get("result") is not None:
+        import json as _json
+        if len(_json.dumps(payload["result"], default=str)) > 1_000_000:
+            raise ValidationError(
+                "task_transition result mirror exceeds the "
+                "bounded display size")
     record: dict[str, Any] = dict(existing or {})
     record.update({
         "id": record_id, "plan_id": plan_id, "task_id": task_id,
         "status": status,
-        "attempts": int(payload.get(
-            "attempts", record.get("attempts", 0)) or 0),
+        "attempts": attempts_value,
         "selected_operation": str(payload.get(
             "selected_operation",
             record.get("selected_operation", "")) or ""),
-        "shortlist": list(payload.get(
-            "shortlist", record.get("shortlist", [])) or []),
+        "shortlist": list(shortlist_value),
         "selection_reason": str(payload.get(
             "selection_reason",
             record.get("selection_reason", "")) or ""),
@@ -2312,15 +2865,29 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
             "approval_id", record.get("approval_id", "")) or ""),
         "context_id": str(payload.get(
             "context_id", record.get("context_id", "")) or ""),
-        "latency_ms": float(payload.get(
-            "latency_ms", record.get("latency_ms", 0.0)) or 0.0),
-        "updated_at": str(payload.get("updated_at") or
-                          utcnow().isoformat()),
+        "latency_ms": float(latency_value),
+        # Q5: kernel-stamped, never carrier-asserted.
+        "updated_at": utcnow().isoformat(),
     })
     if actor_id:
         record["actor_id"] = actor_id
     else:
         record.setdefault("actor_id", "")
+    if status in {"succeeded", "compensated"} and attempt is not None:
+        # Q5: selection and trust come from the ledger attempt,
+        # so the carrier cannot strip a model result's
+        # untrusted mark or rename its source operation.
+        record["selected_operation"] = attempt.operation_key
+        spec = catalog.specs.get(attempt.operation_key) \
+            if catalog is not None else None
+        # "untrusted" is the restrictive direction: a carrier
+        # assertion of it is kept, stripping it is not.
+        record["result_trust"] = (
+            "untrusted"
+            if getattr(spec, "kind", "") == "model"
+            or trust_value == "untrusted"
+            or existing_record.get("result_trust") == "untrusted"
+            else "")
     if status == "succeeded":
         # Kernel-written mirror from the ledger attempt; the
         # payload result is never trusted for a succeeded task.
@@ -2349,14 +2916,21 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
             base["compensation"] = copy.deepcopy(attempt.result or {})
             record["result"] = base
     else:
-        for field in ("attempt_id", "operation_key",
-                      "idempotency_key", "result_digest",
-                      "compensation_attempt_id",
-                      "compensation_result_digest"):
+        # Q5: only non-evidence references may be carried here;
+        # attempt/result/compensation evidence was refused
+        # above unless validated, and validated waiting states
+        # overwrite from the ledger attempt below.
+        for field in ("operation_key", "idempotency_key",
+                      "compensation_operation_key",
+                      "compensation_idempotency_key"):
             if payload.get(field):
                 record[field] = str(payload[field])
             else:
                 record.setdefault(field, "")
+        for field in ("attempt_id", "result_digest",
+                      "compensation_attempt_id",
+                      "compensation_result_digest"):
+            record.setdefault(field, "")
         if attempt is not None:
             # waiting_human via a succeeded assign/poll attempt:
             # mirror is that attempt's ledger result.
@@ -2502,9 +3076,8 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                 else "process"),
             "bootstrap_mode": host.bootstrap_mode,
             "simulated": kernel.simulated,
-            # T7: declared trust model + peercred/key custody facts.
-            "trust_model": TRUST_MODEL,
-            "trust_model_detail": TRUST_MODEL_DETAIL,
+            # Q4: computed trust model + peercred/key custody.
+            **_computed_trust(kernel),
             "peercred_available": host.peercred_available,
             "peercred": (
                 "so_peercred" if host.peercred_available
@@ -2537,9 +3110,19 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             "owner_key_warning_ar": (
                 OWNER_KEY_DELEGATION_WARNING_AR
                 if _owner_key_delegated(host) else None),
+            # Q5 STOP accounting: authority fields whose
+            # generated attack cannot run yet (pending
+            # plan_approval_revoke row until Q6), named+counted.
+            "authority_fields_unattacked": len(
+                _authority_fields_unattacked()),
+            "authority_fields_unattacked_names":
+                _authority_fields_unattacked(),
             "plan_approvals_active": sum(
                 1 for record in _approval_records(host)
-                if not _approval_expired(record)),
+                if not _approval_expired(record)
+                and record.get("status") != "revoked"),
+            "plan_approvals_revoked": len(
+                _revocation_records(host)),
             # P7: humans per key algorithm; legacy HMAC humans
             # are counted, never hidden.
             "human_key_algs":
@@ -2604,15 +3187,33 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
         # U6: the carrier must also hold the actor's session for
         # this context/grant (or an ancestor grant it narrowed
         # from); refused before any attempt is recorded (D10/D11).
-        _require_actor_session(
+        session = _require_actor_session(
             host, principal_id, payload, actor_id=actor.id,
             context_id=context.id,
             grant_id=str(grant_id) if grant_id else None)
         # P3: plan-task executes are measured on the saved plan
         # definition; the kernel resolves references and derives
         # the idempotency key, and stamps the attempt binding.
+        budget_cost = _derived_budget_cost(
+            host, str(payload.get("component_id", "")),
+            str(payload.get("operation_id", "")))
+        if payload.get("budget_cost") is not None and \
+                payload.get("budget_cost") != budget_cost:
+            raise AuthorizationError(
+                f"budget_cost {payload.get('budget_cost')!r} does "
+                f"not match the kernel-derived cost {budget_cost} "
+                "for this operation; the carrier cannot undercharge "
+                "the approval/grant budget")
         plan_task = _validate_plan_task_execute(
-            host, payload, actor_id=actor.id)
+            host, payload, actor_id=actor.id,
+            budget_cost=budget_cost,
+            # Q1: plan-bound session/grant/ancestor executes
+            # plan tasks only (X2); free off-plan execute is
+            # only for a direct human-envelope session on an
+            # unbound grant (SECURITY.md).
+            bound_plan_id=_session_plan_bound(
+                host, session,
+                str(grant_id) if grant_id else None))
         result = gateway.execute(
             actor=actor,
             context=context,
@@ -2627,7 +3228,7 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                 plan_task["idempotency_key"] if plan_task
                 else payload.get("idempotency_key", "")),
             approval_id=payload.get("approval_id"),
-            budget_cost=int(payload.get("budget_cost", 1)),
+            budget_cost=budget_cost,
             plan_id=plan_task["plan_id"] if plan_task else "",
             task_id=plan_task["task_id"] if plan_task else "",
             task_phase=plan_task["task_phase"] if plan_task else "")
@@ -2698,6 +3299,11 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                 "the actor the session speaks for")
         else:
             requested_by = principal_id
+        if len(str(payload.get("summary", ""))) > 500:
+            raise ValidationError(
+                "approval_request summary exceeds 500 "
+                "characters; the summary is bounded display "
+                "text, authority is the action_digest")
         approval = kernel.approvals.request(
             action_digest=str(payload["action_digest"]),
             requested_by=requested_by,
@@ -2815,6 +3421,10 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                          "simulated" if simulated_issuer
                          else _issued_via(host)),
                      "transport_principal": principal_id})
+        if envelope is not None and host.store is not None:
+            host.store.save_authority_artifact(
+                kind="grant_issue_root", subject_id=grant.id,
+                envelope=envelope)
         if wildcard:
             kernel.audit.append(
                 "grant.wildcard_issued", actor=issuer.id,
@@ -2860,6 +3470,17 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                 "audit_note actor is the signer; the payload must "
                 "not name an actor")
         event_type = str(payload.get("event_type", ""))
+        # Q5: external notes are bounded display data, never an
+        # unbounded carrier write into the audit chain.
+        if len(event_type) > 200 or len(
+                str(payload.get("subject", ""))) > 200:
+            raise ValidationError(
+                "audit_note event_type/subject are bounded")
+        import json as _json
+        if len(_json.dumps(payload.get("payload") or {},
+                           default=str)) > 8192:
+            raise ValidationError(
+                "audit_note payload exceeds the bounded size")
         if not event_type.startswith("external."):
             raise ValidationError(
                 f"audit_note event_type {event_type!r} must start "
@@ -2889,12 +3510,41 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             "profile": host.profile,
         }
     if message == "outcome_record":
+        # Q5: health outcomes name a real catalog/registry
+        # operation with bounded values; invented operations
+        # and absurd latencies refuse instead of poisoning
+        # selection scores.
+        operation_key = str(payload.get("operation_key", ""))
+        known = {
+            f"{component.id}:{operation.id}"
+            for component in host.registry.components.values()
+            for operation in component.operations}
         catalog = host.catalog
         if catalog is not None:
+            known.update(catalog.specs)
+        if known and operation_key not in known:
+            raise ValidationError(
+                f"outcome_record operation_key {operation_key!r} "
+                "is not an operation in the kernel "
+                "catalog/registry")
+        if not isinstance(payload.get("success"), bool):
+            raise ValidationError(
+                "outcome_record success must be a boolean")
+        latency = payload.get("latency_ms")
+        if isinstance(latency, bool) \
+                or not isinstance(latency, (int, float)) \
+                or not 0 <= float(latency) <= 31 * 24 * 3600 * 1000:
+            raise ValidationError(
+                "outcome_record latency_ms must be a bounded "
+                "non-negative number")
+        if len(str(payload.get("error", ""))) > 2000:
+            raise ValidationError(
+                "outcome_record error exceeds the bounded size")
+        if catalog is not None:
             catalog.record_outcome(
-                str(payload["operation_key"]),
-                success=bool(payload["success"]),
-                latency_ms=float(payload["latency_ms"]),
+                operation_key,
+                success=payload["success"],
+                latency_ms=float(latency),
                 error=str(payload.get("error", "")))
         return {"recorded": True}
     if message == "human_tasks":
@@ -2914,6 +3564,9 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
         return _handle_plan_save(host, principal_id, payload)
     if message == "plan_approval_register":
         return _handle_plan_approval_register(
+            host, principal_id, payload)
+    if message == "plan_approval_revoke":
+        return _handle_plan_approval_revoke(
             host, principal_id, payload)
     if message == "task_transition":
         return _handle_task_transition(host, principal_id, payload)
@@ -2972,6 +3625,39 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
     if message == "enroll":
         # "trust" is not in the dispatch table: asserting it is an
         # unknown field (T9), never a caller-set label.
+        # Q5: on the wire the enrollment envelope(s) must bind
+        # roles and key algorithm/material.  The registry only
+        # compared roles when present (and key_alg/public_key
+        # never), so a carrier holding an admin envelope for a
+        # benign enrollment could add owner/admin roles or flip
+        # key_alg to ed25519-sshsig in single_operator mode.
+        _enroll_roles = sorted(
+            str(role) for role in payload.get("roles", ()))
+        _enroll_alg = str(payload.get("key_alg") or "hmac-sha256")
+        _enroll_pub = str(payload.get("public_key") or "")
+        for _envelope in [payload.get("envelope"),
+                          *(payload.get("envelopes") or ())]:
+            _signed = (_envelope or {}).get("payload") or {}
+            if sorted(str(role) for role in
+                      _signed.get("roles") or ()) != _enroll_roles \
+                    or "roles" not in _signed:
+                raise AuthorizationError(
+                    "enrollment envelope does not bind roles; "
+                    "the carrier cannot add roles the admin did "
+                    "not sign")
+            if _enroll_alg == "ed25519-sshsig":
+                if _signed.get("key_alg") != "ed25519-sshsig" \
+                        or _signed.get("public_key") != _enroll_pub:
+                    raise AuthorizationError(
+                        "enrollment envelope does not bind "
+                        "key_alg/public_key for an Ed25519 "
+                        "enrollment")
+            elif _signed.get("key_alg") not in (None, "hmac-sha256") \
+                    or _enroll_pub:
+                raise AuthorizationError(
+                    "enrollment envelope does not bind key_alg; "
+                    "an HMAC enrollment carries no public_key "
+                    "and cannot be flipped by the carrier")
         record = kernel.enroll_principal(
             envelope=payload["envelope"],
             envelopes=payload.get("envelopes") or (),
@@ -3099,6 +3785,19 @@ def _inbox_dispatch(host: HostedSystem, principal_id: str, message: str,
             payload.get("component_id"), payload.get("version")),
             "counts": host.registry.counts()}
     stage = str(payload["stage"])
+    # Q5: stage-only fields are refused on other stages, not
+    # silently ignored (reason is reject-only; second approver
+    # is approve-only).
+    if stage != "reject" and str(payload.get("reason") or ""):
+        raise ValidationError(
+            "inbox_stage reason is only accepted for the "
+            "reject stage")
+    if stage != "approve" and (
+            payload.get("second_actor") is not None
+            or payload.get("second_envelope") is not None):
+        raise ValidationError(
+            "inbox_stage second_actor/second_envelope are only "
+            "accepted for the approve stage")
     component_id = str(payload["component_id"])
     version = payload.get("version")
     actor = (_identity(payload["actor_identity"])

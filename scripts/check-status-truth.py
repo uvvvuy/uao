@@ -113,6 +113,47 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
                 f"STATUS {field_name} "
                 f"{_field(block, field_name)!r} != release.json "
                 f"{report[field_name]!r}")
+    # Round 6 Q8 fields: generated STATUS lines must match
+    # release.json (computed trust facts + declared STOPs).
+    for field_name in ("plan_approvals_active",
+                       "plan_approvals_revoked",
+                       "authority_fields_unattacked"):
+        if report.get(field_name) is None:
+            problems.append(
+                f"release.json has no {field_name}; rerun "
+                "release-check")
+        elif _field(block, field_name) != str(report[field_name]):
+            problems.append(
+                f"STATUS {field_name} "
+                f"{_field(block, field_name)!r} != release.json "
+                f"{report[field_name]!r}")
+    human_algs = report.get("human_key_algs")
+    if human_algs is None:
+        problems.append("release.json has no human_key_algs; "
+                        "rerun release-check")
+    else:
+        expected_algs = (
+            ", ".join(f"{alg}={count}" for alg, count in
+                      sorted(human_algs.items()))
+            if human_algs else "none")
+        if _field(block, "human_key_algs") != expected_algs:
+            problems.append(
+                "STATUS human_key_algs "
+                f"{_field(block, 'human_key_algs')!r} != "
+                f"release.json {expected_algs!r}")
+    hmac_only = report.get("hmac_only_purposes")
+    if hmac_only is None:
+        problems.append("release.json has no "
+                        "hmac_only_purposes; rerun release-check")
+    else:
+        expected_hmac = ", ".join(hmac_only) if hmac_only \
+            else "none"
+        status_hmac = _field(block, "hmac_only_purposes") or ""
+        if not status_hmac.startswith(expected_hmac):
+            problems.append(
+                "STATUS hmac_only_purposes "
+                f"{status_hmac!r} != release.json "
+                f"{expected_hmac!r}")
     wrappers = report.get("wrappers_without_peercred")
     if wrappers is None:
         problems.append("release.json has no wrappers_without_peercred; "
@@ -142,7 +183,9 @@ def main(argv: list[str] | None = None) -> int:
     print("STATUS.md matches release.json "
           "(version, verdict, tests, mutations, scope, "
           "trust_model, approval_independence, "
-          "wrappers_without_peercred)")
+          "wrappers_without_peercred, plan_approvals_active, "
+          "plan_approvals_revoked, human_key_algs, "
+          "hmac_only_purposes, authority_fields_unattacked)")
     return 0
 
 

@@ -1014,9 +1014,15 @@ class Round3Tests(unittest.TestCase):
         self.signed_state(runtime_os_uid=os.getuid())
         with self.universal_kernel() as client:
             status = client.status()
+            # Round 6 Q4 (X3): trust_model is computed, not a
+            # constant.  Both humans here are still HMAC, so
+            # the honest value names the kernel fully trusted
+            # for human acts too, with the count beside it.
             self.assertEqual(
-                status["trust_model"], "kernel_trusted_for_execution_humans_ed25519")
-            self.assertIn("cannot forge a human signature",
+                status["trust_model"], "kernel_fully_trusted_hmac")
+            self.assertEqual(status["hmac_humans"], 2, status)
+            self.assertEqual(status["trust_model_color"], "yellow")
+            self.assertIn("fully trusted",
                           status["trust_model_detail"])
             self.assertEqual(
                 status["approval_independence"], "single_operator")

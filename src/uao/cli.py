@@ -33,7 +33,7 @@ from .storage import SQLiteStore
 from .ops import backup_state, gate_report, health_report, restore_state
 from .planner import GoalPlanner, GoalSpec
 from .vault import (
-    IdentityKeyring, SecretBroker, key_file_bytes, load_key_material)
+    SecretBroker, key_file_bytes, load_key_material)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INBOX = PROJECT_ROOT / "capabilities" / "inbox"
@@ -113,11 +113,23 @@ def _kernel_for(state: str, profile: str = "bare", *,
             "UAO_KERNEL_KEY_FILE") or None)
 
 
-def _sign_envelope(actor: Identity, key_bytes: bytes, purpose: str,
-                   payload: dict[str, Any]) -> dict[str, Any]:
-    keyring = IdentityKeyring()
-    keyring.load_signing_key(actor, key_bytes)
-    return keyring.sign(signer=actor, purpose=purpose, payload=payload)
+def _human_envelope(state: str | None, signer: Identity,
+                    key_file: str, purpose: str,
+                    payload: dict[str, Any],
+                    ttl_seconds: int = 300) -> dict[str, Any]:
+    """Every human envelope in this CLI (Q3).
+
+    Delegates to uao.human_signer: the backend follows the
+    signer's registered key_alg in the state registry (SSHSIG
+    for an Ed25519 human, HMAC only for a human still
+    registered hmac-sha256), and a key file that does not
+    match the registered algorithm refuses explicitly.  No
+    direct HMAC human signing remains in this module.
+    """
+    from .human_signer import sign_for_state
+    return sign_for_state(
+        purpose, payload, signer=signer, key_file=key_file,
+        state_path=state, ttl_seconds=ttl_seconds)
 
 
 def _format_plan_show_ar(document: dict[str, Any]) -> str:
@@ -192,6 +204,11 @@ def _format_plan_show_ar(document: dict[str, Any]) -> str:
             f"allow_wildcard={template.get('allow_wildcard')}")
         lines.append("")
         lines.append(f"الانتهاء expires_at: {document.get('expires_at')}")
+        lines.append(
+            "عمر طويل صريح long_approval: "
+            f"{bool(document.get('long_approval'))} "
+            "(الافتراضي 7 أيام؛ الأقصى 31 يومًا بخيار "
+            "--allow-long-approval الصريح)")
         lines.append(
             f"max_sessions={document.get('max_sessions')}، "
             f"max_calls={document.get('max_calls')}، "
@@ -448,6 +465,51 @@ def main(argv: list[str] | None = None) -> int:
         help="تحقق خارجي من الآثار البشرية دون مفتاح النواة")
     audit_verify.add_argument("--allowed-signers", required=True)
     audit_verify.add_argument("--export", required=True)
+    audit_verify.add_argument(
+        "--anchor", action="append", default=[],
+        help="مرساة مالك موقعة (قابلة للتكرار)؛ التصدير خلفها يفشل")
+    audit_verify.add_argument(
+        "--allow-hmac-humans", action="store_true",
+        help="إعلان قبول آثار بشرية HMAC: النتيجة "
+             "ok_with_declared_hmac لا ok")
+    audit_anchor = audit_sub.add_parser(
+        "anchor", help="مرساة رأس سلسلة التدقيق بتوقيع المالك")
+    audit_anchor_sub = audit_anchor.add_subparsers(
+        dest="audit_anchor_command", required=True)
+    audit_anchor_sign = audit_anchor_sub.add_parser(
+        "sign", help="توقيع رأس السلسلة وعدد الأحداث "
+                     "(uao-audit-anchor)")
+    audit_anchor_sign.add_argument("--state", required=True)
+    audit_anchor_sign.add_argument("--signer", required=True)
+    audit_anchor_sign.add_argument("--key-file", required=True)
+    audit_anchor_sign.add_argument("--out", required=True)
+    audit_anchor_sign.add_argument(
+        "--anchor-alg", default="ed25519-sshsig",
+        choices=("ed25519-sshsig", "hmac_local"),
+        help="hmac_local خيار معلن موسوم، ليس مرساة مالك")
+
+    # Round 6 Q3: generic human signer, any purpose.
+    sign_cmd = sub.add_parser(
+        "sign", help="توقيع ظرف بشري لأي غرض (uao-<purpose>)")
+    sign_cmd.add_argument("--purpose", required=True)
+    sign_cmd.add_argument("--payload", required=True,
+                          help="ملف JSON لحمولة الظرف")
+    sign_cmd.add_argument("--signer", required=True,
+                          help="مبدأ الإنسان الموقّع")
+    sign_cmd.add_argument("--signer-kind", default="human",
+                          choices=("human", "user"))
+    sign_cmd.add_argument("--key-file", required=True,
+                          help="ملف مفتاح الإنسان (0600)")
+    sign_cmd.add_argument("--out", required=True,
+                          help="ملف الظرف الموقّع envelope.json")
+    sign_cmd.add_argument(
+        "--state",
+        help="حالة لقراءة key_alg المسجل للموقّع؛ عدم التطابق "
+             "مع ملف المفتاح رفض صريح")
+    sign_cmd.add_argument(
+        "--key-alg", choices=("ed25519-sshsig", "hmac-sha256"),
+        help="خوارزمية معلنة عند التوقيع دون حالة؛ الافتراضي "
+             "ed25519-sshsig كما في عقد الأمر")
 
     # Round 5 P1/P5: owner signing helper, outside the machine.
     plan_cmd = sub.add_parser(
@@ -481,11 +543,24 @@ def main(argv: list[str] | None = None) -> int:
     plan_approve.add_argument("--max-sessions", type=int, default=100)
     plan_approve.add_argument("--max-calls", type=int, default=1000)
     plan_approve.add_argument("--budget-units", type=int, default=1000)
-    plan_approve.add_argument("--expires-days", type=float, default=7)
+    plan_approve.add_argument(
+        "--expires-days", type=float, default=7,
+        help="عمر الوثيقة بالأيام؛ الافتراضي 7 (Q6)")
     plan_approve.add_argument("--expires-at",
                               help="انتهاء ISO-8601 صريح بدل الأيام")
+    plan_approve.add_argument(
+        "--allow-long-approval", action="store_true",
+        help="خيار صريح (Q6): عمر أطول من 7 أيام حتى 31 كحد "
+             "أقصى؛ يظهر في الوثيقة وفي plan show")
     plan_approve.add_argument("--allow-wildcard",
                               action="store_true")
+    plan_approve.add_argument(
+        "--state",
+        help="حالة لقراءة key_alg المسجل للمالك؛ عدم التطابق "
+             "مع ملف المفتاح رفض صريح")
+    plan_approve.add_argument(
+        "--key-alg", choices=("ed25519-sshsig", "hmac-sha256"),
+        help="خوارزمية معلنة عند التوقيع دون حالة")
     plan_show = plan_sub.add_parser(
         "show", help="عرض كل ما سيوقّعه المالك بالعربية")
     plan_show.add_argument("path", help="approval.json أو plan.json")
@@ -969,6 +1044,10 @@ def main(argv: list[str] | None = None) -> int:
     bootstrap_sign.add_argument("--in", dest="in_path",
                                 help="existing document to add/replace "
                                      "one signature in")
+    bootstrap_sign.add_argument(
+        "--state",
+        help="حالة لقراءة key_alg المسجل للموقّعين؛ عدم "
+             "التطابق مع ملف المفتاح رفض صريح")
     bootstrap_sign.add_argument("--out", required=True,
                                 help="مسار المستند الموقّع (بجانب الحالة عادة)")
 
@@ -993,11 +1072,14 @@ def main(argv: list[str] | None = None) -> int:
                     "key_fingerprint": _digest(
                         {"key": public_key}),
                     "roles": sorted(roles), "os_uid": None,
-                    "no_peercred": False}
-                envelope = _sign_envelope(
+                    "no_peercred": False,
+                    # Q5: envelope binds algorithm + key material.
+                    "key_alg": "ed25519-sshsig",
+                    "public_key": public_key}
+                envelope = _human_envelope(
+                    args.state,
                     Identity(id=args.by, kind=args.by_kind),
-                    _read_identity_key_file(args.by_key),
-                    "principal_enroll", payload)
+                    args.by_key, "principal_enroll", payload)
                 kernel_process = _kernel_for(
                     args.state, "bare", principal_id=args.by,
                     principal_kind=args.by_kind,
@@ -1022,10 +1104,10 @@ def main(argv: list[str] | None = None) -> int:
                         "سُجّل الإنسان بمفتاحه العام وحده؛ النواة "
                         "لا تملك أي سر له")})
                 return 0
-            envelope = _sign_envelope(
+            envelope = _human_envelope(
+                args.state,
                 Identity(id=args.principal_id, kind=args.kind),
-                _read_identity_key_file(args.key_file),
-                "identity_rotate",
+                args.key_file, "identity_rotate",
                 {"principal_id": args.principal_id,
                  "public_key": public_key})
             kernel_process = _kernel_for(
@@ -1048,22 +1130,74 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "audit":
-            from .audit import export_audit, verify_external
+            from .audit import export_audit, sign_anchor, verify_external
 
             if args.audit_command == "export":
                 _print(export_audit(args.state, args.out))
                 return 0
+            if args.audit_command == "anchor":
+                _print(sign_anchor(
+                    args.state, signer_id=args.signer,
+                    key_file=args.key_file, out_path=args.out,
+                    anchor_alg=args.anchor_alg))
+                return 0
             report = verify_external(
-                args.allowed_signers, args.export)
+                args.allowed_signers, args.export,
+                anchor_paths=args.anchor,
+                allow_hmac_humans=args.allow_hmac_humans)
             _print(report)
-            return 0 if report["ok"] else 1
+            return 0 if report["ok"] or (
+                args.allow_hmac_humans
+                and report["ok_with_declared_hmac"]) else 1
+
+        if args.command == "sign":
+            # Q3 generic signer: any purpose, one envelope.
+            # Backend from the registered key_alg when --state
+            # is given (mismatch refuses); otherwise the
+            # declared --key-alg, defaulting to ed25519-sshsig
+            # per the command contract -- never silently from
+            # the file type when a registry/declared alg exists.
+            from .human_signer import (
+                ED25519_ALG, registered_key_alg, sign as _hsign)
+            payload = json.loads(Path(args.payload).read_text(
+                encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise UAOError(
+                    "sign --payload must contain a JSON object")
+            envelope = _hsign(
+                args.purpose, payload,
+                signer=Identity(id=args.signer,
+                                kind=args.signer_kind),
+                key_file=args.key_file,
+                registered_alg=registered_key_alg(
+                    args.state, args.signer),
+                declared_alg=args.key_alg or ED25519_ALG)
+            out = Path(args.out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(out, os.O_CREAT | os.O_TRUNC | os.O_WRONLY,
+                         0o600)
+            try:
+                os.write(fd, json.dumps(
+                    envelope, ensure_ascii=False, indent=2,
+                    sort_keys=True).encode("utf-8"))
+            finally:
+                os.close(fd)
+            _print({
+                "valid": True, "purpose": envelope["purpose"],
+                "algorithm": envelope["algorithm"],
+                "signer_id": envelope["signer_id"],
+                "namespace": f"uao-{args.purpose}",
+                "out": str(out),
+                "message_ar": (
+                    "وُقّع الظرف محليًا بمفتاح الإنسان؛ سلّم "
+                    "الظرف وحده، فالمفتاح لا يغادر جهازك")})
+            return 0
 
         if args.command == "plan":
             # Round 5 P1/P5: signing happens here, in the owner's
             # own process; the document travels without the key.
             from datetime import datetime, timedelta, timezone
 
-            from .kernel.client import sign_plan_approval_envelope
             from .models import (
                 plan_approval_fields, plan_approval_fields_digest,
                 plan_definition_digest)
@@ -1080,9 +1214,36 @@ def main(argv: list[str] | None = None) -> int:
                 plan = plan["plan"]
             if not isinstance(plan, dict) or not plan.get("id"):
                 raise UAOError("plan file must contain a plan object")
+            now = datetime.now(timezone.utc)
             expires_at = args.expires_at or (
-                datetime.now(timezone.utc)
-                + timedelta(days=args.expires_days)).isoformat()
+                now + timedelta(days=args.expires_days)).isoformat()
+            # Q6 lifetime caps: default 7 days; longer only
+            # with the explicit --allow-long-approval option
+            # (signed into the document, shown by plan show);
+            # 31 days is the hard maximum either way.
+            try:
+                expires_dt = datetime.fromisoformat(
+                    expires_at.replace("Z", "+00:00"))
+            except ValueError:
+                raise UAOError(
+                    "plan approve --expires-at must be ISO-8601"
+                ) from None
+            if expires_dt.tzinfo is None:
+                raise UAOError(
+                    "plan approve --expires-at must carry a "
+                    "timezone")
+            lifetime_days = (expires_dt - now).total_seconds() / 86400
+            if lifetime_days > 31:
+                raise UAOError(
+                    "plan approval lifetime exceeds the 31-day "
+                    f"maximum ({lifetime_days:.1f} days); sign a "
+                    "shorter approval document")
+            if lifetime_days > 7 and not args.allow_long_approval:
+                raise UAOError(
+                    "plan approval lifetime exceeds the 7-day "
+                    "default cap; pass --allow-long-approval "
+                    "explicitly for a longer document (31 days "
+                    "maximum, shown in plan show)")
             fields = plan_approval_fields(
                 plan_id=str(plan["id"]),
                 plan_definition_digest_value=plan_definition_digest(
@@ -1110,24 +1271,28 @@ def main(argv: list[str] | None = None) -> int:
                 expires_at=expires_at,
                 max_sessions=args.max_sessions,
                 max_calls=args.max_calls,
-                budget_units=args.budget_units)
+                budget_units=args.budget_units,
+                long_approval=bool(args.allow_long_approval))
             owner = Identity(id=args.owner, kind=args.owner_kind)
-            key_text = Path(args.key_file).read_text(
-                encoding="utf-8", errors="ignore")
-            if "PRIVATE KEY" in key_text:
-                # P7: SSH private key -> OpenSSH signs locally;
-                # uao never reads the key bytes.
-                from .kernel.client import (
-                    sign_plan_approval_envelope_sshsig)
-                envelope = sign_plan_approval_envelope_sshsig(
-                    owner=owner, ssh_key_file=args.key_file,
-                    fields=fields)
-            else:
-                envelope = sign_plan_approval_envelope(
-                    owner=owner,
-                    owner_key_bytes=_read_identity_key_file(
-                        args.key_file),
-                    fields=fields)
+            # Q3: through human_signer; backend from the
+            # owner's registered key_alg when --state is given
+            # (mismatch refuses), else the declared --key-alg,
+            # else offline file-type inference with the kernel
+            # as the mismatch check at registration.
+            from .human_signer import (
+                registered_key_alg, sign as _hsign)
+            envelope_ttl = max(60, min(
+                int((expires_dt - now).total_seconds()),
+                31 * 24 * 3600))
+            envelope = _hsign(
+                "plan_approve",
+                {"plan_approval_digest":
+                 plan_approval_fields_digest(fields)},
+                signer=owner, key_file=args.key_file,
+                registered_alg=registered_key_alg(
+                    args.state, args.owner),
+                declared_alg=args.key_alg,
+                ttl_seconds=envelope_ttl)
             document = {
                 **fields,
                 "plan": plan,
@@ -1268,14 +1433,17 @@ def main(argv: list[str] | None = None) -> int:
                 principal_kind=args.kind, key_bytes=key_bytes)
 
             def _attempt_join() -> dict[str, Any]:
-                envelope = _sign_envelope(
-                    Identity(id=args.principal_id, kind=args.kind),
-                    key_bytes, "admin_join",
+                from .human_signer import HMAC_ALG, sign as _hsign
+                envelope = _hsign(
+                    "admin_join",
                     {"principal_id": args.principal_id,
                      "kind": args.kind,
                      "controller": args.controller,
                      "key_fingerprint":
-                         _digest({"key": key_bytes.hex()})})
+                         _digest({"key": key_bytes.hex()})},
+                    signer=Identity(id=args.principal_id,
+                                    kind=args.kind),
+                    key_bytes=key_bytes, declared_alg=HMAC_ALG)
                 return client.call("admin_join", {
                     "envelope": envelope,
                     "principal_id": args.principal_id,
@@ -1349,10 +1517,10 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "principal" and \
                 args.principal_command == "revoke":
-            admin_key = _read_identity_key_file(args.by_key)
-            envelope = _sign_envelope(
-                Identity(id=args.by, kind=args.by_kind), admin_key,
-                "principal_revoke",
+            envelope = _human_envelope(
+                args.state,
+                Identity(id=args.by, kind=args.by_kind),
+                args.by_key, "principal_revoke",
                 {"principal_id": args.principal_id})
             kernel_process = _kernel_for(args.state, "bare", principal_id=args.by, principal_kind=args.by_kind, key_file=args.by_key)
             try:
@@ -1372,7 +1540,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "principal":
             from .canonical import digest as _digest
             key_bytes = _read_identity_key_file(args.key_file)
-            admin_key = _read_identity_key_file(args.by_key)
             roles = [role.strip() for role in args.roles.split(",")
                      if role.strip()]
             enroll_payload = {
@@ -1380,18 +1547,21 @@ def main(argv: list[str] | None = None) -> int:
                 "controller": args.controller,
                 "key_fingerprint": _digest({"key": key_bytes.hex()}),
                 "roles": sorted(roles), "os_uid": args.os_uid,
-                "no_peercred": bool(args.no_peercred)}
-            envelope = _sign_envelope(
-                Identity(id=args.by, kind=args.by_kind), admin_key,
-                "principal_enroll", enroll_payload)
+                "no_peercred": bool(args.no_peercred),
+                # Q5: envelope binds algorithm + key material.
+                "key_alg": "hmac-sha256", "public_key": ""}
+            envelope = _human_envelope(
+                args.state,
+                Identity(id=args.by, kind=args.by_kind),
+                args.by_key, "principal_enroll", enroll_payload)
             if len(args.also_by) != len(args.also_by_key):
                 raise UAOError(
                     "each --also-by admin requires one --also-by-key")
             envelopes = [
-                _sign_envelope(
+                _human_envelope(
+                    args.state,
                     Identity(id=also_id, kind=args.also_by_kind),
-                    _read_identity_key_file(also_key),
-                    "principal_enroll", enroll_payload)
+                    also_key, "principal_enroll", enroll_payload)
                 for also_id, also_key in zip(
                     args.also_by, args.also_by_key)]
             kernel_process = _kernel_for(args.state, "bare", principal_id=args.by, principal_kind=args.by_kind, key_file=args.by_key)
@@ -1425,15 +1595,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "actor" and args.actor_command == "bind":
-            from .kernel.client import sign_actor_bind_envelope
+            from .kernel.actor_bindings import actor_bind_payload
             signer = Identity(id=args.by, kind=args.by_kind)
-            envelope = sign_actor_bind_envelope(
-                signer=signer,
-                signer_key_bytes=_read_identity_key_file(args.by_key),
-                actor_id=args.actor_id, kind=args.kind,
-                bound_runtime_principal=args.runtime,
-                org_id=args.org, expires_at=args.expires_at,
-                human_binding_max_hours=args.human_binding_max_hours)
+            envelope = _human_envelope(
+                args.state, signer, args.by_key, "actor_bind",
+                actor_bind_payload(
+                    actor_id=args.actor_id, kind=args.kind,
+                    bound_runtime_principal=args.runtime,
+                    org_id=args.org, expires_at=args.expires_at,
+                    human_binding_max_hours=
+                    args.human_binding_max_hours))
             kernel_process = _kernel_for(
                 args.state, "bare", principal_id=args.by,
                 principal_kind=args.by_kind, key_file=args.by_key)
@@ -1456,13 +1627,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "actor" and args.actor_command == "revoke":
-            from .kernel.client import sign_actor_binding_revoke_envelope
+            from .kernel.actor_bindings import (
+                actor_binding_revoke_payload)
             signer = Identity(id=args.by, kind=args.by_kind)
-            envelope = sign_actor_binding_revoke_envelope(
-                signer=signer,
-                signer_key_bytes=_read_identity_key_file(args.by_key),
-                actor_id=args.actor_id,
-                bound_runtime_principal=args.runtime)
+            envelope = _human_envelope(
+                args.state, signer, args.by_key,
+                "actor_binding_revoke",
+                actor_binding_revoke_payload(
+                    actor_id=args.actor_id,
+                    bound_runtime_principal=args.runtime))
             kernel_process = _kernel_for(
                 args.state, "bare", principal_id=args.by,
                 principal_kind=args.by_kind, key_file=args.by_key)
@@ -1480,20 +1653,21 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "actor" \
                 and args.actor_command == "resolve-conflict":
-            from .kernel.client import (
-                sign_identity_conflict_resolve_envelope)
-            owner_envelope = sign_identity_conflict_resolve_envelope(
-                signer=Identity(id=args.by, kind=args.by_kind),
-                signer_key_bytes=_read_identity_key_file(args.by_key),
-                identity_id=args.identity_id, kind=args.kind)
+            _resolve_payload = {
+                "identity_id": args.identity_id, "kind": args.kind}
+            owner_envelope = _human_envelope(
+                args.state,
+                Identity(id=args.by, kind=args.by_kind),
+                args.by_key, "identity_conflict_resolve",
+                _resolve_payload)
             human_envelope = None
             if args.human_key:
-                human_envelope = sign_identity_conflict_resolve_envelope(
-                    signer=Identity(
-                        id=args.identity_id, kind=args.human_kind),
-                    signer_key_bytes=_read_identity_key_file(
-                        args.human_key),
-                    identity_id=args.identity_id, kind=args.kind)
+                human_envelope = _human_envelope(
+                    args.state,
+                    Identity(id=args.identity_id,
+                             kind=args.human_kind),
+                    args.human_key, "identity_conflict_resolve",
+                    _resolve_payload)
             kernel_process = _kernel_for(
                 args.state, "bare", principal_id=args.by,
                 principal_kind=args.by_kind, key_file=args.by_key)
@@ -1512,8 +1686,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "context":
-            from .kernel.client import sign_context_register_envelope
-            from .models import context_pack_fields
+            from .models import (
+                context_pack_fields, context_pack_fields_digest)
             fields = context_pack_fields(
                 context_id=args.context_id, goal=args.goal,
                 allowed_operations=[
@@ -1526,10 +1700,10 @@ def main(argv: list[str] | None = None) -> int:
                 risk_level=args.risk_level, version=args.version,
                 expires_at=args.expires_at)
             owner = Identity(id=args.by, kind=args.by_kind)
-            envelope = sign_context_register_envelope(
-                owner=owner,
-                owner_key_bytes=_read_identity_key_file(args.by_key),
-                fields=fields)
+            envelope = _human_envelope(
+                args.state, owner, args.by_key, "context_register",
+                {"context_digest":
+                 context_pack_fields_digest(fields)})
             kernel_process = _kernel_for(
                 args.state, "bare", principal_id=args.by,
                 principal_kind=args.by_kind, key_file=args.by_key)
@@ -1545,8 +1719,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "grant":
-            from .kernel.client import sign_root_grant_envelope
-            from .models import root_grant_fields
+            from .models import (
+                root_grant_fields, root_grant_fields_digest)
             fields = root_grant_fields(
                 subject=args.subject,
                 operations=[item.strip() for item in
@@ -1561,10 +1735,10 @@ def main(argv: list[str] | None = None) -> int:
                 budget_units=args.budget_units,
                 allow_wildcard=args.allow_wildcard)
             issuer = Identity(id=args.by, kind=args.by_kind)
-            envelope = sign_root_grant_envelope(
-                issuer=issuer,
-                issuer_key_bytes=_read_identity_key_file(args.by_key),
-                fields=fields)
+            envelope = _human_envelope(
+                args.state, issuer, args.by_key, "grant_issue_root",
+                {"grant_fields_digest":
+                 root_grant_fields_digest(fields)})
             kernel_process = _kernel_for(
                 args.state, "bare", principal_id=args.by,
                 principal_kind=args.by_kind, key_file=args.by_key)
@@ -1587,9 +1761,8 @@ def main(argv: list[str] | None = None) -> int:
                 if approval is None:
                     raise UAOError(f"unknown approval: {args.approval_id}")
                 actor = Identity(id=args.actor, kind=args.actor_kind)
-                envelope = _sign_envelope(
-                    actor, _read_identity_key_file(args.key_file),
-                    "approval",
+                envelope = _human_envelope(
+                    args.state, actor, args.key_file, "approval",
                     {"approval_id": args.approval_id,
                      "action_digest": approval["action_digest"]})
                 updated = client.approve(
@@ -1614,8 +1787,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.result_json:
                     confirmed = json.loads(args.result_json)
                     payload["result_digest"] = _digest(confirmed)
-                envelope = _sign_envelope(
-                    actor, _read_identity_key_file(args.key_file),
+                envelope = _human_envelope(
+                    args.state, actor, args.key_file,
                     "reconcile", payload)
                 result = client.reconcile(args.case_id, {
                     "resolution": args.resolution,
@@ -1629,9 +1802,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "bootstrap":
-            from .kernel.bootstrap import (
-                load_bootstrap_document, sign_bootstrap_payload,
-                sign_bootstrap_payload_sshsig)
+            from .human_signer import (
+                registered_key_alg, sign_bootstrap)
+            from .kernel.bootstrap import load_bootstrap_document
             if args.key_file or args.signer or args.role:
                 # One human, their own key file (T6): the kernel
                 # verifies at startup and never signs for anyone.
@@ -1642,19 +1815,14 @@ def main(argv: list[str] | None = None) -> int:
                 document = load_bootstrap_document(
                     args.in_path if args.in_path else None)
                 payload = document["payload"]
-                if "PRIVATE KEY" in Path(args.key_file).read_text(
-                        encoding="utf-8", errors="ignore"):
-                    signature = sign_bootstrap_payload_sshsig(
-                        payload, signer_id=args.signer,
-                        signer_kind=args.signer_kind,
-                        ssh_key_file=args.key_file, role=args.role)
-                else:
-                    signature = sign_bootstrap_payload(
-                        payload, signer_id=args.signer,
-                        signer_kind=args.signer_kind,
-                        key_bytes=_read_identity_key_file(
-                            args.key_file),
-                        role=args.role)
+                # Q3: backend from the registered key_alg
+                # when --state is given; mismatch refuses.
+                signature = sign_bootstrap(
+                    payload, signer_id=args.signer,
+                    signer_kind=args.signer_kind, role=args.role,
+                    key_file=args.key_file,
+                    registered_alg=registered_key_alg(
+                        args.state, args.signer))
                 signatures = [
                     item for item in document.get("signatures", [])
                     if not (isinstance(item, dict)
@@ -1674,17 +1842,19 @@ def main(argv: list[str] | None = None) -> int:
                     args.in_path if args.in_path else None)
                 payload = document["payload"]
                 signed = {"payload": payload, "signatures": [
-                    sign_bootstrap_payload(
+                    sign_bootstrap(
                         payload, signer_id=args.owner,
-                        signer_kind=args.owner_kind,
-                        key_bytes=_read_identity_key_file(args.owner_key),
-                        role="owner"),
-                    sign_bootstrap_payload(
+                        signer_kind=args.owner_kind, role="owner",
+                        key_file=args.owner_key,
+                        registered_alg=registered_key_alg(
+                            args.state, args.owner)),
+                    sign_bootstrap(
                         payload, signer_id=args.approver,
                         signer_kind=args.approver_kind,
-                        key_bytes=_read_identity_key_file(
-                            args.approver_key),
-                        role="approver")]}
+                        role="approver",
+                        key_file=args.approver_key,
+                        registered_alg=registered_key_alg(
+                            args.state, args.approver))]}
                 report = {"owner": args.owner, "approver": args.approver}
             out_path = Path(args.out)
             if out_path.is_symlink():
@@ -1705,13 +1875,18 @@ def main(argv: list[str] | None = None) -> int:
                 raise UAOError(
                     "migration requires --sign-existing (explicit consent "
                     "to sign existing authority rows)")
-            admin_key = _read_identity_key_file(args.by_key)
-            signer = IdentityKeyring()
-            signer.load_signing_key(Identity(id=args.by, kind=args.by_kind), admin_key)
-            envelope = signer.sign(
-                signer=Identity(id=args.by, kind=args.by_kind),
-                purpose="migrate_sign_existing",
-                payload={"from_version": args.from_version, "to_version": 4})
+            # Q3: backend from the admin's registered key_alg;
+            # an Ed25519 admin signs SSHSIG and storage verifies
+            # it against the registered public key.
+            envelope = _human_envelope(
+                args.state,
+                Identity(id=args.by, kind=args.by_kind),
+                args.by_key, "migrate_sign_existing",
+                {"from_version": args.from_version, "to_version": 4})
+            admin_key = (
+                _read_identity_key_file(args.by_key)
+                if envelope.get("algorithm") == "HMAC-SHA256"
+                else None)
             with SQLiteStore(
                     args.state, migrate_sign_existing_by=args.by,
                     migration_envelope=envelope,
@@ -2468,8 +2643,8 @@ def main(argv: list[str] | None = None) -> int:
                     "manifest_digest": target["manifest_digest"],
                     "stage": stage,
                 }
-                envelope = _sign_envelope(
-                    actor, _read_identity_key_file(args.key_file),
+                envelope = _human_envelope(
+                    args.state, actor, args.key_file,
                     f"inbox_{stage}", gate_payload)
                 second = None
                 second_envelope = None
@@ -2480,9 +2655,8 @@ def main(argv: list[str] | None = None) -> int:
                     second = Identity(
                         id=args.second_approver.strip(),
                         kind=args.second_approver_kind)
-                    second_envelope = _sign_envelope(
-                        second,
-                        _read_identity_key_file(args.second_key_file),
+                    second_envelope = _human_envelope(
+                        args.state, second, args.second_key_file,
                         f"inbox_{stage}", gate_payload)
                 result = client.call("inbox_stage", {
                     "stage": stage,

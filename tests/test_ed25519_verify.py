@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from uao.kernel.ed25519_verify import (  # noqa: E402
-    SignatureError, parse_ssh_public_key, verify_ed25519,
-    verify_sshsig)
+    SignatureError, parse_ssh_public_key, validate_public_key,
+    verify_ed25519, verify_sshsig)
 
 # RFC 8032 7.1: (public key, message, signature) hex.
 VECTORS = [
@@ -110,6 +110,93 @@ class Ed25519VerifyTests(unittest.TestCase):
                 verify_sshsig(
                     public_key, namespace="uao-session-open",
                     message=b"tampered", armored=armored)
+
+
+    # Q7 (X6): SSHSIG version/reserved, small-order and
+    # non-canonical public keys refuse naming the cause.
+    def test_q7_small_order_and_noncanonical_keys_refused(self) -> None:
+        # Identity point (y=1, x=0) order 1; y=0 point order 4;
+        # ec ff..7f small order; each 8*A is the identity.
+        for raw in (b"\x01" + b"\x00" * 31,
+                    b"\x00" * 32,
+                    bytes.fromhex("ec" + "ff" * 30 + "7f")):
+            with self.assertRaises(SignatureError) as caught:
+                validate_public_key(raw)
+            self.assertIn("small-order", str(caught.exception))
+            self.assertIn("order", str(caught.exception))
+        # x=0 with sign bit 1: non-canonical encoding of identity.
+        with self.assertRaises(SignatureError) as caught:
+            validate_public_key(b"\x01" + b"\x00" * 30 + b"\x80")
+        self.assertIn("non-canonical", str(caught.exception))
+        self.assertIn("x=0", str(caught.exception))
+        # A real key passes; verify refuses small-order keys too.
+        public_key, message, signature = VECTORS[0]
+        self.assertEqual(
+            validate_public_key(bytes.fromhex(public_key)),
+            bytes.fromhex(public_key))
+        self.assertFalse(verify_ed25519(
+            b"\x01" + b"\x00" * 31, b"", bytes.fromhex(signature)))
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"),
+                         "ssh-keygen absent: cross-check skipped "
+                         "(declared, P7)")
+    def test_q7_sshsig_version_and_reserved_refused(self) -> None:
+        import base64
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "id_ed25519"
+            subprocess.run(
+                ["ssh-keygen", "-t", "ed25519", "-N", "",
+                 "-f", str(key)], check=True, capture_output=True)
+            message = Path(tmp) / "message"
+            message.write_bytes(b"q7")
+            subprocess.run(
+                ["ssh-keygen", "-Y", "sign", "-f", str(key),
+                 "-n", "uao-plan_approve", str(message)],
+                check=True, capture_output=True)
+            armored = Path(str(message) + ".sig").read_text()
+            public_key = parse_ssh_public_key(
+                Path(str(key) + ".pub").read_text())
+            raw = base64.b64decode("".join(
+                line.strip() for line in armored.splitlines()
+                if line.strip() and not line.startswith("-----")))
+            rest = raw[10:]
+
+            def read_string(data):
+                length = struct.unpack(">I", data[:4])[0]
+                return data[4:4 + length], data[4 + length:]
+
+            def ssh_string(data):
+                return struct.pack(">I", len(data)) + data
+
+            parts = []
+            for _ in range(5):
+                part, rest = read_string(rest)
+                parts.append(part)
+
+            def rebuild(version=1, reserved=None):
+                mutated = list(parts)
+                if reserved is not None:
+                    mutated[2] = reserved
+                body = (b"SSHSIG" + struct.pack(">I", version)
+                        + b"".join(ssh_string(p) for p in mutated))
+                return ("-----BEGIN SSH SIGNATURE-----\n"
+                        + base64.encodebytes(body).decode()
+                        + "-----END SSH SIGNATURE-----\n")
+
+            verify_sshsig(public_key, namespace="uao-plan_approve",
+                          message=b"q7", armored=rebuild())
+            with self.assertRaises(SignatureError) as caught:
+                verify_sshsig(public_key,
+                              namespace="uao-plan_approve",
+                              message=b"q7", armored=rebuild(version=2))
+            self.assertIn("version", str(caught.exception))
+            with self.assertRaises(SignatureError) as caught:
+                verify_sshsig(public_key,
+                              namespace="uao-plan_approve",
+                              message=b"q7",
+                              armored=rebuild(reserved=b"x"))
+            self.assertIn("reserved", str(caught.exception))
 
 
 if __name__ == "__main__":

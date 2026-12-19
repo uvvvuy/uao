@@ -1,0 +1,362 @@
+round6 red proof (Q0: red for the right reason)
+base: 2620021
+mode: fallback: pristine base src copy at /tmp/uao-base-080-src (no local git history; worktree on 2620021 unavailable here)
+command: scripts/red-proof.sh 2620021
+declared-setup-error: none
+---
+=== F1 test_f1_plan_session_offplan_execute_refused: ATTACK_ACCEPTED (unittest exit 1)
+test_f1_plan_session_offplan_execute_refused (tests.adversarial.test_round6.Round6Tests.test_f1_plan_session_offplan_execute_refused) ... FAIL
+
+======================================================================
+FAIL: test_f1_plan_session_offplan_execute_refused (tests.adversarial.test_round6.Round6Tests.test_f1_plan_session_offplan_execute_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 405, in test_f1_plan_session_offplan_execute_refused
+    with self.assertRaises(REFUSALS) as caught:
+AssertionError: (<class 'uao.errors.AuthorizationError'>, <class 'uao.errors.IdentityError'>, <class 'uao.errors.ValidationError'>) not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 4.606s
+
+FAILED (failures=1)
+
+=== F2 test_f2_plan_bound_inherited_by_child_grant: ATTACK_ACCEPTED (unittest exit 1)
+test_f2_plan_bound_inherited_by_child_grant (tests.adversarial.test_round6.Round6Tests.test_f2_plan_bound_inherited_by_child_grant) ... FAIL
+
+======================================================================
+FAIL: test_f2_plan_bound_inherited_by_child_grant (tests.adversarial.test_round6.Round6Tests.test_f2_plan_bound_inherited_by_child_grant)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 459, in test_f2_plan_bound_inherited_by_child_grant
+    with self.assertRaises(REFUSALS) as caught:
+AssertionError: (<class 'uao.errors.AuthorizationError'>, <class 'uao.errors.IdentityError'>, <class 'uao.errors.ValidationError'>) not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 4.522s
+
+FAILED (failures=1)
+
+=== F3 test_f3_deleted_approval_unbacked_authority: ATTACK_ACCEPTED (unittest exit 1)
+test_f3_deleted_approval_unbacked_authority (tests.adversarial.test_round6.Round6Tests.test_f3_deleted_approval_unbacked_authority) ... FAIL
+
+======================================================================
+FAIL: test_f3_deleted_approval_unbacked_authority (tests.adversarial.test_round6.Round6Tests.test_f3_deleted_approval_unbacked_authority)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 493, in test_f3_deleted_approval_unbacked_authority
+    self.assertNotEqual(rc, 0, output)
+AssertionError: 0 == 0 : {
+  "checked_human_artifacts": 0,
+  "failures": [],
+  "ok": true,
+  "signers": [
+    "vooo"
+  ]
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 5.565s
+
+FAILED (failures=1)
+
+=== F4 test_f4_fabricated_or_tampered_event_breaks_chain: ATTACK_ACCEPTED (unittest exit 1)
+test_f4_fabricated_or_tampered_event_breaks_chain (tests.adversarial.test_round6.Round6Tests.test_f4_fabricated_or_tampered_event_breaks_chain) ... FAIL
+
+======================================================================
+FAIL: test_f4_fabricated_or_tampered_event_breaks_chain (tests.adversarial.test_round6.Round6Tests.test_f4_fabricated_or_tampered_event_breaks_chain)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 528, in test_f4_fabricated_or_tampered_event_breaks_chain
+    self.assertNotEqual(rc, 0, output)
+AssertionError: 0 == 0 : {
+  "checked_human_artifacts": 1,
+  "failures": [],
+  "ok": true,
+  "signers": [
+    "vooo"
+  ]
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 5.206s
+
+FAILED (failures=1)
+
+=== F5 test_f5_truncated_export_behind_owner_anchor: ATTACK_ACCEPTED (unittest exit 1)
+test_f5_truncated_export_behind_owner_anchor (tests.adversarial.test_round6.Round6Tests.test_f5_truncated_export_behind_owner_anchor) ... FAIL
+
+======================================================================
+FAIL: test_f5_truncated_export_behind_owner_anchor (tests.adversarial.test_round6.Round6Tests.test_f5_truncated_export_behind_owner_anchor)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 566, in test_f5_truncated_export_behind_owner_anchor
+    self.assertEqual(rc, 0, output)
+AssertionError: 2 != 0 : usage: uao audit [-h] {export,verify-external} ...
+uao audit: error: argument audit_command: invalid choice: 'anchor' (choose from 'export', 'verify-external')
+
+
+----------------------------------------------------------------------
+Ran 1 test in 5.602s
+
+FAILED (failures=1)
+
+=== F6 test_f6_hmac_write_approval_named_not_ok: ATTACK_ACCEPTED (unittest exit 1)
+test_f6_hmac_write_approval_named_not_ok (tests.adversarial.test_round6.Round6Tests.test_f6_hmac_write_approval_named_not_ok) ... FAIL
+
+======================================================================
+FAIL: test_f6_hmac_write_approval_named_not_ok (tests.adversarial.test_round6.Round6Tests.test_f6_hmac_write_approval_named_not_ok)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 630, in test_f6_hmac_write_approval_named_not_ok
+    self.assertNotEqual(rc, 0, output)
+AssertionError: 0 == 0 : {
+  "checked_human_artifacts": 1,
+  "failures": [],
+  "ok": true,
+  "signers": [
+    "vooo"
+  ]
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 6.897s
+
+FAILED (failures=1)
+
+=== F7 test_f7_ed25519_lifecycle_cli_only: ATTACK_ACCEPTED (unittest exit 1)
+test_f7_ed25519_lifecycle_cli_only (tests.adversarial.test_round6.Round6Tests.test_f7_ed25519_lifecycle_cli_only) ... FAIL
+
+======================================================================
+FAIL: test_f7_ed25519_lifecycle_cli_only (tests.adversarial.test_round6.Round6Tests.test_f7_ed25519_lifecycle_cli_only)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 673, in test_f7_ed25519_lifecycle_cli_only
+    self.assertEqual(rc, 0, output)
+AssertionError: 1 != 0 : {
+  "errors": [
+    "IdentityError: kernel process exited (1): /tmp/tmp.cAk8t4X863/tree/src/uao/kernel_host.py:441: UserWarning: UAO default audit anchor is local (/tmp/tmp0uhz5kdu/state/state.db.anchors); it detects audit-tail deletion from the database alone but does not protect against an attacker who owns this device. Set UAO_ANCHOR_DIR / UAO_ANCHOR_KEY_FILE to keep anchors elsewhere.\n  store = SQLiteStore(\n{\"valid\": false, \"error_type\": \"IdentityError\", \"error\": \"wrapper key does not match the enrolled principal 'vooo'\"}\n"
+  ],
+  "message_ar": "توقفت الخطوة عند هذا الخطأ؛ قد تكون الحالة تغيرت جزئيًا قبل الفشل، فتحقق من الحالة قبل إعادة المحاولة ولا تفترض أن شيئًا لم يتغير.",
+  "ok": false,
+  "state_may_have_changed": true,
+  "valid": false
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 6.796s
+
+FAILED (failures=1)
+
+=== F8 test_f8_trust_model_computed_mixed_hmac: ATTACK_ACCEPTED (unittest exit 1)
+test_f8_trust_model_computed_mixed_hmac (tests.adversarial.test_round6.Round6Tests.test_f8_trust_model_computed_mixed_hmac) ... FAIL
+
+======================================================================
+FAIL: test_f8_trust_model_computed_mixed_hmac (tests.adversarial.test_round6.Round6Tests.test_f8_trust_model_computed_mixed_hmac)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 792, in test_f8_trust_model_computed_mixed_hmac
+    self.assertEqual(status.get("trust_model"),
+AssertionError: 'kernel_trusted_for_execution_humans_ed25519' != 'mixed_hmac_humans_present'
+- kernel_trusted_for_execution_humans_ed25519
++ mixed_hmac_humans_present
+ : {'ok': True, 'principal': 'runtime:service', 'profile': 'universal-service', 'kernel_mode': 'process', 'bootstrap_mode': 'signed', 'simulated': False, 'trust_model': 'kernel_trusted_for_execution_humans_ed25519', 'trust_model_detail': 'Humans sign Ed25519/SSHSIG outside the machine; the kernel holds only public keys and cannot forge a human signature. The kernel is still trusted for execution: a compromised kernel can execute, and external verification (uao audit verify-external) detects it afterwards. Legacy HMAC humans pending rotation are named in human_key_algs. Run the kernel as a dedicated OS user holding the kernel key outside the state directory (docs/DEPLOYMENT_KERNEL.md).', 'peercred_available': True, 'peercred': 'so_peercred', 'signer_os_uid_registered': 0, 'kernel_key_location': 'outside_state_directory', 'trust': 'enrolled', 'owner_enrolled': True, 'simulated_legacy_principals': [], 'principal_roles': ['runtime'], 'attempts': 0, 'audit_events': 21, 'kernel_events': 21, 'external_events': 0, 'actor_bindings': 0, 'actor_sessions': 0, 'owner_key_in_process': False, 'owner_key_warning_ar': None, 'plan_approvals_active': 0, 'human_key_algs': {'hmac-sha256': 1, 'ed25519-sshsig': 1}, 'approval_independence_detail_ar': None, 'identity_conflicts': [], 'context_packs': 0, 'deployment_mode': 'single_operator', 'quorum_k': 2, 'approval_independence': 'single_operator', 'sod_warning_ar': 'هذا التثبيت يديره شخص واحد؛ فصل الواجبات غير محقق', 'wrappers_without_peercred': [], 'audit_chain_valid': True, 'counts': {'agents': 1, 'tools': 2, 'components': 10, 'components_by_kind': {'agent': 1, 'algorithm': 1, 'company': 1, 'data_source': 1, 'library': 1, 'model': 1, 'service': 1, 'tool': 2, 'workflow': 1}, 'components_by_state': {'ENABLED': 10}, 'deployments': 0, 'endpoints': 0, 'operations': 16, 'capability_claims': 0, 'credential_refs': 0, 'adapters': 0, 'providers': 0}, 'shared': {'http_calls': 0, 'notes': {}}}
+
+----------------------------------------------------------------------
+Ran 1 test in 5.576s
+
+FAILED (failures=1)
+
+=== F9 test_f9_plan_approval_revoke_closes_everything: ATTACK_ACCEPTED (unittest exit 1)
+test_f9_plan_approval_revoke_closes_everything (tests.adversarial.test_round6.Round6Tests.test_f9_plan_approval_revoke_closes_everything) ... FAIL
+
+======================================================================
+FAIL: test_f9_plan_approval_revoke_closes_everything (tests.adversarial.test_round6.Round6Tests.test_f9_plan_approval_revoke_closes_everything)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 858, in test_f9_plan_approval_revoke_closes_everything
+    self.assertEqual(rc, 0, output)
+AssertionError: 2 != 0 : usage: uao [-h]
+           {demo,status,init,principal,admin,migrate,list-capabilities,list-contracts,benchmark,bench,capabilities,plan-demo,plan-status,identity,audit,plan,scale-test,validate-manifest,validate-contract,scan-inbox,inbox,goal-review,conformance,backup,restore,health,gate-report,serve,serve-kernel,worker,queue,discover,evaluate,anchor,supply-chain,chaos,release-check,cluster,vault,actor,context,grant,approve,reconcile,bootstrap}
+           ...
+uao: error: argument command: invalid choice: 'sign' (choose from 'demo', 'status', 'init', 'principal', 'admin', 'migrate', 'list-capabilities', 'list-contracts', 'benchmark', 'bench', 'capabilities', 'plan-demo', 'plan-status', 'identity', 'audit', 'plan', 'scale-test', 'validate-manifest', 'validate-contract', 'scan-inbox', 'inbox', 'goal-review', 'conformance', 'backup', 'restore', 'health', 'gate-report', 'serve', 'serve-kernel', 'worker', 'queue', 'discover', 'evaluate', 'anchor', 'supply-chain', 'chaos', 'release-check', 'cluster', 'vault', 'actor', 'context', 'grant', 'approve', 'reconcile', 'bootstrap')
+
+
+----------------------------------------------------------------------
+Ran 1 test in 7.074s
+
+FAILED (failures=1)
+
+=== F10 test_f10_sshsig_and_key_strictness: ATTACK_ACCEPTED (unittest exit 1)
+test_f10_sshsig_and_key_strictness (tests.adversarial.test_round6.Round6Tests.test_f10_sshsig_and_key_strictness) ... FAIL
+
+======================================================================
+FAIL: test_f10_sshsig_and_key_strictness (tests.adversarial.test_round6.Round6Tests.test_f10_sshsig_and_key_strictness)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 967, in test_f10_sshsig_and_key_strictness
+    with self.assertRaises(REFUSALS) as caught:
+AssertionError: (<class 'uao.errors.AuthorizationError'>, <class 'uao.errors.IdentityError'>, <class 'uao.errors.ValidationError'>) not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 5.719s
+
+FAILED (failures=1)
+
+=== F11 test_f11_authority_table_generated_attacks: ATTACK_ACCEPTED (unittest exit 1)
+test_f11_authority_table_generated_attacks (tests.adversarial.test_round6.Round6Tests.test_f11_authority_table_generated_attacks) ... FAIL
+
+======================================================================
+FAIL: test_f11_authority_table_generated_attacks (tests.adversarial.test_round6.Round6Tests.test_f11_authority_table_generated_attacks)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.cAk8t4X863/tree/tests/adversarial/test_round6.py", line 1088, in test_f11_authority_table_generated_attacks
+    self.assertEqual(problems, [],
+AssertionError: Lists differ: ['execute.actor: compared without when', '[6676 chars]ipe'] != []
+
+First list contains 119 additional elements.
+First extra element 0:
+'execute.actor: compared without when'
+
+Diff is 7085 characters long. Set self.maxDiff to None to see it. : authority table gaps:
+execute.actor: compared without when
+execute.actor: compared without mutate recipe
+execute.actor_id: compared without when
+execute.actor_id: compared without mutate recipe
+execute.arguments: compared without when
+execute.arguments: compared without mutate recipe
+execute.attempt_no: compared without when
+execute.attempt_no: compared without mutate recipe
+execute.budget_cost: compared without when
+execute.budget_cost: compared without mutate recipe
+execute.component_id: compared without when
+execute.component_id: compared without mutate recipe
+execute.context: compared without when
+execute.context: compared without mutate recipe
+execute.idempotency_key: compared without when
+execute.idempotency_key: compared without mutate recipe
+execute.operation_id: compared without when
+execute.operation_id: compared without mutate recipe
+execute.resource: compared without when
+execute.resource: compared without mutate recipe
+execute.task_phase: compared without when
+execute.task_phase: compared without mutate recipe
+task_transition.actor_id: compared without when
+task_transition.actor_id: compared without mutate recipe
+task_transition.attempts: compared without when
+task_transition.attempts: compared without mutate recipe
+task_transition.compensation_idempotency_key: compared without when
+task_transition.compensation_idempotency_key: compared without mutate recipe
+task_transition.compensation_operation_key: compared without when
+task_transition.compensation_operation_key: compared without mutate recipe
+task_transition.compensation_result_digest: compared without when
+task_transition.compensation_result_digest: compared without mutate recipe
+task_transition.error: compared without when
+task_transition.error: compared without mutate recipe
+task_transition.idempotency_key: compared without when
+task_transition.idempotency_key: compared without mutate recipe
+task_transition.latency_ms: compared without when
+task_transition.latency_ms: compared without mutate recipe
+task_transition.operation_key: compared without when
+task_transition.operation_key: compared without mutate recipe
+task_transition.result: compared without when
+task_transition.result: compared without mutate recipe
+task_transition.result_digest: compared without when
+task_transition.result_digest: compared without mutate recipe
+task_transition.result_trust: compared without when
+task_transition.result_trust: compared without mutate recipe
+task_transition.selected_operation: compared without when
+task_transition.selected_operation: compared without mutate recipe
+task_transition.selection_reason: compared without when
+task_transition.selection_reason: compared without mutate recipe
+task_transition.shortlist: compared without when
+task_transition.shortlist: compared without mutate recipe
+task_transition.status: compared without when
+task_transition.status: compared without mutate recipe
+task_transition.updated_at: compared without when
+task_transition.updated_at: compared without mutate recipe
+actor_session_open.actor_id: compared without when
+actor_session_open.actor_id: compared without mutate recipe
+actor_session_open.bound_runtime_principal: compared without when
+actor_session_open.bound_runtime_principal: compared without mutate recipe
+actor_session_open.simulated_proof: compared without when
+actor_session_open.simulated_proof: compared without mutate recipe
+actor_session_open.ttl_seconds: compared without when
+actor_session_open.ttl_seconds: compared without mutate recipe
+plan_approval_revoke: no authority row
+approve.approver: compared without when
+approve.approver: compared without mutate recipe
+actor_bind.actor_id: compared without when
+actor_bind.actor_id: compared without mutate recipe
+actor_bind.bound_runtime_principal: compared without when
+actor_bind.bound_runtime_principal: compared without mutate recipe
+actor_bind.deployment_id: compared without when
+actor_bind.deployment_id: compared without mutate recipe
+actor_bind.expires_at: compared without when
+actor_bind.expires_at: compared without mutate recipe
+actor_bind.human_binding_max_hours: compared without when
+actor_bind.human_binding_max_hours: compared without mutate recipe
+actor_bind.kind: compared without when
+actor_bind.kind: compared without mutate recipe
+actor_bind.org_id: compared without when
+actor_bind.org_id: compared without mutate recipe
+actor_bind.tenant_id: compared without when
+actor_bind.tenant_id: compared without mutate recipe
+principal_enroll.controller: compared without when
+principal_enroll.controller: compared without mutate recipe
+principal_enroll.key_alg: compared without when
+principal_enroll.key_alg: compared without mutate recipe
+principal_enroll.key_hex: compared without when
+principal_enroll.key_hex: compared without mutate recipe
+principal_enroll.kind: compared without when
+principal_enroll.kind: compared without mutate recipe
+principal_enroll.no_peercred: compared without when
+principal_enroll.no_peercred: compared without mutate recipe
+principal_enroll.os_uid: compared without when
+principal_enroll.os_uid: compared without mutate recipe
+principal_enroll.public_key: compared without when
+principal_enroll.public_key: compared without mutate recipe
+principal_enroll.roles: compared without when
+principal_enroll.roles: compared without mutate recipe
+reconcile_resolve.confirmed_result: compared without when
+reconcile_resolve.confirmed_result: compared without mutate recipe
+reconcile_resolve.evidence: compared without when
+reconcile_resolve.evidence: compared without mutate recipe
+reconcile_resolve.resolution: compared without when
+reconcile_resolve.resolution: compared without mutate recipe
+grant_delegate.budget_units: compared without when
+grant_delegate.budget_units: compared without mutate recipe
+grant_delegate.max_calls: compared without when
+grant_delegate.max_calls: compared without mutate recipe
+grant_delegate.operations: compared without when
+grant_delegate.operations: compared without mutate recipe
+grant_delegate.resources: compared without when
+grant_delegate.resources: compared without mutate recipe
+grant_delegate.scopes: compared without when
+grant_delegate.scopes: compared without mutate recipe
+grant_delegate.subject: compared without when
+grant_delegate.subject: compared without mutate recipe
+grant_delegate.ttl_seconds: compared without when
+grant_delegate.ttl_seconds: compared without mutate recipe
+
+----------------------------------------------------------------------
+Ran 1 test in 4.661s
+
+FAILED (failures=1)
+
+---
+F1 ATTACK_ACCEPTED
+F2 ATTACK_ACCEPTED
+F3 ATTACK_ACCEPTED
+F4 ATTACK_ACCEPTED
+F5 ATTACK_ACCEPTED
+F6 ATTACK_ACCEPTED
+F7 ATTACK_ACCEPTED
+F8 ATTACK_ACCEPTED
+F9 ATTACK_ACCEPTED
+F10 ATTACK_ACCEPTED
+F11 ATTACK_ACCEPTED
+RESULT: RED FOR THE RIGHT REASON -- every case is ATTACK_ACCEPTED on 2620021 (declared setup errors, if any, are named above)

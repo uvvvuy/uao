@@ -347,22 +347,39 @@ def gate_report(
         checks.append({
             "name": "owner_key_delegation", "status": "not_run",
             "detail": "no state supplied"})
-    # Round 5 P7: legacy HMAC humans in a production state are a
-    # named yellow check until they rotate to Ed25519.
+    # Q4 (X3): trust_model computed from effective humans;
+    # green only when every effective human is Ed25519, yellow
+    # for mixed/all-HMAC (and for no effective human outside a
+    # labelled simulated state).
+    from .trust_model import compute_trust_model
     human_key_algs = health["state"].get("human_key_algs") or {}
-    legacy_hmac = int(human_key_algs.get("hmac-sha256") or 0)
-    if state_path and legacy_hmac and \
-            health["state"].get("approval_independence") != "simulated":
+    trust = compute_trust_model(human_key_algs)
+    legacy_hmac = trust["hmac_humans"]
+    simulated_state = \
+        health["state"].get("approval_independence") == "simulated"
+    if state_path and legacy_hmac and not simulated_state:
         checks.append({
             "name": "human_key_algs", "status": "warn",
             "color": "yellow",
-            "detail": f"human_key_algs={human_key_algs}: بشر قدامى "
-                      "على HMAC؛ النواة تستطيع التوقيع باسمهم حتى "
+            "detail": f"human_key_algs={human_key_algs} "
+                      f"trust_model={trust['trust_model']} "
+                      f"hmac_humans={legacy_hmac}: بشر على HMAC؛ "
+                      "النواة تستطيع التوقيع باسمهم حتى "
                       "uao identity rotate إلى Ed25519"})
+    elif state_path and not trust["ed25519_humans"] \
+            and not simulated_state:
+        checks.append({
+            "name": "human_key_algs", "status": "warn",
+            "color": "yellow",
+            "detail": f"human_key_algs={human_key_algs} "
+                      f"trust_model={trust['trust_model']}: لا إنسان "
+                      "فعّال على Ed25519 بعد"})
     elif state_path:
         checks.append({
             "name": "human_key_algs", "status": "pass",
-            "detail": f"human_key_algs={human_key_algs}"})
+            "color": "green",
+            "detail": f"human_key_algs={human_key_algs} "
+                      f"trust_model={trust['trust_model']}"})
     else:
         checks.append({
             "name": "human_key_algs", "status": "not_run",
@@ -451,6 +468,17 @@ def gate_report(
          if c["name"] == "owner_key_delegation"), None)
     report["human_key_algs"] = next(
         (c for c in checks if c["name"] == "human_key_algs"), None)
+    # Q4: computed trust facts at gate top level (F8).
+    report["trust_model"] = (
+        trust["trust_model"] if state_path else None)
+    report["trust_model_color"] = (
+        trust["trust_model_color"] if state_path else None)
+    report["hmac_humans"] = (
+        trust["hmac_humans"] if state_path else None)
+    report["ed25519_humans"] = (
+        trust["ed25519_humans"] if state_path else None)
+    from .human_signer import HMAC_ONLY_PURPOSES
+    report["hmac_only_purposes"] = list(HMAC_ONLY_PURPOSES)
     report["owner_key_in_process"] = owner_key_in_process
     report["plan_approvals_active"] = health["state"].get(
         "plan_approvals_active") if state_path else None

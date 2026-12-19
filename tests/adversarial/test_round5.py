@@ -60,6 +60,18 @@ Contract pinned here (directive 5, P1-P5):
 The auditor's original c1.py was not in the repository;
 tests/adversarial/scripts/round5/c1.py is an equivalent
 reconstruction documented as such.
+
+Round-6 Q0 arrange compatibility (documented in
+docs/HARDENING_DIRECTIVE_6.md): ``open_session`` below is the
+arrange step for E1-E4.  On the round-4 baseline (KERNEL_ABI
+<= 11, commit 3a059d1) the binding-digest field was still
+named ``plan_digest``; from ABI 12 it is
+``session_binding_digest``.  The arrange helper branches on
+KERNEL_ABI so E1-E4 reach their attack step on both
+baselines instead of dying in setup with "unknown field
+session_binding_digest" (the round-6 X/Q0 finding).  No
+assertion in E1-E4 is weakened; E11 still pins that the old
+field name is unknown on ABI >= 12.
 """
 
 from __future__ import annotations
@@ -97,6 +109,16 @@ def binding_digest(actor_id, context_id, grant_id,
     return digest({
         "actor_id": actor_id, "bound_runtime_principal": bound,
         "context_id": context_id, "grant_id": grant_id})
+
+
+def kernel_abi() -> int:
+    """KERNEL_ABI of the src tree under test (arrange branch)."""
+    try:
+        return int((ROOT / "src" / "uao" / "kernel"
+                    / "KERNEL_ABI").read_text(
+                        encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
 
 
 class Round5Tests(unittest.TestCase):
@@ -149,11 +171,18 @@ class Round5Tests(unittest.TestCase):
     def open_session(self, client, *, actor_id="agent-a",
                      context_id="ctx-r5", grant_id,
                      plan_approval_id=None):
+        # Arrange compatibility (round-6 Q0): ABI <= 11 named
+        # the binding digest plan_digest; ABI >= 12 renamed it
+        # session_binding_digest.  Branch declared here so the
+        # E1-E4 attack steps run on both baselines.
+        digest_field = (
+            "plan_digest" if kernel_abi() <= 11
+            else "session_binding_digest")
         fields = {
             "actor_id": actor_id,
             "bound_runtime_principal": "runtime:service",
             "context_id": context_id, "grant_id": grant_id,
-            "session_binding_digest": binding_digest(
+            digest_field: binding_digest(
                 actor_id, context_id, grant_id)}
         if plan_approval_id:
             fields["plan_approval_id"] = plan_approval_id
@@ -770,9 +799,13 @@ class Round5Tests(unittest.TestCase):
             self.assertEqual(
                 status["human_key_algs"].get("ed25519-sshsig"), 1,
                 status)
+            # Round 6 Q4 (X3): computed, not constant -- the
+            # owner rotated to Ed25519 but approver-1 is still
+            # HMAC, so the model is mixed with the count.
             self.assertEqual(
                 status["trust_model"],
-                "kernel_trusted_for_execution_humans_ed25519")
+                "mixed_hmac_humans_present")
+            self.assertEqual(status["hmac_humans"], 1, status)
         allowed = self.root / "allowed_signers"
         allowed.write_text(
             "vooo " + Path(str(ssh_key) + ".pub").read_text(),

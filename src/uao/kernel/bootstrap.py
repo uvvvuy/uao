@@ -23,8 +23,6 @@ real owner revokes it.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
 import secrets
@@ -80,16 +78,16 @@ def sign_bootstrap_payload(payload: dict[str, Any], *, signer_id: str,
                            role: str) -> dict[str, Any]:
     """Produce one bootstrap signature envelope (signing side only).
 
-    ``key_bytes`` is the human signer's own key, read from their key
-    file by ``uao bootstrap sign --key-file``; the kernel never
-    supplies it.
+    ``key_bytes`` is the human signer's own HMAC key (legacy
+    migration / simulated pair), read from their key file by
+    ``uao bootstrap sign --key-file``; the kernel never
+    supplies it.  Delegates to human_signer (Q3, the one
+    signing layer).
     """
-    envelope = bootstrap_envelope(
-        payload, signer_id=signer_id, signer_kind=signer_kind, role=role)
-    envelope["signature"] = hmac.new(
-        bytes(key_bytes), canonical_json(envelope).encode("utf-8"),
-        hashlib.sha256).hexdigest()
-    return envelope
+    from ..human_signer import HMAC_ALG, sign_bootstrap
+    return sign_bootstrap(
+        payload, signer_id=signer_id, signer_kind=signer_kind,
+        role=role, key_bytes=key_bytes, declared_alg=HMAC_ALG)
 
 
 def sign_bootstrap_payload_sshsig(payload: dict[str, Any], *,
@@ -97,28 +95,10 @@ def sign_bootstrap_payload_sshsig(payload: dict[str, Any], *,
                                   ssh_key_file: str,
                                   role: str) -> dict[str, Any]:
     """Bootstrap signature by OpenSSH in the human's process (P7)."""
-    import subprocess
-    import tempfile
-
-    envelope = bootstrap_envelope(
+    from ..human_signer import ED25519_ALG, sign_bootstrap
+    return sign_bootstrap(
         payload, signer_id=signer_id, signer_kind=signer_kind,
-        role=role)
-    envelope["algorithm"] = "ed25519-sshsig"
-    message = canonical_json(envelope).encode("utf-8")
-    with tempfile.TemporaryDirectory(prefix="uao-sshsig-") as tmp:
-        message_path = Path(tmp) / "message"
-        message_path.write_bytes(message)
-        proc = subprocess.run(
-            ["ssh-keygen", "-Y", "sign", "-f", ssh_key_file,
-             "-n", "uao-bootstrap", str(message_path)],
-            capture_output=True, text=True, timeout=60)
-        if proc.returncode != 0:
-            raise IdentityError(
-                "ssh-keygen -Y sign failed: "
-                + (proc.stderr or proc.stdout)[-500:])
-        envelope["signature"] = Path(
-            str(message_path) + ".sig").read_text(encoding="utf-8")
-    return envelope
+        role=role, key_file=ssh_key_file, declared_alg=ED25519_ALG)
 
 
 def verify_bootstrap_document(document: dict[str, Any],

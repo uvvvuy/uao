@@ -1,0 +1,45 @@
+round5 red proof v2 (Q0: red for the right reason)
+base: 3a059d1
+status: NOT REGENERATED -- baseline unavailable locally
+
+What is missing, stated plainly: there is no local git
+history in this workspace (the tree has no commits; history
+lives on the remote), and the pristine 0.7.0 src/ copy used
+for docs/evidence/round5-red.txt (/tmp/uao-base-src) no
+longer exists.  A search of ~/workspace found no saved
+3a059d1 / 0.7.0 src copy.  No result is invented here:
+E1-E4 have not been re-run against 3a059d1 in this slice.
+
+What changed so the regeneration will be red for the right
+reason (round-6 Q0 arrange fix, documented in
+docs/HARDENING_DIRECTIVE_6.md): in
+tests/adversarial/test_round5.py, Round5Tests.open_session
+-- the arrange step for E1-E4 -- now branches on
+KERNEL_ABI.  On ABI <= 11 (the 3a059d1 baseline) it sends
+the binding digest as plan_digest, the field name that
+baseline knows; on ABI >= 12 it sends
+session_binding_digest.  Previously it always sent
+session_binding_digest, so E1-E4 died in setup on the
+baseline with "unknown field(s) ['session_binding_digest']"
+before reaching their attack steps.  No assertion in
+E1-E4 was weakened, and E11 still pins that plan_digest
+is an unknown field on ABI >= 12.  test_round5 is green
+on the current HEAD after this arrange change (15 tests).
+
+Regenerate, once a baseline is available, with either:
+
+  # with local git history containing 3a059d1:
+  scripts/red-proof.sh 3a059d1
+
+  # or with a pristine copy of the 0.7.0 src/ tree:
+  UAO_RED_PROOF_BASE_SRC=<path-to-0.7.0-src> \
+      scripts/red-proof.sh 3a059d1
+
+Either form overwrites this file with the classified run
+(E1-E4 each ATTACK_ACCEPTED or SETUP_ERROR; the script
+exits non-zero on PASS_ON_BASE or undeclared SETUP_ERROR,
+and refuses with exit 2, leaving this file untouched,
+while no baseline is available).  The expected evidence,
+per directive 6 Q0.4, is E1 ATTACK_ACCEPTED: the baseline
+accepting an attempt with foreign arguments as proof of
+the plan task.

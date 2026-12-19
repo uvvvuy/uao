@@ -229,6 +229,16 @@ CREATE TABLE IF NOT EXISTS ops_events (
     id TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS authority_artifacts (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS plan_approval_revocations (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
 CREATE INDEX IF NOT EXISTS idx_attempts_status ON attempts(status);
 CREATE INDEX IF NOT EXISTS idx_cases_attempt ON reconciliation_cases(attempt_id, status);
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
@@ -272,7 +282,8 @@ _MAC_RECORD_TABLES = frozenset({
     "orchestration_plans", "orchestration_tasks", "human_tasks",
     # Round 5: plan approval documents and the attempt_proves
     # index are kernel evidence; MAC-signed like task state.
-    "plan_approvals", "attempt_proves"})
+    "plan_approvals", "attempt_proves",
+    "plan_approval_revocations"})
 
 # -- default audit anchor (M3) ------------------------------------------
 ANCHOR_KIND = "uao-default-audit-anchor"
@@ -480,6 +491,28 @@ class SQLiteStore:
                 # then observes existing principals/bindings into it
                 # (MAC rows) and marks any pre-U2 kind collision
                 # identity_conflict instead of resolving it silently.
+                # Q2 (round 6): authority artifacts -- the signed
+                # human envelope behind each authority act, kept
+                # so external verification can demand a backing
+                # for every authority event.  Additive: a pre-Q2
+                # state gains an empty table, and its authority
+                # events then verify as unbacked (named), never
+                # silently backed.
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS authority_artifacts ("
+                    "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
+                    "mac TEXT NOT NULL DEFAULT '')")
+                # Q6 (round 6): plan-approval revocation list,
+                # keyed by the revoked document's envelope_digest
+                # and MAC-signed like other authority rows, so a
+                # revoked document cannot be re-registered even
+                # if its approval row is deleted.  Additive: a
+                # pre-Q6 state gains an empty list.
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS "
+                    "plan_approval_revocations ("
+                    "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
+                    "mac TEXT NOT NULL DEFAULT '')")
                 for _table in ("context_packs", "kernel_config",
                                "identities"):
                     self._conn.execute(
@@ -678,7 +711,8 @@ class SQLiteStore:
         # T3/T8/U2: context packs, deployment config, and the
         # identity namespace index are authority rows too (MAC);
         # tampering refuses the writable open.
-        for _table in ("context_packs", "kernel_config", "identities"):
+        for _table in ("context_packs", "kernel_config", "identities",
+                       "authority_artifacts"):
             if _table in tables:
                 for row in self._conn.execute(
                         f"SELECT id, payload_json, mac FROM {_table}"
@@ -965,6 +999,7 @@ class SQLiteStore:
             "kind": ANCHOR_KIND,
             "version": ANCHOR_VERSION,
             "algorithm": "HMAC-SHA256",
+            "anchor_alg": "hmac_local",
             "sequence": sequence,
             "created_at": datetime.now(timezone.utc).isoformat().replace(
                 "+00:00", "Z"
@@ -1165,6 +1200,64 @@ class SQLiteStore:
                 f"user_version={user_version}, supported={SCHEMA_VERSION}"
             )
 
+    def _verify_migration_sshsig(
+            self, admin: str, envelope: dict[str, Any],
+            ) -> dict[str, Any]:
+        """Ed25519 migration consent vs the registered public key."""
+        from .canonical import canonical_json as _canonical
+        from .canonical import digest as _digest
+        from .kernel.ed25519_verify import (
+            SignatureError, verify_sshsig)
+        record = None
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "principals" in tables:
+            for (payload_json,) in self._execute(
+                    "SELECT payload_json FROM principals").fetchall():
+                try:
+                    row = json.loads(payload_json)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("id") == admin:
+                    record = row
+                    break
+        if record is None or record.get("key_alg") != "ed25519-sshsig" \
+                or not record.get("public_key"):
+            raise StorageError(
+                "migration SSHSIG envelope signer is not a "
+                "registered Ed25519 admin")
+        if envelope.get("purpose") != "migrate_sign_existing" \
+                or envelope.get("signer_kind") != record.get("kind"):
+            raise StorageError(
+                "migration envelope purpose/kind mismatch")
+        payload = envelope.get("payload")
+        if not isinstance(payload, dict) \
+                or _digest(payload) != envelope.get("payload_digest"):
+            raise StorageError(
+                "migration envelope payload digest mismatch")
+        try:
+            expires = datetime.fromisoformat(
+                str(envelope["expires_at"]).replace("Z", "+00:00"))
+        except Exception as exc:
+            raise StorageError(
+                "migration envelope is malformed") from exc
+        if expires.tzinfo is None or datetime.now(
+                timezone.utc) >= expires:
+            raise StorageError("migration envelope expired")
+        unsigned = {k: v for k, v in envelope.items()
+                    if k != "signature"}
+        try:
+            verify_sshsig(
+                bytes.fromhex(str(record["public_key"])),
+                namespace="uao-migrate_sign_existing",
+                message=_canonical(unsigned).encode("utf-8"),
+                armored=str(envelope.get("signature", "")))
+        except (SignatureError, ValueError) as exc:
+            raise StorageError(
+                f"migration envelope signature invalid: {exc}"
+            ) from exc
+        return dict(payload)
+
     def _migrate_sign_existing(self, from_version: int) -> None:
         """Sign existing authority rows once, with admin consent (Q3)."""
         admin = str(self._migrate_sign_existing_by or "").strip()
@@ -1172,24 +1265,31 @@ class SQLiteStore:
         if not admin or envelope.get("signer_id") != admin:
             raise StorageError(
                 "migration requires a signed envelope from the named admin")
-        # Verify the admin envelope signature with the admin key: a
-        # fabricated envelope dict without the key signs nothing.
-        if not self._migration_admin_key:
-            raise StorageError(
-                "migration requires the admin key to verify consent")
-        from .models import Identity as _Identity
-        from .vault import IdentityKeyring as _Keyring
-        keyring = _Keyring()
-        keyring.import_key(
-            _Identity(id=admin,
-                      kind=str(envelope.get("signer_kind", "human"))),
-            self._migration_admin_key)
-        try:
-            payload = keyring.verify(
-                envelope, purpose="migrate_sign_existing")
-        except Exception as exc:
-            raise StorageError(
-                f"migration envelope signature invalid: {exc}") from exc
+        # Verify the admin envelope signature: a fabricated
+        # envelope dict without the key signs nothing.  Q3: an
+        # Ed25519 admin signs SSHSIG and is verified against
+        # the registered public key in the principals row; an
+        # HMAC admin is verified with the supplied admin key.
+        if envelope.get("algorithm") == "ed25519-sshsig":
+            payload = self._verify_migration_sshsig(admin, envelope)
+        else:
+            if not self._migration_admin_key:
+                raise StorageError(
+                    "migration requires the admin key to verify consent")
+            from .models import Identity as _Identity
+            from .vault import IdentityKeyring as _Keyring
+            keyring = _Keyring()
+            keyring.import_key(
+                _Identity(id=admin,
+                          kind=str(envelope.get("signer_kind", "human"))),
+                self._migration_admin_key)
+            try:
+                payload = keyring.verify(
+                    envelope, purpose="migrate_sign_existing")
+            except Exception as exc:
+                raise StorageError(
+                    f"migration envelope signature invalid: {exc}"
+                ) from exc
         if payload.get("from_version") != from_version \
                 or payload.get("to_version") != SCHEMA_VERSION:
             raise StorageError("migration envelope does not bind this migration")
@@ -1681,6 +1781,10 @@ class SQLiteStore:
                     context_pack_id=_opt_str(data, "context_pack_id", "grant"),
                     parent_grant_id=parent_id,
                     budget_units=_req_int(data, "budget_units", "grant", 100),
+                    # Q1: absent on pre-round-6 rows = unbound
+                    # (the approval-record lookup in kernel_host
+                    # still binds legacy approval grants).
+                    plan_bound=_opt_str(data, "plan_bound", "grant"),
                     issued_at=issued,
                 )
                 if (
@@ -1842,6 +1946,57 @@ class SQLiteStore:
             if row.get("id") == "deployment":
                 return row
         return None
+
+    # -- authority artifacts (Q2 round 6: envelope per act) -----------
+    def save_authority_artifact(self, *, kind: str, subject_id: str,
+                                envelope: Any) -> None:
+        """Persist the signed human envelope behind an authority act.
+
+        Called by the kernel only after the act succeeded and its
+        envelope verified against the kernel registry.  The row is
+        MAC-signed like other authority rows; external verification
+        does not trust the MAC (it has no kernel key) -- it trusts
+        only an Ed25519 envelope from an allowed signer, and names
+        an HMAC envelope as hmac-backed, never as ok.
+        """
+        if not isinstance(envelope, dict) or not envelope:
+            return
+        record = {
+            "id": f"{kind}:{subject_id}:{digest(envelope)[:24]}",
+            "kind": kind,
+            "subject_id": subject_id,
+            "purpose": str(envelope.get("purpose", "")),
+            "signer_id": str(envelope.get("signer_id", "")),
+            "algorithm": str(envelope.get("algorithm", "")),
+            "envelope": envelope,
+        }
+        payload = canonical_json(record)
+        row = {"id": record["id"], "payload_json": payload}
+        with self.transaction():
+            self._execute(
+                "INSERT INTO authority_artifacts(id, payload_json, mac) "
+                "VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (record["id"], payload,
+                 self._mac("authority_artifacts", row)))
+
+    def load_authority_artifacts(self) -> list[dict[str, Any]]:
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "authority_artifacts" not in tables:
+            return []
+        out = []
+        for row_id, payload_json, mac in self._execute(
+                "SELECT id, payload_json, mac FROM authority_artifacts "
+                "ORDER BY id").fetchall():
+            self._verify_mac("authority_artifacts", {
+                "id": row_id, "payload_json": payload_json}, mac)
+            data = _loads(payload_json, what="authority_artifact")
+            if data.get("id") != row_id:
+                raise StorageError(
+                    "corrupt authority_artifact payload: id mismatch")
+            out.append(data)
+        return out
 
     def save_approval(self, approval: Any) -> None:
         payload = _dumps(approval)
@@ -2222,6 +2377,7 @@ class SQLiteStore:
     _RECORD_TABLES = frozenset({
         "orchestration_plans", "orchestration_tasks",
         "plan_approvals", "attempt_proves",
+        "plan_approval_revocations",
         "human_tasks", "capability_health",
         "signed_nonces", "webhook_events", "ops_events",
     })
@@ -2442,6 +2598,8 @@ class SQLiteStore:
                     str(record["expires_at"]).replace("Z", "+00:00"))
             except (ValueError, KeyError, TypeError):
                 continue
+            if record.get("status") == "revoked":
+                continue
             if expires.tzinfo is not None and expires > now:
                 active += 1
         return active
@@ -2574,6 +2732,13 @@ class SQLiteStore:
                 if isinstance(row, dict) \
                         and row.get("status") == "identity_conflict":
                     identity_conflicts.append(str(row.get("id", "")))
+        from .human_signer import HMAC_ONLY_PURPOSES
+        from .kernel.authority_table import (
+            AUTHORITY_FIELDS_UNATTACKED)
+        from .trust_model import compute_trust_model
+        _human_algs = self._human_key_algs(tables)
+        _trust = compute_trust_model(_human_algs)
+        _unattacked = list(AUTHORITY_FIELDS_UNATTACKED)
         return {
             "path": str(self.path),
             "schema_version": SCHEMA_VERSION,
@@ -2622,10 +2787,23 @@ class SQLiteStore:
             "plan_approvals_active": (
                 self._active_plan_approvals()
                 if "plan_approvals" in tables else 0),
-            "human_key_algs": self._human_key_algs(tables),
-            # T7 declared trust model (option b): symmetric HMAC,
-            # kernel fully trusted; see SECURITY.md.
-            "trust_model": "kernel_trusted_for_execution_humans_ed25519",
+            "plan_approvals_revoked": (
+                count("plan_approval_revocations")
+                if "plan_approval_revocations" in tables else 0),
+            "human_key_algs": _human_algs,
+            # Q4: computed from effective humans, never a
+            # constant claim (X3).
+            "trust_model": _trust["trust_model"],
+            "trust_model_detail": _trust["trust_model_detail"],
+            "trust_model_color": _trust["trust_model_color"],
+            "hmac_humans": _trust["hmac_humans"],
+            "ed25519_humans": _trust["ed25519_humans"],
+            "hmac_only_purposes": list(HMAC_ONLY_PURPOSES),
+            # Q5/Q8 STOP accounting in the state summary too
+            # (kernel status already carries it): authority
+            # fields with no generated attack, named+counted.
+            "authority_fields_unattacked": len(_unattacked),
+            "authority_fields_unattacked_names": _unattacked,
             "kernel_key_location": (
                 "explicit_key_bytes" if self._kernel_key_file is None
                 else "state_directory" if (
@@ -2657,6 +2835,9 @@ class SQLiteStore:
             "trust": ("simulated_legacy" if legacy_principals
                       else "enrolled"),
             "simulated_legacy_principals": sorted(legacy_principals),
+            "authority_artifacts": (
+                count("authority_artifacts")
+                if "authority_artifacts" in tables else 0),
             "signed_nonces": count("signed_nonces"),
             "webhook_events": count("webhook_events"),
             "ops_events": count("ops_events"),

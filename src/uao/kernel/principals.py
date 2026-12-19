@@ -662,6 +662,16 @@ class PrincipalRegistry:
                 "human HMAC enrollment refused in production "
                 "after Ed25519 migration (E16); enroll with "
                 "--ssh-pubkey (ed25519-sshsig) instead")
+        if key_alg == "ed25519-sshsig":
+            # Q7 (X6): small-order / non-canonical public keys
+            # refuse at enrollment in the kernel too, not only
+            # where a .pub file is parsed.
+            from .ed25519_verify import (
+                SignatureError, validate_public_key)
+            try:
+                validate_public_key(bytes.fromhex(public_key))
+            except (SignatureError, ValueError) as exc:
+                raise IdentityError(str(exc)) from None
         all_envelopes = [envelope, *list(envelopes or ())]
         signers: list[PrincipalRecord] = []
         for item in all_envelopes:
@@ -943,7 +953,12 @@ class PrincipalRegistry:
         if len(public_key) != 64:
             raise IdentityError(
                 "ed25519 public_key must be 32 bytes hex")
-        bytes.fromhex(public_key)
+        from .ed25519_verify import (
+            SignatureError, validate_public_key)
+        try:
+            validate_public_key(bytes.fromhex(public_key))
+        except (SignatureError, ValueError) as exc:
+            raise IdentityError(str(exc)) from None
         with self._lock:
             rotated = PrincipalRecord(**{
                 **record.__dict__,

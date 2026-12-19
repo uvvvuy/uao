@@ -57,6 +57,10 @@ class AnchorTests(unittest.TestCase):
             self.db, key=KEY, deployment_id="dep-1", tenant_id="tenant-1"
         )
         self.assertEqual(anchor["kind"], "uao-audit-anchor")
+        # Q2/Q7: an HMAC anchor is always labelled as such,
+        # never silently presented as an owner anchor
+        # (mutation anchor-hmac-silent).
+        self.assertEqual(anchor["anchor_alg"], "hmac_local")
         self.assertEqual(anchor["audit"]["event_count"], 2)
         self.assertRegex(anchor["audit"]["head_digest"], r"^sha256:[0-9a-f]{64}$")
         self.assertEqual(anchor["database"]["schema_version"], 4)

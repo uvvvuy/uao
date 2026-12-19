@@ -458,6 +458,7 @@ def create_anchor(
         "kind": ANCHOR_KIND,
         "version": ANCHOR_VERSION,
         "algorithm": ALGORITHM,
+        "anchor_alg": "hmac_local",
         "anchor_id": uuid.uuid4().hex,
         "sequence": sequence,
         "created_at": _iso(now or datetime.now(timezone.utc)),
@@ -497,6 +498,9 @@ def _validate_anchor_shape(anchor: Any) -> None:
         raise AnchorError("unsupported anchor kind/version")
     if anchor.get("algorithm") != ALGORITHM:
         raise AnchorError("unsupported anchor algorithm")
+    if anchor.get("anchor_alg") not in (None, "hmac_local"):
+        raise AnchorError(
+            "HMAC anchor must be labelled anchor_alg: hmac_local")
     audit = anchor.get("audit")
     database = anchor.get("database")
     if not isinstance(audit, dict) or not isinstance(database, dict):
@@ -1018,6 +1022,7 @@ class AnchorStore:
             "kind": "uao-audit-anchor-archive",
             "version": 1,
             "algorithm": ALGORITHM,
+            "anchor_alg": "hmac_local",
             "updated_at": _iso(datetime.now(timezone.utc)),
             "archive_file": _ARCHIVE_NAME,
             "archive_sha256": archive_sha,

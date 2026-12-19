@@ -311,3 +311,59 @@ founding quorum is complete.
   (client + server), so its mutation targets wrapper-key
   resolution into the state directory, which D9 kills at its
   resolution assertion.
+
+## ABI 13 (2026-12-19, local, unpushed; directive 6 Q0-Q8)
+
+Narrowing/labelling only; no authority widened. ABI 12 was the
+round-5 dispatch (`session_binding_digest` and the plan-approval
+messages); round 6 adds one dispatch message and narrows the
+rest, so the ABI rises and the lock hashes below are refreshed
+in the same change (10 of 17 locked files changed):
+
+- `kernel_host.py` dispatch (outside the lock, named here
+  because it is the ABI surface): new message
+  `plan_approval_revoke` `{plan_approval_id, envelope}` (Q6,
+  owner envelope only, carrier is not authority); a
+  plan-bound session/grant refuses off-plan `execute` before
+  any attempt (Q1/X2); `status` carries the computed
+  `trust_model`, `hmac_only_purposes=["admin_join"]` (declared
+  STOP, Q3), `authority_fields_unattacked=0` (Q5/Q6) and
+  `plan_approvals_revoked` (Q6/Q8).
+- `security.py`: `DelegationGrant.plan_bound` inside
+  `grant_digest` and the MAC grant record, inherited by every
+  child grant and never droppable (Q1); approval records keep
+  the actual independence grade.
+- `gateway.py` / `models.py`: execute budget cost is derived
+  in the kernel from its catalog (a disagreeing carrier value
+  refuses), a capability task with no catalog spec refuses
+  when a catalog exists, plan-approval fields carry the
+  declared `long_approval` flag inside the signed digest
+  (Q5/Q6 narrowing found by the generated attacks).
+- `kernel/authority_table.py`: every `compared` field carries
+  `when`/`otherwise`; authority-message fields carry a
+  `mutate` recipe generating a kernel attack each, plus one
+  condition-dropping attack per conditional `when` (Q5/X4).
+  `AUTHORITY_FIELDS_UNATTACKED` is empty.
+- `kernel/ed25519_verify.py`: SSHSIG version must be 1 and the
+  reserved field empty; small-order public keys (8*A =
+  identity) and non-canonical x=0/sign-bit-1 encodings refuse
+  at parse/registration (Q7/X6).
+- `kernel/principals.py` / `kernel/core.py` /
+  `kernel/bootstrap.py`: enroll envelopes bind `roles`,
+  `key_alg` and `public_key` on the wire (Q5); human key
+  algorithms are counted from effective humans for the
+  computed `trust_model` (Q4/X3); Ed25519 humans sign SSHSIG
+  through `uao.human_signer`, backend from the registered
+  `key_alg` never the file type (Q3).
+- `kernel/server.py` / `kernel/client.py`: transport carries
+  `plan_approval_revoke`; an Ed25519 human speaks SSHSIG on
+  the RPC transport and raw HMAC bytes for an Ed25519
+  principal refuse explicitly (Q3).
+- Outside the lock, same round: `audit.py` external
+  verification starts from authority effects (chain
+  recomputed, every authority event/row demands backing,
+  owner Ed25519 anchor, HMAC named never ok) (Q2/X1/X7);
+  `human_signer.py` is the one human signing layer (Q3);
+  `trust_model.py` computes the model (Q4); mutations rise
+  71 to 90 with the section-4 set plus a generated-attack
+  killer for the X2 mutation (Q8).

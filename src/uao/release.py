@@ -356,6 +356,22 @@ def run_release_check(
     owner_key_in_process = bool(
         gate_state.get("owner_key_in_process"))
     plan_approvals_active = gate_state.get("plan_approvals_active")
+    # Round 6 Q8: declared STOPs and revoked documents of the
+    # acceptance state, generated into STATUS -- never silent.
+    plan_approvals_revoked = gate_state.get(
+        "plan_approvals_revoked")
+    hmac_only_purposes = list(
+        gate_state.get("hmac_only_purposes") or [])
+    authority_fields_unattacked = gate_state.get(
+        "authority_fields_unattacked")
+    authority_fields_unattacked_names = list(
+        gate_state.get("authority_fields_unattacked_names")
+        or [])
+    # Q4: trust_model computed from the gate state's effective
+    # humans, never a constant; green only all-Ed25519.
+    from .trust_model import compute_trust_model
+    _trust = compute_trust_model(
+        gate_state.get("human_key_algs") or {})
     from datetime import datetime, timezone
 
     return {
@@ -367,13 +383,15 @@ def run_release_check(
         "verdict": "pass" if ok else "fail",
         "tests_skipped": not run_tests,
         "sod_independence": sod_independence,
-        "trust_model": "kernel_trusted_for_execution_humans_ed25519",
-        "trust_model_detail": (
-            "Humans sign Ed25519/SSHSIG outside the machine; the "
-            "kernel holds only public keys and cannot forge a "
-            "human signature. It remains trusted for execution; "
-            "legacy HMAC humans pending rotation are a yellow "
-            "human_key_algs check."),
+        "trust_model": _trust["trust_model"],
+        "trust_model_detail": _trust["trust_model_detail"]
+        + " Computed from the acceptance state's effective "
+          "humans; each installation's own status/gate report "
+          "its computed value.",
+        "trust_model_color": _trust["trust_model_color"],
+        "hmac_humans": _trust["hmac_humans"],
+        "ed25519_humans": _trust["ed25519_humans"],
+        "human_key_algs": gate_state.get("human_key_algs") or {},
         "approval_independence": approval_independence,
         "approval_independence_detail": (
             "actual grade of the acceptance state in this check; "
@@ -384,6 +402,12 @@ def run_release_check(
         "wrappers_without_peercred": wrappers_without_peercred,
         "owner_key_in_process": owner_key_in_process,
         "plan_approvals_active": plan_approvals_active,
+        "plan_approvals_revoked": plan_approvals_revoked,
+        "hmac_only_purposes": hmac_only_purposes,
+        "authority_fields_unattacked":
+            authority_fields_unattacked,
+        "authority_fields_unattacked_names":
+            authority_fields_unattacked_names,
         "scope": "local-single-host",
         "scope_ar": (
             "فحص إصدار محلي على مضيف واحد: اختبارات وتقييم وحجم وفوضى وعنقود "
@@ -573,10 +597,14 @@ def format_release_ar(report: dict[str, Any]) -> str:
             f" — {stage['elapsed_ms']}ms"
         )
     if report.get("trust_model"):
+        _color = report.get("trust_model_color")
         lines.append(
-            f"- trust_model: {report['trust_model']} "
-            "(البشر يوقّعون Ed25519 خارج الآلة؛ النواة موثوقة "
-            "للتنفيذ لا لصنع توقيع إنسان)")
+            f"- {'أصفر ' if _color == 'yellow' else ''}"
+            f"trust_model: {report['trust_model']} "
+            f"(hmac_humans={report.get('hmac_humans')}, "
+            f"ed25519_humans={report.get('ed25519_humans')}; "
+            "محسوب من البشر الفعّالين، أخضر فقط إن كانوا "
+            "كلهم Ed25519)")
     if report.get("approval_independence"):
         lines.append(
             "- approval_independence: "
@@ -599,6 +627,23 @@ def format_release_ar(report: dict[str, Any]) -> str:
     lines.append(
         "- plan_approvals_active: "
         + str(report.get("plan_approvals_active")))
+    lines.append(
+        "- plan_approvals_revoked: "
+        + str(report.get("plan_approvals_revoked")))
+    lines.append(
+        "- human_key_algs: "
+        + str(report.get("human_key_algs") or {}))
+    if report.get("hmac_only_purposes"):
+        lines.append(
+            "- أصفر STOP hmac_only_purposes: "
+            + ", ".join(report["hmac_only_purposes"])
+            + " (غرض بشري بقي HMAC بتصميمه ومعلن، لا استثناء "
+              "صامت)")
+    else:
+        lines.append("- hmac_only_purposes: none")
+    lines.append(
+        "- authority_fields_unattacked: "
+        + str(report.get("authority_fields_unattacked")))
     sod = report.get("sod_independence") or {}
     if sod.get("status") == "warn":
         lines.append(

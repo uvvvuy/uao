@@ -93,6 +93,11 @@ class GenStatusTests(unittest.TestCase):
             "trust_model": "kernel_trusted_for_execution_humans_ed25519",
             "owner_key_in_process": False,
             "plan_approvals_active": 0,
+            # Round 6 Q8 generated fields.
+            "plan_approvals_revoked": 0,
+            "human_key_algs": {"ed25519-sshsig": 2},
+            "hmac_only_purposes": ["admin_join"],
+            "authority_fields_unattacked": 0,
             "approval_independence": "quorum_declared",
             "wrappers_without_peercred": [],
             "stages": [
@@ -153,6 +158,10 @@ class GenStatusTests(unittest.TestCase):
             self.assertIn(
                 "approval_independence: quorum_declared", text)
             self.assertIn("wrappers_without_peercred: none", text)
+            self.assertIn("plan_approvals_revoked: 0", text)
+            self.assertIn("human_key_algs: ed25519-sshsig=2", text)
+            self.assertIn("hmac_only_purposes: admin_join", text)
+            self.assertIn("authority_fields_unattacked: 0", text)
             current = self.run_gen("--check", "--status", str(status),
                                    "--release", str(release))
             self.assertEqual(current.returncode, 0,

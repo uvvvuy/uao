@@ -414,8 +414,16 @@ def plan_approval_fields(
     max_sessions: int,
     max_calls: int,
     budget_units: int,
+    long_approval: bool = False,
 ) -> dict[str, Any]:
-    """Canonical plan-approval terms the owner envelope signs."""
+    """Canonical plan-approval terms the owner envelope signs.
+
+    Q6: the default document lifetime cap is 7 days; a longer
+    lifetime (31 days at most) requires the owner's explicit
+    ``long_approval`` option, signed inside these fields and
+    shown by ``plan show``.  The field is present only when
+    true, so pre-Q6 documents keep their exact digest.
+    """
     if not isinstance(plan_id, str) or not plan_id.strip():
         raise ValidationError("plan approval plan_id is required")
     if not isinstance(plan_definition_digest_value, str) \
@@ -483,7 +491,10 @@ def plan_approval_fields(
                 or value < 1:
             raise ValidationError(
                 f"plan approval {name} must be an integer >= 1")
-    return {
+    if not isinstance(long_approval, bool):
+        raise ValidationError(
+            "plan approval long_approval must be a boolean")
+    fields = {
         "plan_id": plan_id,
         "plan_definition_digest": plan_definition_digest_value,
         "actors": canonical_actors,
@@ -494,6 +505,9 @@ def plan_approval_fields(
         "max_calls": max_calls,
         "budget_units": budget_units,
     }
+    if long_approval:
+        fields["long_approval"] = True
+    return fields
 
 
 def plan_task_idempotency_key(

@@ -1128,6 +1128,13 @@ class ToolGateway:
                     )
                     self.store.save_attempt(attempt, scoped_key)
                     self.store.save_case(case)
+                    if evidence.kind == "human_attestation" \
+                            and evidence.envelope is not None:
+                        # Q2: reconciliation attestation artifact.
+                        self.store.save_authority_artifact(
+                            kind="reconciliation",
+                            subject_id=case.id,
+                            envelope=evidence.envelope)
                 self.audit.append(
                     "tool_call.reconciled",
                     actor=resolver_id,

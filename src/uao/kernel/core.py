@@ -67,6 +67,14 @@ class Kernel:
             store=store, authority=self.authority,
             principals=self.principals)
 
+    def _record_artifact(self, kind: str, subject_id: str,
+                         envelope: Any) -> None:
+        """Q2: keep the signed envelope behind an authority act
+        so external verification can demand its backing."""
+        if self.store is not None and isinstance(envelope, dict):
+            self.store.save_authority_artifact(
+                kind=kind, subject_id=subject_id, envelope=envelope)
+
     # -- enrollment (administrative, signed; Q2) -----------------------
     def enroll_first_admin(self, principal_id: str, *, kind: str = "human",
                            controller: str, key_bytes: bytes,
@@ -131,6 +139,9 @@ class Kernel:
                      "key_alg": record.key_alg,
                      "approval_independence":
                          self.principals.approval_independence()})
+        for item in [envelope, *list(envelopes or ())]:
+            self._record_artifact(
+                "principal_enrollment", principal_id, item)
         return record
 
     def rotate_principal_to_ed25519(
@@ -171,6 +182,8 @@ class Kernel:
                      "approval_independence":
                          self.principals.approval_independence(),
                      "envelope_digest": digest(envelope)})
+        self._record_artifact(
+            "founding_admin_join", principal_id, envelope)
         return record
 
     def register_context(self, *, envelope: dict[str, Any],
@@ -187,6 +200,8 @@ class Kernel:
                      "allowed_operations":
                          registered.fields["allowed_operations"],
                      "issued_via": issued_via})
+        self._record_artifact(
+            "context_register", registered.id, envelope)
         return registered
 
     def revoke_principal(self, *, envelope: dict[str, Any],
@@ -207,6 +222,8 @@ class Kernel:
                      "status": record.status,
                      "actor_bindings_revoked": [
                          binding.id for binding in removed]})
+        self._record_artifact(
+            "principal_revoke", principal_id, envelope)
         return record
 
     def bind_actor(self, **kwargs: Any) -> ActorBinding:
@@ -234,6 +251,7 @@ class Kernel:
                     binding.human_binding_max_hours,
                 "envelope_digest": digest(envelope),
             })
+        self._record_artifact("actor_binding", binding.id, envelope)
         return binding
 
     def revoke_actor_binding(self, *, envelope: dict[str, Any],
@@ -254,6 +272,8 @@ class Kernel:
                     binding.bound_runtime_principal,
                 "envelope_digest": digest(envelope),
             })
+        self._record_artifact(
+            "actor_binding_revoke", binding.id, envelope)
         return binding
 
     def resolve_identity_conflict(
@@ -356,6 +376,12 @@ class Kernel:
                 "owner_envelope_digest": digest(owner_envelope),
                 "human_envelope_digest": human_digest,
             })
+        self._record_artifact(
+            "identity_conflict_resolve", identity_id, owner_envelope)
+        if human_envelope is not None:
+            self._record_artifact(
+                "identity_conflict_resolve", identity_id,
+                human_envelope)
         return resolved
 
     # -- decision surface: references and envelopes only ---------------

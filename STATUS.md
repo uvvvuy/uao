@@ -3,9 +3,9 @@
 قسم يدوي قصير؛ كل الأرقام في الكتلة المولّدة أسفل هذا الملف،
 ومصدرها الوحيد `release.json` الناتج عن `release-check`
 (`scripts/gen-status.py` يفشل ولا يكتب بلا تقرير ناجح).
-السرد التاريخي في `CHANGELOG.md`، وحالة مراحل التوجيه الخامس في
-`docs/HARDENING_DIRECTIVE_5.md` (وفيه STOPات صريحة: هجمات جدول
-السلطة المولّدة لكل صف، وتعميم توقيع CLI البشري). يتحقق
+السرد التاريخي في `CHANGELOG.md`، وحالة مراحل التوجيه السادس في
+`docs/HARDENING_DIRECTIVE_6.md` (Q0–Q8 منجزة؛ STOPان معدودان
+أدناه). يتحقق
 `scripts/check-status-truth.py` من مطابقة الكتلة المولّدة
 لـ`release.json`.
 
@@ -39,6 +39,24 @@
 - الشجرة المحلية بلا commits والدفع قرار مالك لاحق؛ لا ادعاء
   HEAD نظيف أو نشر.
 
+## STOPات معلنة (الجولة 6: اثنان، لا ثالث صامت)
+
+- `hmac_only_purposes: ["admin_join"]` — الغرض البشري الوحيد
+  الذي بقي HMAC بتصميمه: المؤسس المنضم غير مسجل تعريفًا
+  والمادة المسجلة هي مفتاح HMAC نفسه؛ يدوّر إلى Ed25519 بعد
+  الانضمام وأثر الانضمام يُستبدل بالتدوير في التحقق الخارجي.
+  يظهر في `status.hmac_only_purposes` وملخص الحالة وبوابة
+  gate، ولا استثناء صامت غيره. بقية الأفعال البشرية في CLI
+  عبر `uao.human_signer` بخلفية من `key_alg` المسجل.
+- `trust_model` يُحسب من البشر الفعّالين (Q4) لا يُكتب ثابتًا،
+  وقيمته مع `human_key_algs` والوثائق السارية/المسحوبة في
+  الكتلة المولّدة أسفل.
+- أحمر الجولة 5 v2 غير المعاد توليده (Q0): أساس `3a059d1`
+  غير متاح محليًا (لا تاريخ git في هذه الشجرة)، فبقي
+  `docs/evidence/round5-red-v2.txt` توثيقًا صريحًا بلا نتيجة
+  مخترعة؛ أحمر الجولة 6 كامل في `docs/evidence/round6-red.txt`
+  (F1–F11 كلها `ATTACK_ACCEPTED`).
+
 ## القرارات المعلقة
 
 - الترخيص: BLOCKED — قرار مالك، لم يُخترع `LICENSE`.
@@ -49,16 +67,20 @@
 <!-- GENERATED:BEGIN -->
 ## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)
 
-- إصدار الحزمة: 0.8.0
+- إصدار الحزمة: 0.9.0
 - نتيجة release-check: pass (ok=true)
-- توليد التقرير: 2026-12-19T11:07:47.813735+00:00
-- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 548
-- بوابة الطفرات: mutations=71, survived=0
+- توليد التقرير: 2026-12-19T14:47:51.193909+00:00
+- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 710
+- بوابة الطفرات: mutations=90, survived=0
 - نطاق الفحص: local-single-host
-- trust_model: kernel_trusted_for_execution_humans_ed25519
+- trust_model: kernel_fully_trusted_hmac
 - approval_independence: simulated
 - wrappers_without_peercred: none
 - owner_key_in_process: false
 - plan_approvals_active: 0
+- plan_approvals_revoked: 0
+- human_key_algs: none
+- hmac_only_purposes: admin_join — STOP معلن (Q3): غرض بشري بقي HMAC بتصميمه
+- authority_fields_unattacked: 0
 - بصمة HEAD: غير متاحة — الشجرة المحلية بلا commits والدفع قرار مالك لاحق؛ هذا حد صريح، ولا ادعاء HEAD نظيف أو commit منشور.
 <!-- GENERATED:END -->

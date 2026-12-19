@@ -104,7 +104,13 @@ def generated_block(root: Path, release_path: Path) -> str:
     for field_name in ("trust_model", "approval_independence",
                        "wrappers_without_peercred",
                        "owner_key_in_process",
-                       "plan_approvals_active"):
+                       "plan_approvals_active",
+                       # Round 6 Q8: computed trust facts and
+                       # declared STOPs, generated not written.
+                       "plan_approvals_revoked",
+                       "human_key_algs",
+                       "hmac_only_purposes",
+                       "authority_fields_unattacked"):
         if report.get(field_name) is None:
             raise SystemExit(
                 f"gen-status: release.json has no {field_name}; "
@@ -138,6 +144,20 @@ def generated_block(root: Path, release_path: Path) -> str:
            if report["owner_key_in_process"] else ""),
         "- plan_approvals_active: "
         + str(report["plan_approvals_active"]),
+        "- plan_approvals_revoked: "
+        + str(report["plan_approvals_revoked"]),
+        "- human_key_algs: "
+        + (", ".join(
+            f"{alg}={count}" for alg, count in sorted(
+                report["human_key_algs"].items()))
+           if report["human_key_algs"] else "none"),
+        "- hmac_only_purposes: "
+        + (", ".join(report["hmac_only_purposes"])
+           if report["hmac_only_purposes"] else "none")
+        + (" — STOP معلن (Q3): غرض بشري بقي HMAC بتصميمه"
+           if report["hmac_only_purposes"] else ""),
+        "- authority_fields_unattacked: "
+        + str(report["authority_fields_unattacked"]),
     ]
     if head:
         lines.append(f"- git HEAD: {head}")

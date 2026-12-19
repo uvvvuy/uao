@@ -11,6 +11,13 @@ Strictness (E14/E15): S must be < L, public-key and R points
 must decode to valid curve points, the SSHSIG namespace must
 equal the expected ``uao-<purpose>`` exactly, and the hash
 algorithm must be sha512 or sha256.
+
+Round 6 Q7 (X6): the SSHSIG version must be exactly 1 and its
+reserved field empty; a public key whose point has small order
+(8*A is the identity) is refused at registration, as is the
+non-canonical encoding x=0 with the sign bit set.  None of
+these forged another signer's signature before; they weakened
+non-repudiation, so they now refuse naming the cause.
 """
 
 from __future__ import annotations
@@ -38,6 +45,8 @@ def _xrecover(y: int, sign: int) -> int | None:
         x = x * _I % _P
     if (x * x - xx) % _P:
         return None
+    if x == 0:
+        return 0
     if x & 1 != sign:
         x = _P - x
     return x
@@ -51,6 +60,10 @@ def _decode_point(data: bytes):
     y &= (1 << 255) - 1
     x = _xrecover(y, sign)
     if x is None:
+        return None
+    if x == 0 and sign == 1:
+        # Q7: non-canonical encoding (x=0 has no sign); the same
+        # point must not have two accepted encodings.
         return None
     return (x, y, 1, x * y % _P)
 
@@ -86,10 +99,46 @@ def _points_equal(left, right) -> bool:
             and (left[1] * right[2] - right[1] * left[2]) % _P == 0)
 
 
+_IDENTITY = (0, 1, 1, 0)
+
+
+def validate_public_key(public_key: bytes) -> bytes:
+    """Q7 registration strictness for an Ed25519 public key.
+
+    Refuses (naming the cause) a non-canonical encoding
+    (x=0 with sign bit 1), a point not on the curve, and a
+    small-order point (8*A is the identity: orders 1/2/4/8,
+    whose signatures anyone can produce).  Returns the key.
+    """
+    if len(public_key) != 32:
+        raise SignatureError(
+            "ed25519 public key must be 32 bytes")
+    y = int.from_bytes(public_key, "little")
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    x = _xrecover(y, sign) if y < _P else None
+    if x is not None and x == 0 and sign == 1:
+        raise SignatureError(
+            "non-canonical ed25519 public key encoding: "
+            "x=0 with sign bit 1")
+    point = _decode_point(public_key)
+    if point is None:
+        raise SignatureError("public key point is not on the curve")
+    if _points_equal(_mul(8, point), _IDENTITY):
+        raise SignatureError(
+            "small-order ed25519 public key refused: 8*A is "
+            "the identity point (small order)")
+    return public_key
+
+
 def verify_ed25519(public_key: bytes, message: bytes,
                    signature: bytes) -> bool:
     """RFC 8032 verification; False on any malformed input."""
     if len(public_key) != 32 or len(signature) != 64:
+        return False
+    try:
+        validate_public_key(public_key)
+    except SignatureError:
         return False
     point_a = _decode_point(public_key)
     point_r = _decode_point(signature[:32])
@@ -138,9 +187,9 @@ def parse_ssh_public_key(text: str) -> bytes:
     key, rest = _read_string(rest)
     if len(key) != 32 or rest:
         raise SignatureError("malformed ssh-ed25519 public key")
-    if _decode_point(key) is None:
-        raise SignatureError("public key point is not on the curve")
-    return key
+    # Q7: small-order / non-canonical keys refuse at parse, so
+    # every enrollment path that parses a .pub file refuses.
+    return validate_public_key(key)
 
 
 def parse_sshsig(armored: str) -> dict:
@@ -153,10 +202,18 @@ def parse_sshsig(armored: str) -> dict:
         raise SignatureError("SSHSIG is not valid base64") from exc
     if raw[:6] != b"SSHSIG" or len(raw) < 10:
         raise SignatureError("missing SSHSIG magic")
+    version = struct.unpack(">I", raw[6:10])[0]
+    if version != 1:
+        raise SignatureError(
+            f"SSHSIG version must be 1, got version {version}")
     rest = raw[10:]  # magic + version (uint32)
     public_blob, rest = _read_string(rest)
     namespace, rest = _read_string(rest)
-    _reserved, rest = _read_string(rest)
+    reserved, rest = _read_string(rest)
+    if reserved:
+        raise SignatureError(
+            "SSHSIG reserved field must be empty, got "
+            f"{len(reserved)} reserved byte(s)")
     hash_algorithm, rest = _read_string(rest)
     signature_blob, rest = _read_string(rest)
     if rest:
