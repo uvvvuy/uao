@@ -7,10 +7,14 @@ writable store opens cannot belong to a live process, so the gateway can
 fail closed by treating it as an unknown outcome instead of re-dispatching.
 
 Schema version 4 (Q3) MACs every authority row (grants, grant_state,
-principals, approvals, component lifecycle, reconciliation cases) with
-a kernel key held outside the database (``UAO_KERNEL_KEY_FILE``, an
-explicit key/key-file argument, or a sibling ``<state>.kernel.key``
-0600 file).  Version 1-3 stores migrate only with explicit signed
+principals, approvals, component lifecycle, reconciliation cases, and
+-- T2/T3/T8, additive on v4 -- actor_bindings, context_packs,
+kernel_config) with
+a kernel key held outside the database (``UAO_KERNEL_KEY_FILE`` or
+an explicit key/key-file argument; the sibling
+``<state>.kernel.key`` default is refused when a non-simulated
+kernel serves -- T7/A13, the key must live outside the state
+directory, ideally owned by a dedicated OS user).  Version 1-3 stores migrate only with explicit signed
 consent (``uao migrate --sign-existing --by <admin>``); a writable open
 refuses tampered authority rows.  Unknown versions, failed
 integrity checks, malformed JSON payloads, and broken audit chains all
@@ -126,6 +130,21 @@ CREATE TABLE IF NOT EXISTS approvals (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL,
     action_digest TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS actor_bindings (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS context_packs (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS kernel_config (
+    id TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
     mac TEXT NOT NULL DEFAULT ''
 );
@@ -405,6 +424,25 @@ class SQLiteStore:
                 ) from exc
             self._initialise_or_validate()
             if not read_only:
+                # T2 additive table on schema v4: existing states gain
+                # an empty actor_bindings table (actors stay unbound
+                # until an owner binds them -- fail closed, no
+                # authority row is signed or laundered by this).
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS actor_bindings ("
+                    "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
+                    "mac TEXT NOT NULL DEFAULT '')")
+                # T3/T8 additive tables on schema v4: existing states
+                # gain empty context_packs/kernel_config tables.
+                # Empty means no registered context (execute fails
+                # closed until an owner registers one) and the
+                # default quorum deployment mode (never a silent
+                # single-operator downgrade).
+                for _table in ("context_packs", "kernel_config"):
+                    self._conn.execute(
+                        f"CREATE TABLE IF NOT EXISTS {_table} ("
+                        "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
+                        "mac TEXT NOT NULL DEFAULT '')")
                 # Authority rows are MAC-verified on writable open:
                 # tampering with grants/approvals/principals/lifecycle
                 # refuses the open, not just the next load (R6).
@@ -475,6 +513,15 @@ class SQLiteStore:
         self._kernel_key = key
 
     @property
+    def kernel_key_file(self) -> Path | None:
+        """Resolved kernel key path (None for explicit key bytes).
+
+        T7: the kernel server refuses a non-simulated profile when
+        this path sits inside the state directory.
+        """
+        return self._kernel_key_file
+
+    @property
     def kernel_key_fingerprint(self) -> str:
         if self._kernel_key is None:
             return ""
@@ -531,6 +578,26 @@ class SQLiteStore:
         for table, (sql, row_of) in queries.items():
             for row in self._conn.execute(sql).fetchall():
                 self._verify_mac(table, row_of(row), row[-1])
+        # T2: actor_bindings rows are authority rows too (MAC).
+        tables = {row[0] for row in self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "actor_bindings" in tables:
+            for row in self._conn.execute(
+                    "SELECT id, payload_json, mac FROM actor_bindings"
+            ).fetchall():
+                self._verify_mac(
+                    "actor_bindings",
+                    {"id": row[0], "payload_json": row[1]}, row[2])
+        # T3/T8: context packs and deployment config are authority
+        # rows too (MAC); tampering refuses the writable open.
+        for _table in ("context_packs", "kernel_config"):
+            if _table in tables:
+                for row in self._conn.execute(
+                        f"SELECT id, payload_json, mac FROM {_table}"
+                ).fetchall():
+                    self._verify_mac(
+                        _table,
+                        {"id": row[0], "payload_json": row[1]}, row[2])
 
     def _wrap_principal_key(self, principal_id: str, key: bytes) -> str:
         if self._kernel_key is None:
@@ -1303,7 +1370,12 @@ class SQLiteStore:
                         manifest_side_effect=_opt_str(op, "manifest_side_effect", "operation"),
                         resource_patterns=tuple(_str_list(op, "resource_patterns", "operation")),
                         data_classes=tuple(_str_list(op, "data_classes", "operation")),
-                        resource_template=_opt_str(op, "resource_template", "operation"),
+                        # Legacy read row without a template loads
+                        # as explicit "none" (T10 narrowing: caller
+                        # resource refused); a legacy write row
+                        # without one refuses in Operation.
+                        resource_template=_opt_str(
+                            op, "resource_template", "operation") or "none",
                         effect_class=_opt_str(op, "effect_class", "operation"),
                         outcome_probe=_opt_str(op, "outcome_probe", "operation"),
                         input_schema=op.get("input_schema") if isinstance(op.get("input_schema"), dict) else None,
@@ -1565,6 +1637,84 @@ class SQLiteStore:
             out.append((data, self._unwrap_principal_key(principal_id, wrapped)))
         return out
 
+    # -- actor bindings (T2: signer -> actor, MAC rows) ------------------
+    def save_actor_binding(self, record: dict[str, Any]) -> None:
+        payload = canonical_json(record)
+        row = {"id": str(record["id"]), "payload_json": payload}
+        with self.transaction():
+            self._execute(
+                "INSERT INTO actor_bindings(id, payload_json, mac) "
+                "VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (row["id"], payload, self._mac("actor_bindings", row)))
+
+    def load_actor_bindings(self) -> list[dict[str, Any]]:
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "actor_bindings" not in tables:
+            # Pre-T2 state opened read-only: no bindings exist, so
+            # every actor is unbound (fail closed).
+            return []
+        out = []
+        for binding_id, payload_json, mac in self._execute(
+                "SELECT id, payload_json, mac FROM actor_bindings "
+                "ORDER BY id").fetchall():
+            self._verify_mac("actor_bindings", {
+                "id": binding_id, "payload_json": payload_json}, mac)
+            data = _loads(payload_json, what="actor_binding")
+            if data.get("id") != binding_id:
+                raise StorageError(
+                    "corrupt actor_binding payload: id column mismatch")
+            out.append(data)
+        return out
+
+    # -- context packs (T3) + deployment config (T8): MAC rows ---------
+    def _save_mac_row(self, table: str, record: dict[str, Any]) -> None:
+        payload = canonical_json(record)
+        row = {"id": str(record["id"]), "payload_json": payload}
+        with self.transaction():
+            self._execute(
+                f"INSERT INTO {table}(id, payload_json, mac) "
+                "VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (row["id"], payload, self._mac(table, row)))
+
+    def _load_mac_rows(self, table: str, what: str) -> list[dict[str, Any]]:
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if table not in tables:
+            # Pre-T3/T8 state opened read-only: nothing registered,
+            # so execute/quorum fail closed, never open.
+            return []
+        out = []
+        for row_id, payload_json, mac in self._execute(
+                f"SELECT id, payload_json, mac FROM {table} "
+                "ORDER BY id").fetchall():
+            self._verify_mac(table, {
+                "id": row_id, "payload_json": payload_json}, mac)
+            data = _loads(payload_json, what=what)
+            if data.get("id") != row_id:
+                raise StorageError(
+                    f"corrupt {what} payload: id column mismatch")
+            out.append(data)
+        return out
+
+    def save_context_pack(self, record: dict[str, Any]) -> None:
+        self._save_mac_row("context_packs", record)
+
+    def load_context_packs(self) -> list[dict[str, Any]]:
+        return self._load_mac_rows("context_packs", "context_pack")
+
+    def save_kernel_config(self, record: dict[str, Any]) -> None:
+        self._save_mac_row("kernel_config", record)
+
+    def load_kernel_config(self) -> dict[str, Any] | None:
+        rows = self._load_mac_rows("kernel_config", "kernel_config")
+        for row in rows:
+            if row.get("id") == "deployment":
+                return row
+        return None
+
     def save_approval(self, approval: Any) -> None:
         payload = _dumps(approval)
         row = {"id": approval.id, "status": approval.status,
@@ -1637,6 +1787,9 @@ class SQLiteStore:
                     approver=approver,
                     approvers=tuple(_str_list(data, "approvers", "approval")),
                     required_approvals=required,
+                    approval_independence=_opt_str(
+                        data, "approval_independence", "approval",
+                        "quorum"),
                     status=status,
                     created_at=created,
                     consumed_at=_parse_datetime_strict(
@@ -2100,6 +2253,48 @@ class SQLiteStore:
         }
         anchor = self._anchor_status()
         chain_valid = self.verify_audit_chain()
+        # T5: kernel-written events vs external.* notes, counted
+        # separately; the total stays in audit_events.
+        external_events = 0
+        for (payload_json,) in self._execute(
+                "SELECT payload_json FROM audit_events").fetchall():
+            try:
+                event_type = str(json.loads(payload_json).get(
+                    "event_type", ""))
+            except Exception:
+                continue
+            if event_type.startswith("external."):
+                external_events += 1
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        # Trust label (T6): derived from principal rows; a simulated
+        # bootstrap pair on any state is legacy until revoked.
+        legacy_principals = []
+        for (payload_json,) in self._execute(
+                "SELECT payload_json FROM principals").fetchall():
+            try:
+                row = json.loads(payload_json)
+            except Exception:
+                continue
+            simulated_pair = (
+                (row.get("id"), row.get("controller")) in {
+                    ("bootstrap-owner", "simulated-bootstrap-owner"),
+                    ("bootstrap-approver", "simulated-bootstrap-approver")})
+            if row.get("status", "active") == "active" and (
+                    row.get("trust") == "simulated_legacy"
+                    or (simulated_pair and "trust" not in row)):
+                legacy_principals.append(str(row.get("id")))
+        deployment_mode = "quorum"
+        if "kernel_config" in tables:
+            for (payload_json,) in self._execute(
+                    "SELECT payload_json FROM kernel_config "
+                    "WHERE id='deployment'").fetchall():
+                try:
+                    row = json.loads(payload_json)
+                except Exception:
+                    continue
+                if row.get("mode") in {"quorum", "single_operator"}:
+                    deployment_mode = str(row["mode"])
         return {
             "path": str(self.path),
             "schema_version": SCHEMA_VERSION,
@@ -2114,6 +2309,31 @@ class SQLiteStore:
             "reconciliation_cases": count("reconciliation_cases"),
             "reconciliation_by_status": by_status("reconciliation_cases"),
             "audit_events": count("audit_events"),
+            "kernel_events": count("audit_events") - external_events,
+            "external_events": external_events,
+            "actor_bindings": (
+                count("actor_bindings")
+                if "actor_bindings" in tables else 0),
+            "context_packs": (
+                count("context_packs")
+                if "context_packs" in tables else 0),
+            # T8: declared deployment mode, never silent.  A
+            # single-operator install says so in every status.
+            "deployment_mode": deployment_mode,
+            "approval_independence": deployment_mode,
+            # T7 declared trust model (option b): symmetric HMAC,
+            # kernel fully trusted; see SECURITY.md.
+            "trust_model": "kernel_fully_trusted_hmac",
+            "kernel_key_location": (
+                "explicit_key_bytes" if self._kernel_key_file is None
+                else "state_directory" if (
+                    Path(self._kernel_key_file).expanduser()
+                    .resolve().parent
+                    == self.path.expanduser().resolve().parent)
+                else "outside_state_directory"),
+            "sod_warning_ar": (
+                "هذا التثبيت يديره شخص واحد؛ فصل الواجبات غير محقق"
+                if deployment_mode == "single_operator" else None),
             # R16: a truncated tail is not a valid chain, even though
             # the remaining prefix hashes correctly.
             "audit_chain_valid": bool(
@@ -2128,6 +2348,10 @@ class SQLiteStore:
             "human_tasks": count("human_tasks"),
             "human_tasks_by_status": by_status("human_tasks"),
             "capability_health_records": count("capability_health"),
+            "principals": count("principals"),
+            "trust": ("simulated_legacy" if legacy_principals
+                      else "enrolled"),
+            "simulated_legacy_principals": sorted(legacy_principals),
             "signed_nonces": count("signed_nonces"),
             "webhook_events": count("webhook_events"),
             "ops_events": count("ops_events"),

@@ -1,4 +1,4 @@
-"""Signed bootstrap for embedded components (Q6/R10).
+"""Signed bootstrap for embedded components (Q6/R10, T6).
 
 Embedded (demo/reference) components are activated only from
 ``src/uao/data/bootstrap.signed.json``: a payload listing component
@@ -8,19 +8,17 @@ against its own principal registry at startup; an unsigned, forged,
 single-signed, or same-controller document is refused.  A
 ``bootstrap:`` actor-name prefix means nothing anywhere.
 
-Honest limit on first key generation: shipping a production
-signature requires the owner's real keys, which are the owner's
-decision and do not exist in this repository.  The shipped document
-is therefore unsigned.  On a brand-new state with no enrolled
-principals, the kernel performs a *labelled simulated local init*:
-it enrolls ``bootstrap-owner``/``bootstrap-approver`` with locally
-generated keys (distinct controllers), signs the payload in memory,
-verifies it through the same code path, and records
-``bootstrap.simulated_local_init`` in the audit log.  That proves the
-mechanism; it is not owner trust.  Once any real principal is
-enrolled, simulated init is no longer available: activation then
-requires the document signed by the enrolled owner+approver (see
-``uao bootstrap sign``), and unsigned/forged documents are refused.
+No machine becomes a human (T6/S5): on a non-simulated profile the
+kernel never generates a human principal or a human key.  A state
+with no enrolled owner fails startup with ``NoOwnerEnrolled`` --
+run ``uao init`` with a key the human generated, enroll an
+approver, and sign with ``uao bootstrap sign --key-file`` (the
+kernel verifies; it never signs for a human and never exports a
+human key).  Simulated local init exists only where
+``kernel.simulated is True`` (demo/reference, labelled), and a
+simulated bootstrap pair found on a non-simulated profile is
+marked ``trust: simulated_legacy`` and can sign nothing until a
+real owner revokes it.
 """
 
 from __future__ import annotations
@@ -34,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from ..canonical import canonical_json, digest
-from ..errors import IdentityError, RegistryError
+from ..errors import IdentityError, NoOwnerEnrolled, RegistryError
 from ..models import Identity, LifecycleState
 
 BOOTSTRAP_PATH = Path(__file__).resolve().parent.parent / "data" / "bootstrap.signed.json"
@@ -63,11 +61,10 @@ def bootstrap_payload_digest(payload: dict[str, Any]) -> str:
     return digest({"bootstrap_payload": payload})
 
 
-def sign_bootstrap_payload(payload: dict[str, Any], *, signer_id: str,
-                           signer_kind: str, key_bytes: bytes,
-                           role: str) -> dict[str, Any]:
-    """Produce one bootstrap signature envelope (signing side only)."""
-    envelope: dict[str, Any] = {
+def bootstrap_envelope(payload: dict[str, Any], *, signer_id: str,
+                       signer_kind: str, role: str) -> dict[str, Any]:
+    """One unsigned bootstrap signature envelope (fields to sign)."""
+    return {
         "kind": "uao-bootstrap-signature",
         "algorithm": "HMAC-SHA256",
         "signer_id": signer_id,
@@ -76,6 +73,19 @@ def sign_bootstrap_payload(payload: dict[str, Any], *, signer_id: str,
         "purpose": "bootstrap",
         "payload_digest": bootstrap_payload_digest(payload),
     }
+
+
+def sign_bootstrap_payload(payload: dict[str, Any], *, signer_id: str,
+                           signer_kind: str, key_bytes: bytes,
+                           role: str) -> dict[str, Any]:
+    """Produce one bootstrap signature envelope (signing side only).
+
+    ``key_bytes`` is the human signer's own key, read from their key
+    file by ``uao bootstrap sign --key-file``; the kernel never
+    supplies it.
+    """
+    envelope = bootstrap_envelope(
+        payload, signer_id=signer_id, signer_kind=signer_kind, role=role)
     envelope["signature"] = hmac.new(
         bytes(key_bytes), canonical_json(envelope).encode("utf-8"),
         hashlib.sha256).hexdigest()
@@ -83,7 +93,9 @@ def sign_bootstrap_payload(payload: dict[str, Any], *, signer_id: str,
 
 
 def verify_bootstrap_document(document: dict[str, Any],
-                              principals: Any) -> frozenset[str]:
+                              principals: Any, *,
+                              allow_simulated: bool = False,
+                              ) -> frozenset[str]:
     """Verify owner+approver signatures against the kernel registry.
 
     Returns the verified component id set.  Raises IdentityError for
@@ -114,6 +126,12 @@ def verify_bootstrap_document(document: dict[str, Any],
                 f"bootstrap signer is not an enrolled principal: {signer_id}")
         if record.kind not in {"human", "user"}:
             raise IdentityError("bootstrap signer must be a human principal")
+        if (record.trust in {"simulated", "simulated_legacy"}
+                and not allow_simulated):
+            raise IdentityError(
+                "bootstrap signer is a simulated principal; a real "
+                "enrolled owner+approver must sign on a non-simulated "
+                "profile")
         if envelope.get("signer_kind") != record.kind:
             raise IdentityError("bootstrap signer kind does not match registry")
         if envelope.get("purpose") != "bootstrap":
@@ -122,11 +140,10 @@ def verify_bootstrap_document(document: dict[str, Any],
             raise IdentityError("bootstrap signature does not bind the payload")
         signed = {key: value for key, value in envelope.items()
                   if key != "signature"}
-        key_bytes = principals.keyring.export_key_bytes(signer_id)
-        expected = hmac.new(
-            key_bytes, canonical_json(signed).encode("utf-8"),
-            hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(expected, str(envelope.get("signature", ""))):
+        # Verification without exporting the signer's key (T6/A8).
+        if not principals.keyring.verify_hmac(
+                signer_id, canonical_json(signed).encode("utf-8"),
+                str(envelope.get("signature", ""))):
             raise IdentityError("bootstrap signature is forged or invalid")
         by_role[role] = record
     if set(by_role) != {"owner", "approver"}:
@@ -145,9 +162,10 @@ def ensure_bootstrap(kernel: Any, *,
     """Verify the bootstrap document for this kernel.
 
     Returns (component_ids, mode) where mode is "signed" (real
-    enrolled owner+approver) or "simulated_local_init" (brand-new
-    state, locally generated labelled bootstrap principals; see the
-    module docstring for the honest limit).
+    enrolled owner+approver) or "simulated_local_init" (simulated
+    kernel only, locally generated labelled bootstrap principals).
+    A non-simulated kernel with no enrolled owner raises
+    NoOwnerEnrolled; it never invents a human (T6/S5).
     """
     if document is not None:
         doc = document
@@ -163,41 +181,64 @@ def ensure_bootstrap(kernel: Any, *,
         doc = load_bootstrap_document(
             next((c for c in candidates if c.exists()), None))
     principals = kernel.principals
+    simulated = bool(getattr(kernel, "simulated", False))
+    if not simulated:
+        # Migration (T6): a simulated pair on a production profile
+        # is labelled legacy and can sign nothing from here on.
+        principals.mark_simulated_legacy()
     try:
-        return verify_bootstrap_document(doc, principals), "signed"
+        return (verify_bootstrap_document(
+            doc, principals, allow_simulated=simulated), "signed")
     except IdentityError:
         owner = principals.get(BOOTSTRAP_OWNER)
         approver = principals.get(BOOTSTRAP_APPROVER)
-        if (owner is not None and approver is not None
+        if (simulated and owner is not None and approver is not None
                 and owner.controller == "simulated-bootstrap-owner"
-                and approver.controller == "simulated-bootstrap-approver"):
-            # Reopen of a simulated-local-init state: re-sign with the
-            # enrolled simulated keys and verify through the same path.
+                and approver.controller == "simulated-bootstrap-approver"
+                and owner.status == "active"
+                and approver.status == "active"):
+            # Reopen of a simulated-local-init state: re-sign with
+            # the enrolled simulated keys (never exported) and
+            # verify through the same path.
             payload = doc["payload"]
             signed_doc = {"payload": payload, "signatures": [
-                sign_bootstrap_payload(
-                    payload, signer_id=BOOTSTRAP_OWNER, signer_kind="human",
-                    key_bytes=principals.keyring.export_key_bytes(BOOTSTRAP_OWNER),
-                    role="owner"),
-                sign_bootstrap_payload(
-                    payload, signer_id=BOOTSTRAP_APPROVER, signer_kind="human",
-                    key_bytes=principals.keyring.export_key_bytes(BOOTSTRAP_APPROVER),
-                    role="approver")]}
-            return (verify_bootstrap_document(signed_doc, principals),
-                    "simulated_local_init")
-        if principals.records:
+                principals.sign_simulated_bootstrap_envelope(
+                    bootstrap_envelope(
+                        payload, signer_id=BOOTSTRAP_OWNER,
+                        signer_kind="human", role="owner")),
+                principals.sign_simulated_bootstrap_envelope(
+                    bootstrap_envelope(
+                        payload, signer_id=BOOTSTRAP_APPROVER,
+                        signer_kind="human", role="approver"))]}
+            return (verify_bootstrap_document(
+                signed_doc, principals, allow_simulated=True),
+                "simulated_local_init")
+        if principals.has_real_owner():
+            # A real owner exists but the document is unsigned,
+            # forged, or single-signed: refuse, never fall back to
+            # simulated init beside real principals.
             raise
-    # Brand-new state only: labelled simulated local init.
+    if not simulated:
+        raise NoOwnerEnrolled(
+            "NoOwnerEnrolled: no enrolled owner on a non-simulated "
+            "profile; run 'uao init' with a key you generated, enroll "
+            "an approver, and sign bootstrap with 'uao bootstrap "
+            "sign --key-file'")
+    # Simulated kernel, brand-new state only: labelled simulated
+    # local init.  These keys are generated here, in a simulated
+    # profile, and are never exported.
     owner_key = secrets.token_bytes(32)
     approver_key = secrets.token_bytes(32)
     kernel.enroll_first_admin(
         BOOTSTRAP_OWNER, kind="human",
-        controller="simulated-bootstrap-owner", key_bytes=owner_key)
+        controller="simulated-bootstrap-owner", key_bytes=owner_key,
+        trust="simulated")
     envelope = _enroll_envelope(owner_key, BOOTSTRAP_APPROVER, approver_key)
     kernel.enroll_principal(
         envelope=envelope, principal_id=BOOTSTRAP_APPROVER, kind="human",
         controller="simulated-bootstrap-approver",
-        key_bytes=approver_key, roles=frozenset({"approver"}))
+        key_bytes=approver_key, roles=frozenset({"approver"}),
+        trust="simulated")
     payload = doc["payload"]
     signed_doc = {
         "payload": payload,
@@ -210,16 +251,17 @@ def ensure_bootstrap(kernel: Any, *,
                 key_bytes=approver_key, role="approver"),
         ],
     }
-    components = verify_bootstrap_document(signed_doc, principals)
+    components = verify_bootstrap_document(
+        signed_doc, principals, allow_simulated=True)
     kernel.audit.append(
         "bootstrap.simulated_local_init", actor=BOOTSTRAP_OWNER,
         subject="bootstrap",
         payload={
             "components": sorted(components),
-            "note": "locally generated bootstrap keys on a brand-new "
-                    "state; mechanism proof, not owner trust. Enroll a "
-                    "real owner+approver and sign bootstrap.signed.json "
-                    "to replace this.",
+            "note": "simulated kernel only: locally generated "
+                    "bootstrap keys on a brand-new state; mechanism "
+                    "proof, not owner trust. A non-simulated profile "
+                    "requires 'uao init' with a human-generated key.",
         })
     return components, "simulated_local_init"
 

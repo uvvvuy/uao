@@ -355,7 +355,7 @@ class CliSecurityTests(unittest.TestCase):
             os.chmod(bob_key, 0o600)
             with mock.patch.object(
                     cli_module, "_kernel_for",
-                    lambda state, profile="bare": FakeKernelProcess()):
+                    lambda state, profile="bare", **kwargs: FakeKernelProcess()):
                 code, _, _ = run_cli([
                     "inbox", "approve", "--state", "s.db", "--id", "cap-1",
                     "--actor", "alice", "--actor-kind", "human",
@@ -364,8 +364,8 @@ class CliSecurityTests(unittest.TestCase):
                     "--second-key-file", str(bob_key),
                 ])
         self.assertEqual(code, 0)
-        self.assertEqual(captured["actor"]["id"], "alice")
-        self.assertEqual(captured["actor"]["kind"], "human")
+        self.assertEqual(captured["actor_identity"]["id"], "alice")
+        self.assertEqual(captured["actor_identity"]["kind"], "human")
         self.assertEqual(captured["second_actor"]["id"], "bob")
         # Signed envelopes, not bare names (P7).
         self.assertEqual(captured["envelope"]["signer_id"], "alice")

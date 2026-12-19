@@ -56,6 +56,7 @@ operations:
         normalized_text:
           type: "string"
     side_effect: "read_only"
+    resource_template: "none"
     idempotency: "idempotent"
     idempotency_key_required: false
     reversibility: "not_applicable"

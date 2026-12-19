@@ -132,7 +132,15 @@ def _gate_ok(report: Any, *, test_count: Any = None,
     if not isinstance(checks, list) or not checks:
         return False
     for check in checks:
-        if not isinstance(check, dict) or check.get("status") != "pass":
+        if not isinstance(check, dict):
+            return False
+        # T8: sod_independence may be yellow (warn) in a declared
+        # single_operator deployment; it is surfaced, never a
+        # silent pass, and no other check may warn.
+        if check.get("status") == "warn" and \
+                check.get("name") == "sod_independence":
+            continue
+        if check.get("status") != "pass":
             return False
     names = {check.get("name") for check in checks}
     if "audit_chain" not in names:
@@ -319,6 +327,25 @@ def run_release_check(
     stages.append(_stage("hardening_gates", _hardening_gates))
 
     ok = bool(stages) and all(stage["ok"] is True for stage in stages)
+    sod_independence = None
+    for stage in stages:
+        if stage.get("name") == "gate_report":
+            sod_independence = (
+                stage.get("report") or {}).get("sod_independence")
+    # T7/T10 declared trust facts (generated into STATUS.md):
+    # option (b) — the kernel is fully trusted under HMAC; no
+    # public-key verifier is activated.  Approval independence is
+    # per installation: quorum k=2 by default, or single_operator
+    # declared at init (yellow sod_independence).  The acceptance
+    # state in this check is simulated, so the value below is the
+    # declared default/deployment label, not a claim about any
+    # real installation.
+    if (sod_independence or {}).get("status") == "warn":
+        approval_independence = "single_operator"
+    elif (sod_independence or {}).get("status") == "pass":
+        approval_independence = "quorum"
+    else:
+        approval_independence = "not_run"
     from datetime import datetime, timezone
 
     return {
@@ -329,6 +356,17 @@ def run_release_check(
         "passed": ok,
         "verdict": "pass" if ok else "fail",
         "tests_skipped": not run_tests,
+        "sod_independence": sod_independence,
+        "trust_model": "kernel_fully_trusted_hmac",
+        "trust_model_detail": (
+            "HMAC envelopes: the kernel holds every principal key "
+            "and can sign as any human; kernel compromise is total. "
+            "No public-key verifier is activated (option b)."),
+        "approval_independence": approval_independence,
+        "approval_independence_detail": (
+            "per installation: quorum k=2 by default, or "
+            "single_operator declared at init with yellow "
+            "sod_independence; acceptance state here is simulated"),
         "scope": "local-single-host",
         "scope_ar": (
             "فحص إصدار محلي على مضيف واحد: اختبارات وتقييم وحجم وفوضى وعنقود "
@@ -517,6 +555,24 @@ def format_release_ar(report: dict[str, Any]) -> str:
             f"- {mark} {names_ar.get(stage['name'], stage['name'])}{detail}"
             f" — {stage['elapsed_ms']}ms"
         )
+    if report.get("trust_model"):
+        lines.append(
+            f"- trust_model: {report['trust_model']} "
+            "(النواة موثوقة كليًا تحت HMAC؛ اختراقها كلي)")
+    if report.get("approval_independence"):
+        lines.append(
+            "- approval_independence: "
+            f"{report['approval_independence']} "
+            "(لكل تثبيت: quorum افتراضيًا أو single_operator معلن)")
+    sod = report.get("sod_independence") or {}
+    if sod.get("status") == "warn":
+        lines.append(
+            "- أصفر sod_independence: هذا التثبيت يديره شخص واحد؛ "
+            "فصل الواجبات غير محقق (single_operator معلن)")
+    elif sod:
+        lines.append(
+            f"- sod_independence: {sod.get('status')} "
+            f"({sod.get('detail', '')})")
     return "\n".join(lines)
 
 

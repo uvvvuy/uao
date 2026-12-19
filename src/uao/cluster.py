@@ -1926,7 +1926,8 @@ class TcpPartitionProxy:
 TaskHandler = Callable[[dict[str, Any]], dict[str, Any]]
 
 
-def gateway_read_handler(state_path: str | Path | None = None) -> TaskHandler:
+def gateway_read_handler(state_path: str | Path | None = None,
+                         *, node_id: str = "local") -> TaskHandler:
     """Handler that executes through the kernel process (Q5).
 
     The cluster worker is a signed KernelClient; handlers and
@@ -1941,7 +1942,9 @@ def gateway_read_handler(state_path: str | Path | None = None) -> TaskHandler:
     if state_path is None:
         tmp = tempfile.TemporaryDirectory(prefix="uao-cluster-kernel-")
         state_path = str(Path(tmp.name) / "state.db")
-    kernel_process = connect_or_launch_kernel(state_path, profile="demo")
+    kernel_process = connect_or_launch_kernel(
+        state_path, profile="demo",
+        principal_id=f"runtime:cluster-{node_id}")
     client = kernel_process.client
     info = client.call("demo_info", {})
 
@@ -1949,7 +1952,8 @@ def gateway_read_handler(state_path: str | Path | None = None) -> TaskHandler:
         payload = task.get("payload") or {}
         note_id = str(payload.get("note_id", "welcome"))
         result = client.execute({
-            "actor": info["agent"], "context": info["read_context"],
+            "actor_id": info["agent"]["id"],
+            "context_id": info["read_context"]["id"],
             "grant_id": info["read_grant_id"],
             "component_id": "uao.notes-reader",
             "operation_id": "read_note",

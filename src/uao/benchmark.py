@@ -578,13 +578,15 @@ def run_kernel_benchmark(iterations: int = 50) -> dict[str, Any]:
             system.close()
         # Kernel subprocess via signed KernelClient envelopes.
         with launch_kernel(Path(tmp) / "kernel.db",
-                           profile="demo") as kernel_process:
+                           profile="demo",
+                           principal_id="runtime:benchmark") as kernel_process:
             client = kernel_process.client
             info = client.call("demo_info", {})
 
             def via_kernel(index: int) -> None:
                 client.execute({
-                    "actor": info["agent"], "context": info["read_context"],
+                    "actor_id": info["agent"]["id"],
+                    "context_id": info["read_context"]["id"],
                     "grant_id": info["read_grant_id"],
                     "component_id": "uao.notes-reader",
                     "operation_id": "read_note",

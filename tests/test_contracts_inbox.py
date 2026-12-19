@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -379,11 +380,23 @@ class InboxPipelineTests(unittest.TestCase):
             inbox = Path(tmp) / "inbox"
             inbox.mkdir()
             self._write_manifest(inbox)
-            state = str(Path(tmp) / "state.db")
+            # T7 layout: state in its own directory, kernel key
+            # outside it via UAO_KERNEL_KEY_FILE.
+            state = str(Path(tmp) / "state" / "state.db")
+            kernel_key_env = {
+                "UAO_KERNEL_KEY_FILE": str(
+                    Path(tmp) / "kernel-keys" / "kernel.key")}
             component_id = "org.example.text-normalizer"
             key_file = Path(tmp) / "inspector.key"
             key_file.write_bytes(b"i" * 40)
             key_file.chmod(0o600)
+
+            _saved_kernel_env = os.environ.get("UAO_KERNEL_KEY_FILE")
+            os.environ.update(kernel_key_env)
+            self.addCleanup(
+                lambda: os.environ.pop("UAO_KERNEL_KEY_FILE", None)
+                if _saved_kernel_env is None else os.environ.__setitem__(
+                    "UAO_KERNEL_KEY_FILE", _saved_kernel_env))
 
             def run(*argv: str) -> tuple[int, dict]:
                 buffer = io.StringIO()
@@ -391,9 +404,32 @@ class InboxPipelineTests(unittest.TestCase):
                     code = cli_main(list(argv))
                 return code, json.loads(buffer.getvalue())
 
+            # T6: bare serving requires an enrolled owner first;
+            # the inspector below is still self-made/unenrolled.
+            admin_key = Path(tmp) / "admin.key"
+            admin_key.write_bytes(b"a" * 40)
+            admin_key.chmod(0o600)
+            code, payload = run(
+                "init", "--state", state, "--admin", "admin-1",
+                "--controller", "admin-1", "--key-file", str(admin_key),
+                "--single-operator",  # T8 declared single operator
+            )
+            self.assertEqual(code, 0, payload)
+            # T1: the CLI speaks as its own enrolled principal.
+            cli_key = Path(state + ".cli-local.key")
+            cli_key.write_bytes(b"c" * 40)
+            cli_key.chmod(0o600)
+            code, payload = run(
+                "principal", "enroll", "--state", state,
+                "--id", "cli:local", "--kind", "system",
+                "--controller", "wrapper", "--key-file", str(cli_key),
+                "--roles", "admin", "--by", "admin-1",
+                "--by-key", str(admin_key),
+            )
+            self.assertEqual(code, 0, payload)
             code, payload = run(
                 "inbox", "scan", "--state", state, "--inbox", str(inbox),
-                "--submitted-by", "submitter-1",
+                "--submitted-by", "cli:local",
             )
             self.assertEqual(code, 0, payload)
             self.assertIn("الحجر", payload["message_ar"])
@@ -410,16 +446,8 @@ class InboxPipelineTests(unittest.TestCase):
             )
             self.assertEqual(code, 1, payload)
             self.assertIn("unknown principal", payload["errors"][0])
-            # Enroll: first admin via init, then the inspector by the
-            # admin's signed envelope; only then does inspect succeed.
-            admin_key = Path(tmp) / "admin.key"
-            admin_key.write_bytes(b"a" * 40)
-            admin_key.chmod(0o600)
-            code, payload = run(
-                "init", "--state", state, "--admin", "admin-1",
-                "--controller", "admin-1", "--key-file", str(admin_key),
-            )
-            self.assertEqual(code, 0, payload)
+            # Enroll the inspector by the admin's signed envelope;
+            # only then does inspect succeed.
             code, payload = run(
                 "principal", "enroll", "--state", state,
                 "--id", "inspector-1", "--kind", "human",

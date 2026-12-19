@@ -53,14 +53,20 @@ def sign(key_bytes: bytes, signer_id: str, kind: str, purpose: str,
 
 
 def enroll(kernel, admin_key: bytes, principal_id: str, *, kind: str = "human",
-           controller: str, key_bytes: bytes, roles=frozenset()) -> None:
+           controller: str, key_bytes: bytes, roles=frozenset(),
+           also_admin_key: bytes | None = None) -> None:
+    payload = {"principal_id": principal_id, "kind": kind,
+               "controller": controller,
+               "key_fingerprint": digest({"key": key_bytes.hex()}),
+               "roles": sorted(roles)}
     envelope = sign(
-        admin_key, "admin-1", "human", "principal_enroll",
-        {"principal_id": principal_id, "kind": kind,
-         "controller": controller,
-         "key_fingerprint": digest({"key": key_bytes.hex()})})
+        admin_key, "admin-1", "human", "principal_enroll", payload)
+    envelopes = [sign(
+        also_admin_key, "admin-2", "human", "principal_enroll",
+        payload)] if also_admin_key is not None else []
     kernel.enroll_principal(
-        envelope=envelope, principal_id=principal_id, kind=kind,
+        envelope=envelope, envelopes=envelopes,
+        principal_id=principal_id, kind=kind,
         controller=controller, key_bytes=key_bytes, roles=roles)
 
 
@@ -146,18 +152,27 @@ class Round2Tests(unittest.TestCase):
 
     # R3c/Q2 -- separation of duties compares controllers, not just ids.
     def test_r3c_sod_same_controller_refused(self) -> None:
+        # T8 strengthened R3c: SoD compares enrollment roots, not
+        # controller names.  Two people one sole admin enrolled are
+        # one operator even under different controllers; two
+        # quorum-enrolled people are independent even sharing one.
         from uao.kernel import Kernel
         kernel = Kernel(simulated=False)
-        admin_key = b"A" * 32
+        admin_key, admin2_key = b"A" * 32, b"B" * 32
         kernel.enroll_first_admin(
             "admin-1", kind="human", controller="org-admin",
-            key_bytes=admin_key)
+            key_bytes=admin_key,
+            founding_admins=[{
+                "id": "admin-2", "kind": "human",
+                "controller": "org-admin-2", "key_bytes": admin2_key}])
         enroll(kernel, admin_key, "human-1", controller="org-x",
                key_bytes=b"H" * 32)
-        enroll(kernel, admin_key, "human-2", controller="org-x",
+        enroll(kernel, admin_key, "human-2", controller="org-y",
                key_bytes=b"I" * 32)
-        enroll(kernel, admin_key, "human-3", controller="org-y",
-               key_bytes=b"J" * 32)
+        enroll(kernel, admin_key, "human-3", controller="org-x",
+               key_bytes=b"J" * 32, also_admin_key=admin2_key)
+        enroll(kernel, admin_key, "human-4", controller="org-x",
+               key_bytes=b"K" * 32, also_admin_key=admin2_key)
         approval = kernel.approvals.request(
             action_digest="sha256:" + "d" * 64, requested_by="agent-1",
             summary="x", required_approvals=2)
@@ -170,10 +185,17 @@ class Round2Tests(unittest.TestCase):
                 b"I" * 32, "human-2", "human", "approval",
                 {"approval_id": approval.id,
                  "action_digest": approval.action_digest}))
-        approved = kernel.approvals.approve(approval.id, envelope=sign(
+        approval2 = kernel.approvals.request(
+            action_digest="sha256:" + "e" * 64, requested_by="agent-1",
+            summary="y", required_approvals=2)
+        kernel.approvals.approve(approval2.id, envelope=sign(
             b"J" * 32, "human-3", "human", "approval",
-            {"approval_id": approval.id,
-             "action_digest": approval.action_digest}))
+            {"approval_id": approval2.id,
+             "action_digest": approval2.action_digest}))
+        approved = kernel.approvals.approve(approval2.id, envelope=sign(
+            b"K" * 32, "human-4", "human", "approval",
+            {"approval_id": approval2.id,
+             "action_digest": approval2.action_digest}))
         self.assertEqual(approved.status, "approved")
 
     def _flaky_write_system(self):
@@ -245,13 +267,14 @@ class Round2Tests(unittest.TestCase):
         # Q6: demo bootstrap init already enrolled bootstrap-owner as
         # first admin; enroll the human with its admin envelope.
         human_key = b"H" * 32
-        admin_key = system.kernel.principals.keyring.export_key_bytes(
-            "bootstrap-owner")
-        envelope_enroll = sign(
-            admin_key, "bootstrap-owner", "human", "principal_enroll",
-            {"principal_id": "human-1", "kind": "human",
-             "controller": "org-x",
-             "key_fingerprint": digest({"key": human_key.hex()})})
+        # T6: human keys are never exported; the simulated demo
+        # admin signs the enrollment inside the simulated kernel.
+        envelope_enroll = system.kernel.principals.sign(
+            "bootstrap-owner", purpose="principal_enroll",
+            payload={"principal_id": "human-1", "kind": "human",
+                     "controller": "org-x",
+                     "key_fingerprint": digest(
+                         {"key": human_key.hex()})})
         system.kernel.enroll_principal(
             envelope=envelope_enroll, principal_id="human-1",
             kind="human", controller="org-x", key_bytes=human_key)
@@ -441,7 +464,8 @@ class Round2Tests(unittest.TestCase):
                 self.assertEqual(status["kernel_mode"], "process")
                 info = client.call("demo_info", {})
                 read = client.execute({
-                    "actor": info["agent"], "context": info["read_context"],
+                    "actor": info["agent"],
+                    "context_id": info["read_context"]["id"],
                     "grant_id": info["read_grant_id"],
                     "component_id": "uao.notes-reader",
                     "operation_id": "read_note",
@@ -484,16 +508,27 @@ class Round2Tests(unittest.TestCase):
                 / "example-text-normalizer.yaml",
                 inbox / "example-text-normalizer.yaml")
             state = str(base / "state.db")
+            # T6: bare serving requires an enrolled owner; the
+            # attack keys below remain self-made and unregistered.
+            from tests._support import (
+                enroll_test_owner_and_approver, honest_kernel_key_file)
+            enroll_test_owner_and_approver(state)
+            # T7: operator points the CLI at the kernel key outside
+            # the state directory.
+            os.environ["UAO_KERNEL_KEY_FILE"] = honest_kernel_key_file(
+                state)
+            self.addCleanup(
+                os.environ.pop, "UAO_KERNEL_KEY_FILE", None)
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 rc = cli_main([
                     "inbox", "scan", "--inbox", str(inbox),
-                    "--state", state, "--submitted-by", "submitter-1"])
+                    "--state", state, "--submitted-by", "cli:local"])
             self.assertEqual(rc, 0, out.getvalue())
             component_id = json.loads(out.getvalue())["reports"][0][
                 "component_id"]
             key_file = base / "inspector.key"
-            key_file.write_bytes(os.urandom(32))
+            key_file.write_bytes(b"i" * 40)
             os.chmod(key_file, 0o600)
             out = io.StringIO()
             with contextlib.redirect_stdout(out):

@@ -88,13 +88,17 @@ def enroll_approver(state_path: str) -> None:
     from uao.models import Identity
     from uao.storage import SQLiteStore
 
-    store = SQLiteStore(state_path)
+    from tests._support import honest_kernel_key_file
+    store = SQLiteStore(
+        state_path,
+        kernel_key_file=honest_kernel_key_file(state_path))
     try:
         kernel = Kernel(store)
         if kernel.principals.get("approver-1") is not None:
             return
         kernel.enroll_first_admin(
-            "admin-1", controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY)
+            "admin-1", controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY,
+            single_operator=True)  # T8 declared single operator
         signer = PrincipalRegistry()
         signer.register(Identity(id="admin-1", kind="human"),
                         controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY)
@@ -108,6 +112,47 @@ def enroll_approver(state_path: str) -> None:
             envelope=envelope, principal_id="approver-1", kind="human",
             controller="approver-1", key_bytes=APPROVER_PRINCIPAL_KEY,
             roles=frozenset({"approver"}))
+        # T1/T2/T4 honest setup: wrapper principals enrolled by the
+        # admin envelope, actors bound to them by owner envelope,
+        # owner key file for root-grant issuance.
+        import os as _os
+        from uao.kernel.client import (
+            principal_key_file, sign_actor_bind_envelope)
+        for _pid in ['runtime:service']:
+            _key = f"{_pid}-fixture-key-0123456789abcdef".encode()
+            _env = signer.sign(
+                "admin-1", purpose="principal_enroll",
+                payload={"principal_id": _pid, "kind": "system",
+                         "controller": "wrapper",
+                         "key_fingerprint": digest(
+                             {"key": _key.hex()})})
+            kernel.enroll_principal(
+                envelope=_env, principal_id=_pid, kind="system",
+                controller="wrapper", key_bytes=_key,
+                roles=frozenset({"runtime"}))
+            _target = principal_key_file(state_path, _pid)
+            _fd = _os.open(_target, _os.O_CREAT | _os.O_EXCL
+                           | _os.O_WRONLY, 0o600)
+            try:
+                _os.write(_fd, _key)
+            finally:
+                _os.close(_fd)
+        for _actor, _kind, _runtime in [('uao.orchestrator', 'agent', 'runtime:service'), ('company.example-ops', 'company', 'runtime:service'), ('human-1', 'human', 'runtime:service'), ('operator-1', 'human', 'runtime:service'), ('boss-1', 'human', 'runtime:service'), ('human-viewer', 'human', 'runtime:service')]:
+            kernel.bind_actor(
+                envelope=sign_actor_bind_envelope(
+                    signer=Identity(id="admin-1", kind="human"),
+                    signer_key_bytes=ADMIN_PRINCIPAL_KEY,
+                    actor_id=_actor, kind=_kind,
+                    bound_runtime_principal=_runtime),
+                actor_id=_actor, kind=_kind,
+                bound_runtime_principal=_runtime)
+        _owner_key_path = str(state_path) + ".owner.key"
+        _fd = _os.open(_owner_key_path, _os.O_CREAT | _os.O_EXCL
+                       | _os.O_WRONLY, 0o600)
+        try:
+            _os.write(_fd, ADMIN_PRINCIPAL_KEY)
+        finally:
+            _os.close(_fd)
         # Q6: embedded components activate only from a bootstrap
         # document signed by the enrolled owner+approver (distinct
         # controllers); sign it beside the state like `uao bootstrap sign`.
@@ -147,8 +192,10 @@ class RunningServer:
 
 
 def base_config(root: Path, identities, **overrides) -> ServiceConfig:
+    from tests._support import honest_kernel_key_file
     values = dict(
         state_path=str(root / "state.db"),
+        kernel_key_file=honest_kernel_key_file(root / "state.db"),
         queue_path=str(root / "queue.db"),
         host="127.0.0.1",
         port=0,
@@ -187,7 +234,9 @@ class RbacTest(unittest.TestCase):
         }
         enroll_approver(str(root / "state.db"))
         cls.running = RunningServer(base_config(
-            root, identities, cors_origins=("https://app.example",)
+            root, identities, cors_origins=("https://app.example",),
+            owner_principal_id="admin-1",
+            owner_key_file=str(root / "state.db") + ".owner.key",
         ))
         cls.port = cls.running.port
         goal = {
@@ -404,6 +453,9 @@ class HeadersAndCorsTest(unittest.TestCase):
             "operator-1": identity("operator-1", "operator"),
             "viewer-1": identity("viewer-1", "viewer"),
         }
+        # T6: service kernels require an enrolled owner+approver.
+        enroll_approver(str(root / "a" / "state.db"))
+        enroll_approver(str(root / "b" / "state.db"))
         cls.with_cors = RunningServer(base_config(
             root / "a", identities, cors_origins=("https://app.example",)
         ))
@@ -740,6 +792,7 @@ class TlsServiceTest(unittest.TestCase):
                          ssl.CERT_REQUIRED)
 
     def test_https_service_with_hsts_and_signed_request(self):
+        enroll_approver(str(self.root / "https" / "state.db"))
         running = RunningServer(self.tls_config(self.root / "https"))
         try:
             client = ssl.create_default_context(cafile=str(self.cert))

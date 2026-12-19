@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "note_ar": "سجل ادعاءات رئيسية من README/STATUS؛ كل ادعاء مرتبط باختبارات موجودة فعلًا يتحقق منها tests/test_claims_have_evidence.py. أضيفت ادعاءات Q7-Q11 في 0.5.0. source_line لقطة تقريبية وقد تنزاح مع تحرير الوثائق.",
+  "note_ar": "سجل ادعاءات رئيسية من README/STATUS؛ كل ادعاء مرتبط باختبارات موجودة فعلًا يتحقق منها tests/test_claims_have_evidence.py. أضيفت ادعاءات Q7-Q11 في 0.5.0 وT7/T9/T10 في 0.6.0. source_line لقطة تقريبية وقد تنزاح مع تحرير الوثائق.",
   "claims": [
     {
       "id": "no-effect-outside-gateway",
@@ -213,6 +213,38 @@
         "tests.test_domain_pack_proof.GeneratedDomainProofTests.test_twenty_generated_packs_inbox_plan_kernel_unchanged",
         "tests.test_domain_pack_proof.SignedPackTests.test_unsigned_and_forged_packs_refused",
         "tests.test_domain_pack_proof.SafetyEnvelopeTests.test_envelope_not_overridden_by_approval_string_or_missing"
+      ]
+    },
+    {
+      "id": "kernel-key-outside-state-dir-peercred",
+      "text_ar": "في غير المحاكى مفتاح النواة خارج مجلد الحالة والافتراضي مرفوض، وSO_PEERCRED يقارن uid بالمبدأ المسجل على Linux مع إعلان غيابه في status، ونموذج الثقة معلن kernel_fully_trusted_hmac",
+      "source_file": "README.md",
+      "source_line": 9,
+      "evidence_tests": [
+        "tests.adversarial.test_round3.Round3Tests.test_a13_kernel_key_in_state_directory_refused",
+        "tests.adversarial.test_round3.Round3Tests.test_t7_peercred_uid_mismatch_refused",
+        "tests.adversarial.test_round3.Round3Tests.test_t7_status_declares_trust_model_and_peercred"
+      ]
+    },
+    {
+      "id": "dispatch-tables-per-profile",
+      "text_ar": "جداول إرسال لكل ملف بحقول دقيقة؛ فرع approver القاموسي غائب في غير المحاكى وحقول زائدة مرفوضة، وبناء إنتاجي داخل عملية العميل مرفوض وin_process dev موسوم",
+      "source_file": "README.md",
+      "source_line": 11,
+      "evidence_tests": [
+        "tests.adversarial.test_round3.Round3Tests.test_a10_approve_approver_dict_unknown_field",
+        "tests.adversarial.test_round3.Round3Tests.test_a11_build_universal_service_in_process_refused",
+        "tests.adversarial.test_round3.Round3Tests.test_t9_unknown_field_and_in_process_dev_label"
+      ]
+    },
+    {
+      "id": "resource-template-every-operation",
+      "text_ar": "resource_template لكل عملية بما فيها القراءة أو none صريح ورفض resource مرسل حينها، وvalidate-manifest يرفض غيابه، وSTATUS مولّد بـtrust_model وapproval_independence",
+      "source_file": "README.md",
+      "source_line": 12,
+      "evidence_tests": [
+        "tests.adversarial.test_round3.Round3Tests.test_a12_read_operation_invented_resource_refused",
+        "tests.adversarial.test_round3.Round3Tests.test_t10_validate_manifest_requires_resource_template"
       ]
     }
   ]

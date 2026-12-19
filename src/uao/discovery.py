@@ -429,6 +429,9 @@ def _operation(op_id: str, name: str, *, write: bool) -> dict[str, Any]:
             "idempotency_key_required": False,
             "reversibility": "not_applicable",
             "approval": "policy_based",
+            # T10: explicit no-resource read; a reviewer binds a
+            # concrete template instead if the read touches one.
+            "resource_template": "none",
         })
     return base
 

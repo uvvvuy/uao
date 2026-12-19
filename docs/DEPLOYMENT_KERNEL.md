@@ -1,0 +1,101 @@
+# نشر عملية النواة (T7 — حراسة المفاتيح وحدود نظام التشغيل)
+
+الحد الحقيقي هو مستخدم نظام التشغيل: عملية تعمل بالمستخدم نفسه
+تقرأ ملفات المستخدم نفسه. لذلك تُنشر النواة بمستخدم نظام تشغيل
+مستقل يملك وحده مفتاح النواة وقاعدة الحالة، والأغلفة (الخدمة،
+العامل، العنقود، CLI) تتكلم معها عبر مقبس Unix بمبادئ مسجلة
+لكلٍّ منها.
+
+## التخطيط
+
+```
+/var/lib/uao/state/state.db          # مجلد الحالة (0700، مالكه uao-kernel)
+/etc/uao/kernel.key                  # مفتاح النواة (0600، مالكه uao-kernel)
+                                     # خارج مجلد الحالة إلزاميًا
+/run/uao/kernel.sock                 # مقبس النواة (0660، مجموعة uao-wrappers)
+```
+
+- على الملف غير المحاكى (`universal-service` و`bare`) ترفض
+  النواة البدء إذا كان مفتاح النواة داخل مجلد الحالة، والقيمة
+  الافتراضية `<state>.kernel.key` مرفوضة (A13). المسار يُعطى
+  صراحة: `--kernel-key-file` أو متغير البيئة
+  `UAO_KERNEL_KEY_FILE`.
+- `uao init` يرفض التهيئة بلا مسار مفتاح نواة خارج مجلد الحالة.
+- حالة قديمة مفتاحها بجوار الحالة: انقل ملف المفتاح نفسه (لا
+  تولّد مفتاحًا جديدًا؛ الصفوف الموقعة بـMAC لا تُقرأ بغيره) إلى
+  خارج مجلد الحالة، وغيّر مالكه إلى مستخدم النواة 0600، ثم
+  مرّر المسار الجديد.
+
+## التشغيل بمستخدم مستقل
+
+```sh
+# مرة واحدة: تهيئة بمالك بشري ومفتاح خارج مجلد الحالة
+sudo -u uao-kernel uao init \
+  --state /var/lib/uao/state/state.db \
+  --admin vooo --controller person-vooo \
+  --key-file /home/vooo/vooo.key \
+  --kernel-key-file /etc/uao/kernel.key
+
+# النواة وحدها، بمستخدمها، ومقبس لمجموعة الأغلفة
+sudo -u uao-kernel uao serve-kernel \
+  --state /var/lib/uao/state/state.db \
+  --profile universal-service \
+  --run-as uao-kernel \
+  --kernel-key-file /etc/uao/kernel.key \
+  --socket /run/uao/kernel.sock \
+  --socket-group uao-wrappers \
+  --principal runtime:service \
+  --principal-key /etc/uao/runtime-service.key
+```
+
+- `--run-as <os-user>`: تتحقق عملية النواة من `euid` الخاص بها
+  وترفض البدء بغير ذلك المستخدم. تحت systemd يقابل ذلك
+  `User=uao-kernel` في الوحدة، مع `serve-kernel --run-as
+  uao-kernel` تأكيدًا داخل العملية نفسها.
+- `--socket-group <group>`: المقبس 0660 لتلك المجموعة؛ بلا
+  مجموعة المقبس 0600 لمالك النواة وحده.
+- مفتاح الغلاف (`--principal-key`) ملف 0600 يملكه مستخدم
+  الغلاف، والمبدأ نفسه مسجل مسبقًا بظرف مدير
+  (`uao principal enroll --id runtime:service --kind system
+  --roles runtime ...`). لا تسجيل تلقائي ولا إنشاء مفتاح
+  تلقائي على ملف غير محاكى.
+
+## SO_PEERCRED: طبقة ثانية فوق HMAC
+
+عند تسجيل مبدأ يمكن ربطه بمستخدم نظام تشغيل:
+
+```sh
+uao principal enroll --state /var/lib/uao/state/state.db \
+  --id runtime:service --kind system --controller wrapper \
+  --key-file /etc/uao/runtime-service.key --roles runtime \
+  --os-uid "$(id -u uao-service)" \
+  --by vooo --by-key /home/vooo/vooo.key
+```
+
+`os_uid` مربوط بظرف التسجيل نفسه ومحفوظ في سجل المبدأ الموقّع
+بـMAC. على Linux تقارن النواة uid عملية الطرف من `SO_PEERCRED`
+على مقبس Unix بالمبدأ الموقّع؛ الاختلاف رفض
+(`peercred uid mismatch`). حيث لا يتوفر `SO_PEERCRED` تعلن
+`status` ذلك (`peercred: "unavailable"`)، والمبدأ ذو `os_uid`
+مسجل يُرفض بدل التظاهر بفحصه. مبدأ بلا `os_uid` مسجل يتكلم
+بظرف HMAC وحده، وحالة peercred معلنة في `status` دائمًا.
+
+## حدّ HMAC الصادق
+
+HMAC متماثل: النواة تحفظ سرّ كل إنسان ملفوفًا بمفتاح النواة،
+ومن يملك النواة ومفتاحها يستطيع التوقيع باسم أي إنسان. الاختيار
+الموثق (T7، الخيار ب) هو إبقاء HMAC مع إعلان «النواة موثوقة
+بالكامل» افتراضًا معلنًا: `status.trust_model` يساوي
+`kernel_fully_trusted_hmac` في كل حالة، والجملة الصريحة في
+`SECURITY.md`. لم يُفعَّل متحقق Ed25519 اختياري؛ ادعاؤه بلا
+تنفيذ واختبار هو الخيار الثالث الصامت الممنوع. حماية هذا الحد
+هي عزل نظام التشغيل أعلاه: مستخدم نواة مستقل، مفتاح خارج مجلد
+الحالة 0600 له وحده، ومقبس بمجموعة أغلفة، و`SO_PEERCRED` حيث
+يتوفر.
+
+## ما لا يثبته هذا
+
+- لا KMS/HSM/IdP، ولا مفاتيح عامة للبشر، ولا إنتاج موزع.
+- من يملك root على المضيف يملك النواة ومفتاحها؛ العزل هنا ضد
+  عمليات المستخدمين الآخرين والأغلفة، لا ضد مالك الجهاز.
+- الاكتمال محلي على مضيف واحد ضمن النطاق المختبر فقط.

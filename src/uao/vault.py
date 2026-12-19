@@ -39,6 +39,18 @@ from .canonical import canonical_json, digest, register_secret_value, scrub_text
 from .errors import IdentityError, SecretError, ValidationError
 from .models import Identity, utcnow
 
+
+def key_file_bytes(raw: bytes) -> bytes:
+    """Bytes of a raw key file, tolerating one trailing newline.
+
+    A raw 32-byte key may itself end in CR/LF; stripping blindly
+    would shorten and change it.  Only strip a trailing CRLF/LF
+    when what remains is still at least 32 bytes (the text-file
+    convention), otherwise keep the file bytes exactly.
+    """
+    stripped = raw.rstrip(b"\r\n")
+    return stripped if len(stripped) >= 32 else raw
+
 _PBKDF2_ITERATIONS = 240_000
 _REF_PREFIX = "secret://"
 
@@ -707,16 +719,44 @@ class IdentityKeyring:
         """
         return self.import_key(identity, key_bytes)
 
-    def export_key_bytes(self, identity_id: str) -> bytes:
-        """Kernel-internal: raw key for wrapped persistence only."""
-        return bytes(self._get(identity_id)._key)
+    # There is deliberately no public key-export method (T6/A8):
+    # a human principal's key never leaves the kernel through this
+    # API.  Persistence and verification happen without returning
+    # raw key bytes to any caller.
+    def key_matches(self, identity_id: str, candidate: bytes) -> bool:
+        """Constant-time check that ``candidate`` is the enrolled key."""
+        key = self.keys.get(identity_id)
+        if key is None:
+            return False
+        return hmac.compare_digest(key._key, bytes(candidate))
 
-    def export_key_for_vault(self, identity_id: str) -> str:
-        """Trusted bootstrap only: store this in the vault, never in a manifest."""
+    def verify_hmac(self, identity_id: str, message: bytes,
+                    signature_hex: str) -> bool:
+        """Verify an HMAC signature without exposing the key."""
+        key = self.keys.get(identity_id)
+        if key is None or key.status != "active":
+            return False
+        expected = hmac.new(
+            key._key, bytes(message), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, str(signature_hex))
+
+    def _sign_hmac(self, identity_id: str, message: bytes) -> str:
+        """Kernel-internal signing for simulated bootstrap principals.
+
+        Callers must gate this on a simulated principal in a
+        simulated kernel (see PrincipalRegistry); it is not a
+        general sign-on-behalf-of-a-human API.
+        """
         key = self._get(identity_id)
-        value = _b64(key._key)
-        register_secret_value(value)
-        return value
+        if key.status != "active":
+            raise IdentityError("signer key revoked")
+        return hmac.new(
+            key._key, bytes(message), hashlib.sha256).hexdigest()
+
+    def _persist_principal(self, store: Any,
+                           record: dict[str, Any]) -> None:
+        """Wrapped persistence of one principal row; key stays inside."""
+        store.save_principal(record, bytes(self._get(str(record["id"]))._key))
 
     def revoke(self, identity_id: str) -> None:
         with self._lock:

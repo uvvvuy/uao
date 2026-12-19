@@ -558,16 +558,43 @@ def plan_run_handler(payload: dict[str, Any], ctx: JobContext) -> dict[str, Any]
                 "tasks": [{"task_id": t["task_id"], "status": t["status"]}
                           for t in status["tasks"]],
                 "audit_chain_valid": system.audit.verify(),
-                "kernel_mode": "in_process",
+                "kernel_mode": "in_process (dev)",
             }
         finally:
             system.close()
     from .orchestrator import client_orchestrator
+    # T1: each worker is its own enrolled runtime principal; the
+    # actor must be bound to it by an owner envelope.
     kernel_process = connect_or_launch_kernel(
-        state_path, profile="universal-service")
+        state_path, profile="universal-service",
+        principal_id=f"runtime:worker-{ctx.worker_id}",
+        kernel_key_file=payload.get("kernel_key_file")
+        or os.environ.get("UAO_KERNEL_KEY_FILE") or None)
     try:
+        owner_client = None
+        owner = None
+        owner_key = None
+        owner_id = payload.get("owner_principal_id") or \
+            os.environ.get("UAO_OWNER_PRINCIPAL")
+        owner_key_file = payload.get("owner_key_file") or \
+            os.environ.get("UAO_OWNER_KEY_FILE")
+        if owner_id and owner_key_file:
+            from .kernel.client import KernelClient
+            from .models import Identity as _Identity
+            from .vault import key_file_bytes
+            owner_key = key_file_bytes(
+                Path(owner_key_file).read_bytes())
+            owner = _Identity(
+                id=str(owner_id),
+                kind=str(payload.get("owner_kind") or "human"))
+            owner_client = KernelClient(
+                socket_path=kernel_process.client.socket_path,
+                principal_id=owner.id, principal_kind=owner.kind,
+                key_bytes=owner_key)
         orchestrator = client_orchestrator(
-            kernel_process.client, simulated=False)
+            kernel_process.client, simulated=False,
+            owner_client=owner_client, owner=owner,
+            owner_key_bytes=owner_key)
         status = orchestrator.run(plan_id)
         return {
             "plan_id": plan_id,

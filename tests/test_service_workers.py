@@ -56,13 +56,17 @@ def enroll_approver(state_path: str) -> None:
     from uao.models import Identity
     from uao.storage import SQLiteStore
 
-    store = SQLiteStore(state_path)
+    from tests._support import honest_kernel_key_file
+    store = SQLiteStore(
+        state_path,
+        kernel_key_file=honest_kernel_key_file(state_path))
     try:
         kernel = Kernel(store)
         if kernel.principals.get("approver-1") is not None:
             return
         kernel.enroll_first_admin(
-            "admin-1", controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY)
+            "admin-1", controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY,
+            single_operator=True)  # T8 declared single operator
         signer = PrincipalRegistry()
         signer.register(Identity(id="admin-1", kind="human"),
                         controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY)
@@ -76,6 +80,47 @@ def enroll_approver(state_path: str) -> None:
             envelope=envelope, principal_id="approver-1", kind="human",
             controller="approver-1", key_bytes=APPROVER_PRINCIPAL_KEY,
             roles=frozenset({"approver"}))
+        # T1/T2/T4 honest setup: wrapper principals enrolled by the
+        # admin envelope, actors bound to them by owner envelope,
+        # owner key file for root-grant issuance.
+        import os as _os
+        from uao.kernel.client import (
+            principal_key_file, sign_actor_bind_envelope)
+        for _pid in ['runtime:service', 'runtime:worker-worker-a']:
+            _key = f"{_pid}-fixture-key-0123456789abcdef".encode()
+            _env = signer.sign(
+                "admin-1", purpose="principal_enroll",
+                payload={"principal_id": _pid, "kind": "system",
+                         "controller": "wrapper",
+                         "key_fingerprint": digest(
+                             {"key": _key.hex()})})
+            kernel.enroll_principal(
+                envelope=_env, principal_id=_pid, kind="system",
+                controller="wrapper", key_bytes=_key,
+                roles=frozenset({"runtime"}))
+            _target = principal_key_file(state_path, _pid)
+            _fd = _os.open(_target, _os.O_CREAT | _os.O_EXCL
+                           | _os.O_WRONLY, 0o600)
+            try:
+                _os.write(_fd, _key)
+            finally:
+                _os.close(_fd)
+        for _actor, _kind, _runtime in [('uao.orchestrator', 'agent', 'runtime:service'), ('uao.orchestrator', 'agent', 'runtime:worker-worker-a'), ('company.example-ops', 'company', 'runtime:service'), ('company.example-ops', 'company', 'runtime:worker-worker-a'), ('operator-1', 'human', 'runtime:service')]:
+            kernel.bind_actor(
+                envelope=sign_actor_bind_envelope(
+                    signer=Identity(id="admin-1", kind="human"),
+                    signer_key_bytes=ADMIN_PRINCIPAL_KEY,
+                    actor_id=_actor, kind=_kind,
+                    bound_runtime_principal=_runtime),
+                actor_id=_actor, kind=_kind,
+                bound_runtime_principal=_runtime)
+        _owner_key_path = str(state_path) + ".owner.key"
+        _fd = _os.open(_owner_key_path, _os.O_CREAT | _os.O_EXCL
+                       | _os.O_WRONLY, 0o600)
+        try:
+            _os.write(_fd, ADMIN_PRINCIPAL_KEY)
+        finally:
+            _os.close(_fd)
         # Q6: embedded components activate only from a bootstrap
         # document signed by the enrolled owner+approver (distinct
         # controllers); sign it beside the state like `uao bootstrap sign`.
@@ -110,8 +155,11 @@ class ServiceWorkersTest(unittest.TestCase):
             "company.example-ops": b"company-key-123",
             "approver-1": b"approver-key-123456",
         }
+        enroll_approver(self.state)
+        from tests._support import honest_kernel_key_file
         config = ServiceConfig(
             state_path=self.state,
+            kernel_key_file=honest_kernel_key_file(self.state),
             queue_path=self.queue_path,
             host="127.0.0.1",
             port=0,
@@ -128,8 +176,9 @@ class ServiceWorkersTest(unittest.TestCase):
                     frozenset({"approver"}),
                 ),
             },
+            owner_principal_id="admin-1",
+            owner_key_file=self.state + ".owner.key",
         )
-        enroll_approver(self.state)
         self.service = UaoService(config)
         self.server = make_server(self.service)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"

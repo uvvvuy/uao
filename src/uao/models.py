@@ -227,6 +227,156 @@ class Identity:
             raise ValidationError(f"unknown identity kind: {self.kind}")
 
 
+def root_grant_fields(
+    *,
+    subject: str,
+    operations: Any,
+    resources: Any = ("*",),
+    scopes: Any = (),
+    ttl_seconds: int = 3600,
+    max_calls: int = 100,
+    depth_remaining: int = 3,
+    context_pack_id: str = "",
+    budget_units: int = 100,
+    allow_wildcard: bool = False,
+) -> dict[str, Any]:
+    """Canonical root-grant terms (T4).
+
+    The issuer envelope signs ``root_grant_fields_digest`` over
+    exactly this mapping: every term that widens authority --
+    subject, operations, resources, scopes, ttl, call/budget caps,
+    depth, context, and the explicit wildcard consent -- is inside
+    the digest, so changing one character after signing refuses.
+    Shared by signing clients and the kernel so both canonicalise
+    identically; it confers no authority by itself.
+    """
+    def _sorted_strs(value: Any, field_name: str) -> list[str]:
+        if isinstance(value, (str, bytes)) or value is None:
+            raise ValidationError(
+                f"root grant {field_name} must be a list of strings")
+        items = [str(item) for item in value]
+        if not all(item.strip() for item in items):
+            raise ValidationError(
+                f"root grant {field_name} entries must be non-empty")
+        return sorted(set(items))
+
+    def _int(value: Any, field_name: str, *, minimum: int) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < minimum:
+            raise ValidationError(
+                f"root grant {field_name} must be an integer "
+                f">= {minimum}")
+        return value
+
+    if not isinstance(subject, str) or not subject.strip():
+        raise ValidationError("root grant subject is required")
+    if not isinstance(context_pack_id, str):
+        raise ValidationError("root grant context_pack_id must be a string")
+    if not isinstance(allow_wildcard, bool):
+        raise ValidationError("root grant allow_wildcard must be a boolean")
+    return {
+        "subject": subject,
+        "operations": _sorted_strs(operations, "operations"),
+        "resources": _sorted_strs(resources, "resources"),
+        "scopes": _sorted_strs(scopes, "scopes"),
+        "ttl_seconds": _int(ttl_seconds, "ttl_seconds", minimum=1),
+        "max_calls": _int(max_calls, "max_calls", minimum=1),
+        "depth_remaining": _int(
+            depth_remaining, "depth_remaining", minimum=0),
+        "context_pack_id": context_pack_id,
+        "budget_units": _int(budget_units, "budget_units", minimum=1),
+        "allow_wildcard": allow_wildcard,
+    }
+
+
+def root_grant_fields_digest(fields: dict[str, Any]) -> str:
+    """Digest the issuer signs (purpose ``grant_issue_root``)."""
+    return digest({"grant_issue_root_fields": fields})
+
+
+def context_pack_fields(
+    *,
+    context_id: str,
+    goal: str = "",
+    allowed_operations: Any = (),
+    allowed_resources: Any = ("*",),
+    policy_profile: str = "read_only",
+    risk_level: str = "low",
+    tenant_id: str = "tenant-local",
+    deployment_id: str = "deployment-local",
+    version: str = "1",
+    expires_at: str | None = None,
+    success_criteria: Any = (),
+) -> dict[str, Any]:
+    """Canonical context-pack terms (T3).
+
+    The owner envelope signs ``context_pack_fields_digest`` over
+    exactly this mapping and the kernel stores it MAC-signed; an
+    ``execute`` message then carries only ``context_id`` and the
+    kernel loads these terms from its own registry.  A caller-built
+    inline context is never authority.  Shared by signing clients
+    and the kernel so both canonicalise identically.
+    """
+    def _strs(value: Any, field_name: str, *, sort: bool) -> list[str]:
+        if isinstance(value, (str, bytes)) or value is None:
+            raise ValidationError(
+                f"context pack {field_name} must be a list of strings")
+        items = [str(item) for item in value]
+        if not all(item.strip() for item in items):
+            raise ValidationError(
+                f"context pack {field_name} entries must be non-empty")
+        return sorted(set(items)) if sort else items
+
+    def _text(value: Any, field_name: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValidationError(f"context pack {field_name} is required")
+        return value
+
+    if policy_profile not in {"read_only", "approved_write"}:
+        raise ValidationError(
+            f"unknown context policy profile: {policy_profile!r}")
+    if expires_at is not None:
+        if not isinstance(expires_at, str):
+            raise ValidationError(
+                "context pack expires_at must be ISO-8601 or null")
+        try:
+            parsed = datetime.fromisoformat(
+                expires_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValidationError(
+                "context pack expires_at must be ISO-8601") from None
+        if parsed.tzinfo is None:
+            raise ValidationError(
+                "context pack expires_at must carry a timezone")
+    operations = _strs(
+        allowed_operations, "allowed_operations", sort=True)
+    if not operations:
+        raise ValidationError(
+            "context pack must allow at least one operation")
+    if not isinstance(goal, str):
+        raise ValidationError("context pack goal must be a string")
+    return {
+        "id": _text(context_id, "id"),
+        "goal": goal,
+        "allowed_operations": operations,
+        "allowed_resources": _strs(
+            allowed_resources, "allowed_resources", sort=False),
+        "policy_profile": policy_profile,
+        "risk_level": _text(risk_level, "risk_level"),
+        "tenant_id": _text(tenant_id, "tenant_id"),
+        "deployment_id": _text(deployment_id, "deployment_id"),
+        "version": _text(version, "version"),
+        "expires_at": expires_at,
+        "success_criteria": _strs(
+            success_criteria, "success_criteria", sort=False),
+    }
+
+
+def context_pack_fields_digest(fields: dict[str, Any]) -> str:
+    """Digest the owner signs (purpose ``context_register``)."""
+    return digest({"context_register_fields": fields})
+
+
 @dataclass(frozen=True)
 class Provider:
     id: str
@@ -253,7 +403,10 @@ class Operation:
     data_classes: tuple[str, ...] = ()
     # Universal capability contract (P2/P5/P8): the kernel assumes
     # nothing the operation did not declare.
-    resource_template: str = ""  # e.g. "notes/{note_id}"; derived, not supplied
+    # e.g. "notes/{note_id}" (derived, not supplied), or the explicit
+    # "none" for a read operation with no resource (T10): the caller
+    # then sends no resource at all and the kernel binds "none".
+    resource_template: str = "none"
     effect_class: str = ""  # read|idempotent_keyed|non_idempotent|compensable|irreversible|physical
     outcome_probe: str = ""  # READ_ONLY operation id answering "did it happen?"
     input_schema: dict[str, Any] | None = None
@@ -299,15 +452,30 @@ class Operation:
             raise ValidationError(
                 f"effect_class={self.effect_class!r} contradicts "
                 f"side_effect={self.side_effect.value!r}")
-        # The resource touched must be the resource authorised (R7):
-        # a non-read operation without a resource_template would fall
-        # back to a caller-supplied resource string.  Refuse it here,
-        # which also refuses it at registry enable and inbox test.
-        if self.effect_class != "read" and not self.resource_template.strip():
+        # The resource touched must be the resource authorised
+        # (R7/T10): every operation, reads included, declares a
+        # resource_template -- a concrete template the kernel derives
+        # the resource from, or the explicit "none" for a read with
+        # no resource (the caller then sends no resource).  An empty
+        # template would fall back to a caller-supplied resource
+        # string (S10: policy matching the attacker's phrase), and
+        # "none" on a write would unbind the resource touched.
+        # Refuse both here, which also refuses them at registry
+        # enable and inbox test.
+        if not isinstance(self.resource_template, str) \
+                or not self.resource_template.strip():
             raise ValidationError(
-                "non-read operations require a resource_template; "
-                "a caller-supplied resource is never accepted for writes")
-        if self.resource_template and (
+                "every operation requires a resource_template "
+                "(a concrete template, or explicit 'none' for a "
+                "read with no resource); a caller-supplied resource "
+                "is never accepted")
+        if self.effect_class != "read" \
+                and self.resource_template.strip() == "none":
+            raise ValidationError(
+                "non-read operations require a concrete "
+                "resource_template; 'none' is only for reads with "
+                "no resource")
+        if self.resource_template.strip() != "none" and (
                 "*" in self.resource_template
                 or "\\" in self.resource_template
                 or ".." in self.resource_template.split("/")):
@@ -322,10 +490,13 @@ class Operation:
     def derive_resource(self, arguments: dict[str, Any]) -> str | None:
         """Resource computed by the kernel from arguments (C3).
 
-        Returns None when the operation declares no template.  Template
-        placeholders are simple argument paths; every substituted value
-        is normalised so ``..`` or embedded ``/`` cannot escape.
+        The explicit ``"none"`` template derives the bound resource
+        ``"none"`` (T10).  Template placeholders are simple argument
+        paths; every substituted value is normalised so ``..`` or
+        embedded ``/`` cannot escape.
         """
+        if self.resource_template.strip() == "none":
+            return "none"
         if not self.resource_template:
             return None
         def substitute(match: "re.Match[str]") -> str:

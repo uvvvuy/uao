@@ -424,6 +424,10 @@ class Orchestrator:
         approval_provider: Callable[[str, str], Any] | None = None,
         approval_mode: str = "human",
         store: Any | None = None,
+        root_grant_issuer: Callable[[dict[str, Any]], dict[str, Any]]
+        | None = None,
+        context_registrar: Callable[[dict[str, Any]], dict[str, Any]]
+        | None = None,
     ) -> None:
         # No automatic approver in production (C1): a provider is only
         # honoured in explicitly simulated reference/test systems.
@@ -441,6 +445,38 @@ class Orchestrator:
         self.approver = approver
         self.approval_provider = approval_provider
         self.store = store
+        # T4: root grants are issued by a human owner envelope via
+        # this callable (owner transport), never by the runtime
+        # wrapper asserting an issuer.  Simulated systems pass a
+        # labelled simulated issuer; without one, a plan that needs
+        # a fresh root grant fails closed.
+        self.root_grant_issuer = root_grant_issuer
+        if self.root_grant_issuer is None and (
+                approval_mode == "simulated"
+                or getattr(kernel_client, "simulated", False) is True):
+            # Labelled simulated issuer: the simulated kernel audits
+            # grant.issued_simulated and a non-simulated kernel
+            # refuses envelope-less root grants outright.
+            def _simulated_issue(fields: dict[str, Any]) -> dict[str, Any]:
+                return self.kernel.call("grant_issue_root", {
+                    **fields,
+                    "simulated_issuer": _identity_record(self.owner)})["grant"]
+            self.root_grant_issuer = _simulated_issue
+        # T3: context packs are registered in the kernel by an
+        # owner envelope (this callable, owner transport), never
+        # sent inline with execute.  Simulated systems use the
+        # labelled simulated registration; without a registrar a
+        # non-simulated task fails closed before execution.
+        self.context_registrar = context_registrar
+        if self.context_registrar is None and (
+                approval_mode == "simulated"
+                or getattr(kernel_client, "simulated", False) is True):
+            def _simulated_register(
+                    fields: dict[str, Any]) -> dict[str, Any]:
+                return self.kernel.call("context_register", {
+                    "fields": fields})
+            self.context_registrar = _simulated_register
+        self._registered_contexts: set[str] = set()
         self._lock = threading.RLock()
         self._resource_locks: dict[str, threading.Lock] = {}
         self._active = 0
@@ -646,15 +682,31 @@ class Orchestrator:
         if not specs:
             raise OrchestrationError("no catalog operation is available for this plan")
         operations = frozenset(spec.operation_key for spec in specs)
-        resource_set = {task.resource for task in plan.tasks} | {
-            str(task.compensation.get("resource", task.resource))
-            for task in plan.tasks if task.compensation}
+        # T10: root resources are the effective resources derived
+        # from each candidate spec's resource_template ("none" for
+        # no-resource operations) — never the caller task label,
+        # which would widen the grant beyond the bound resource.
+        resource_set: set[str] = set()
         for task in plan.tasks:
-            for spec in specs:
-                if spec.discovery_tag == task.capability:
+            matched = [spec for spec in specs
+                       if spec.discovery_tag == task.capability]
+            if not matched:
+                resource_set.add(task.resource)
+            for spec in matched:
+                resource_set.add(self._effective_resource(
+                    spec, task.arguments, task.resource))
+            if task.compensation:
+                comp = task.compensation
+                comp_spec = self.catalog.specs.get(
+                    f"{comp.get('component_id')}:"
+                    f"{comp.get('operation_id')}")
+                if comp_spec is not None:
                     resource_set.add(self._effective_resource(
-                        spec, task.arguments, task.resource))
-                    break
+                        comp_spec, dict(comp.get("arguments") or {}),
+                        str(comp.get("resource", task.resource))))
+                else:
+                    resource_set.add(str(
+                        comp.get("resource", task.resource)))
         resources = tuple(sorted(resource_set))
         estimated_calls = 0
         estimated_budget = 0
@@ -676,16 +728,24 @@ class Orchestrator:
         if plan.max_cost_units is not None:
             budget_units = min(budget_units, max(max_calls, int(math.ceil(plan.max_cost_units))))
         ttl = int(min(86400, max(3600, plan.max_seconds or 3600)))
-        grant = self.kernel.call("grant_issue_root", {
-            "issuer": _identity_record(self.owner),
+        fields = {
             "subject": self.actor.id,
             "operations": sorted(operations), "resources": list(resources),
             "scopes": sorted({scope for spec in specs
                               for scope in spec.required_scopes}),
             "ttl_seconds": ttl, "max_calls": max_calls,
             "depth_remaining": 2,
+            "context_pack_id": "",
             "budget_units": max(1, budget_units),
-        })["grant"]
+            "allow_wildcard": False,
+        }
+        if self.root_grant_issuer is None:
+            raise OrchestrationError(
+                "root grant requires a human owner issuer envelope "
+                "(T4): configure an owner issuer for this runtime or "
+                "pre-issue a root grant and set plan.root_grant_id; "
+                "the runtime wrapper cannot issue root grants")
+        grant = self.root_grant_issuer(fields)
         plan.root_grant_id = grant["id"]
         self._save_plan(plan)
         return grant
@@ -870,9 +930,9 @@ class Orchestrator:
             f"chose {chosen.reason}"
             + (f" over {alternatives}" if alternatives else " (only candidate)")
         )
-        self.kernel.call("audit_append", {
-            "event_type": "orchestrator.selection",
-            "actor": self.actor.id,
+        # T5: external note only; actor is the signing wrapper.
+        self.kernel.call("audit_note", {
+            "event_type": "external.orchestrator.selection",
             "subject": chosen.operation_key,
             "payload": {
                 "plan_id": plan.id,
@@ -885,9 +945,16 @@ class Orchestrator:
     def _effective_resource(self, spec: AdapterSpec,
                             arguments: dict[str, Any],
                             fallback: str) -> str:
-        """Kernel-derived resource wins over the plan's label (R7)."""
+        """Kernel-derived resource wins over the plan's label (R7).
+
+        T10: an explicit "none" template binds resource "none";
+        the plan's label is never sent as a resource for it.
+        """
         component = self.registry.get(spec.component_id, spec.version)
         operation = component.operation(spec.operation_id) if component else None
+        if operation is not None \
+                and operation.resource_template.strip() == "none":
+            return "none"
         if operation is not None and operation.resource_template:
             try:
                 derived = operation.derive_resource(arguments)
@@ -896,6 +963,29 @@ class Orchestrator:
             if derived:
                 return derived
         return fallback
+
+    def _register_context(self, context: ContextPack) -> str:
+        """Register the task context pack in the kernel (T3).
+
+        Returns the context_id execute will carry.  Registration is
+        an owner act; the runtime wrapper cannot mint its own
+        context, so without an owner registrar this fails closed.
+        """
+        if context.id in self._registered_contexts:
+            return context.id
+        if self.context_registrar is None:
+            raise OrchestrationError(
+                "context registration requires a human owner "
+                "envelope (T3): configure an owner context registrar "
+                "for this runtime; execute accepts a registered "
+                "context_id only, never an inline context")
+        result = self.context_registrar(_context_record(context))
+        context_id = str(result.get("context_id") or context.id)
+        if context_id != context.id:
+            raise OrchestrationError(
+                "context registrar returned a different context_id")
+        self._registered_contexts.add(context_id)
+        return context_id
 
     def _approval_for(
         self, *, context: ContextPack, spec: AdapterSpec, arguments: dict[str, Any],
@@ -918,8 +1008,8 @@ class Orchestrator:
                 "idempotency_key": idempotency_key})["has_attempt"]:
             return None  # replay path; kernel decides before approval
         digest = self.kernel.call("action_digest", {
-            "actor": _identity_record(self.actor),
-            "context": _context_record(context),
+            "actor_id": self.actor.id,
+            "context_id": self._register_context(context),
             "component_id": spec.component_id,
             "operation_id": spec.operation_id,
             "resource": resource, "arguments": arguments,
@@ -934,7 +1024,7 @@ class Orchestrator:
             return approval["id"]
         if approval is None:
             approval = self.kernel.call("approval_request", {
-                "action_digest": digest, "requested_by": self.actor.id,
+                "action_digest": digest, "actor_id": self.actor.id,
                 "summary": f"Orchestrated {spec.operation_key} on {resource}",
             })["approval"]
         # A configured approver identity alone is not approval: the
@@ -1006,6 +1096,7 @@ class Orchestrator:
             risk_level="medium" if spec.side_effect is not SideEffect.READ_ONLY else "low",
             success_criteria=(f"environment:{task.environment}",),
         )
+        context_id = self._register_context(context)
         approval_id = self._approval_for(
             context=context, spec=spec, arguments=arguments,
             resource=resource, idempotency_key=idempotency_key,
@@ -1023,15 +1114,16 @@ class Orchestrator:
             "scopes": sorted(spec.required_scopes),
             "ttl_seconds": child_ttl, "max_calls": 1,
             "budget_units": budget_units,
-            "context_pack_id": context.id})["grant"]
+            "context_pack_id": context_id})["grant"]
         result = self.kernel.call("execute", {
-            "actor": _identity_record(self.actor),
-            "context": _context_record(context),
+            "actor_id": self.actor.id,
+            "context_id": context_id,
             "grant_id": child["id"],
             "component_id": component_id,
             "operation_id": operation_id,
             "arguments": arguments,
-            "resource": resource,
+            # T10: "none" operations receive no resource field value.
+            "resource": None if resource == "none" else resource,
             "idempotency_key": idempotency_key,
             "approval_id": approval_id,
             "budget_cost": max(1, int(math.ceil(spec.cost_units))),
@@ -1355,9 +1447,8 @@ class Orchestrator:
             state.status = "compensated"
             state.result = {**(state.result or {}), "compensation": redact(result)}
             self._save_state(state)
-            self.kernel.call("audit_append", {
-                "event_type": "orchestrator.compensation",
-                "actor": self.actor.id,
+            self.kernel.call("audit_note", {
+                "event_type": "external.orchestrator.compensation",
                 "subject": spec.operation_key,
                 "payload": {
                     "plan_id": plan.id,
@@ -1403,13 +1494,83 @@ class Orchestrator:
         return run_workflow
 
 
+def owner_root_grant_issuer(owner_client: Any, *, owner: Identity,
+                            owner_key_bytes: bytes):
+    """Root-grant issuer: owner transport + owner envelope (T4).
+
+    The owner key is supplied explicitly by the operator who runs
+    this process; holding it here is a declared delegation, and
+    every grant is signed over its exact fields and audited by the
+    kernel as issued by that owner.
+    """
+    from .kernel.client import sign_root_grant_envelope
+
+    def issue(fields: dict[str, Any]) -> dict[str, Any]:
+        envelope = sign_root_grant_envelope(
+            issuer=owner, issuer_key_bytes=owner_key_bytes,
+            fields=fields)
+        return owner_client.call("grant_issue_root", {
+            **fields, "issuer_envelope": envelope})["grant"]
+
+    return issue
+
+
+def owner_context_registrar(owner_client: Any, *, owner: Identity,
+                            owner_key_bytes: bytes):
+    """Context registrar: owner transport + owner envelope (T3).
+
+    Holding the owner key here is the same declared operator
+    delegation as owner_root_grant_issuer; every pack is signed
+    over its exact fields and audited by the kernel.
+    """
+    from .kernel.client import sign_context_register_envelope
+
+    def register(fields: dict[str, Any]) -> dict[str, Any]:
+        envelope = sign_context_register_envelope(
+            owner=owner, owner_key_bytes=owner_key_bytes,
+            fields=fields)
+        return owner_client.call("context_register", {
+            "fields": fields, "envelope": envelope})
+
+    return register
+
+
+def simulated_context_registrar(client: Any):
+    """Labelled simulated context registration (demo/reference)."""
+    def register(fields: dict[str, Any]) -> dict[str, Any]:
+        return client.call("context_register", {"fields": fields})
+
+    return register
+
+
+def simulated_root_grant_issuer(client: Any, *, owner: Identity):
+    """Labelled simulated issuer for demo/reference systems only.
+
+    The simulated kernel audits these as grant.issued_simulated;
+    a non-simulated kernel refuses envelope-less root grants.
+    """
+    def issue(fields: dict[str, Any]) -> dict[str, Any]:
+        return client.call("grant_issue_root", {
+            **fields,
+            "simulated_issuer": {"id": owner.id, "kind": owner.kind}})["grant"]
+
+    return issue
+
+
 def client_orchestrator(client: Any, *, simulated: bool = False,
-                        actor: Identity | None = None) -> Orchestrator:
+                        actor: Identity | None = None,
+                        owner_client: Any | None = None,
+                        owner: Identity | None = None,
+                        owner_key_bytes: bytes | None = None,
+                        ) -> Orchestrator:
     """Build a client-side Orchestrator against a kernel process.
 
     Catalog/registry are metadata replicas fetched from the kernel;
     plans persist through the kernel record store; execution and
-    authority go through signed KernelClient messages only.
+    authority go through signed KernelClient messages only.  Root
+    grants need an owner issuer (owner_client + owner key) on a
+    non-simulated profile; simulated systems use the labelled
+    simulated issuer.
     """
     from .catalog import catalog_view, registry_replica
     from .kernel.client import KernelRecordStore
@@ -1418,17 +1579,31 @@ def client_orchestrator(client: Any, *, simulated: bool = False,
     catalog_payload = client.call("catalog", {})
     registry = registry_replica(catalog_payload)
     catalog = catalog_view(client, catalog_payload, registry)
-    owner = Identity(id=info["owner"]["id"], kind=info["owner"]["kind"])
+    info_owner = Identity(id=info["owner"]["id"], kind=info["owner"]["kind"])
     approver = Identity(id=info["approver"]["id"], kind=info["approver"]["kind"])
+    if simulated:
+        issuer = simulated_root_grant_issuer(client, owner=info_owner)
+        registrar = simulated_context_registrar(client)
+    elif owner_client is not None and owner is not None \
+            and owner_key_bytes is not None:
+        issuer = owner_root_grant_issuer(
+            owner_client, owner=owner, owner_key_bytes=owner_key_bytes)
+        registrar = owner_context_registrar(
+            owner_client, owner=owner, owner_key_bytes=owner_key_bytes)
+    else:
+        issuer = None
+        registrar = None
     return Orchestrator(
         kernel_client=client,
         registry=registry,
         catalog=catalog,
-        owner=owner,
+        owner=owner or info_owner,
         actor=actor or Identity(id=info["actor"]["id"], kind=info["actor"]["kind"]),
         approver=approver,
         approval_provider=(
             (lambda _operation, _digest: approver) if simulated else None),
         approval_mode="simulated" if simulated else "human",
         store=KernelRecordStore(client),
+        root_grant_issuer=issuer,
+        context_registrar=registrar,
     )

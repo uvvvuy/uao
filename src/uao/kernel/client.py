@@ -6,6 +6,18 @@ holds handlers, secrets, adapters, and authority tables.  The client
 never passes a callable and never imports gateway/security/kernel
 core -- enforced by an AST test over every client file.
 
+T1: there is no single "kernel client" principal.  Every wrapper is
+its own enrolled principal with an RPC role read from the kernel's
+MAC-signed registry: ``runtime:service``, ``runtime:worker-<id>``,
+``runtime:cluster-<node>``, ``cli:<user>``, and the simulated
+``runtime:demo`` / ``runtime:reference``.  On a non-simulated
+profile a missing wrapper key file is never auto-created and the
+wrapper is never auto-enrolled: an admin enrolls it first
+(``uao principal enroll --id runtime:service --kind system
+--roles runtime --key-file <0600 file> --by <admin> --by-key
+<admin key file>``).  Simulated profiles keep the labelled
+auto-enrollment of their wrapper principal.
+
 In-process use (tests/reference) is a separate, explicitly simulated
 arrangement (kernel_host.InProcessKernelClient); production entry
 points launch or connect to a kernel subprocess unless
@@ -27,19 +39,32 @@ from typing import Any
 
 from ..errors import (
     ApprovalError, AuthorizationError, BudgetExceeded, IdentityError,
-    LifecycleError, OrchestrationError, PolicyDenied, RegistryError,
+    LifecycleError, NoOwnerEnrolled, OrchestrationError, PolicyDenied,
+    RegistryError,
     StorageError, UAOError, UnknownOutcomeBlocked, UnknownOutcomeError,
     ValidationError,
 )
-from ..models import Identity
-from ..vault import IdentityKeyring
+from ..models import (
+    Identity, context_pack_fields, context_pack_fields_digest,
+    root_grant_fields, root_grant_fields_digest)
+from ..vault import IdentityKeyring, key_file_bytes
 
 _MAX_FRAME = 4_194_304
-CLIENT_PRINCIPAL_ID = "uao.kernel-client"
+# T1: default wrapper principal per profile.  Callers that are a
+# distinct wrapper (worker, cluster node, CLI user, owner) pass
+# their own principal_id; nobody speaks as a generic kernel client.
+PROFILE_PRINCIPALS = {
+    "demo": "runtime:demo",
+    "universal-reference": "runtime:reference",
+    "universal-service": "runtime:service",
+    "bare": "cli:local",
+}
+SIMULATED_PROFILES = frozenset({"demo", "universal-reference"})
 _ERROR_TYPES: dict[str, type[Exception]] = {
     cls.__name__: cls for cls in (
         ApprovalError, AuthorizationError, BudgetExceeded, IdentityError,
-        LifecycleError, OrchestrationError, PolicyDenied, RegistryError,
+        LifecycleError, NoOwnerEnrolled, OrchestrationError, PolicyDenied,
+        RegistryError,
         StorageError, UnknownOutcomeBlocked, UnknownOutcomeError,
         ValidationError, UAOError)
 }
@@ -61,6 +86,7 @@ class KernelClient:
     """Signed-envelope client for a kernel process over a Unix socket."""
 
     kernel_mode = "process"
+    simulated = False
 
     def __init__(self, *, socket_path: str | Path, principal_id: str,
                  principal_kind: str = "system",
@@ -105,9 +131,15 @@ class KernelClient:
 
     def approve(self, approval_id: str, *, envelope: dict[str, Any] | None = None,
                 approver: dict[str, Any] | None = None) -> dict[str, Any]:
-        return self.call("approve", {
-            "approval_id": approval_id, "envelope": envelope,
-            "approver": approver})
+        # T9: dispatch tables are exact-field; send only the field
+        # actually used.  "approver" exists only in simulated
+        # profile tables (A10), so never send it as null.
+        payload: dict[str, Any] = {"approval_id": approval_id}
+        if envelope is not None:
+            payload["envelope"] = envelope
+        if approver is not None:
+            payload["approver"] = approver
+        return self.call("approve", payload)
 
     def reject(self, approval_id: str, *, envelope: dict[str, Any]) -> dict[str, Any]:
         return self.call("reject", {
@@ -115,6 +147,75 @@ class KernelClient:
 
     def reconcile(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return self.call("reconcile", {"case_id": case_id, **payload})
+
+
+def sign_root_grant_envelope(
+    *, issuer: Identity, issuer_key_bytes: bytes,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    """Owner envelope over the digest of every root-grant field (T4).
+
+    Signing side only: the issuer's own key produces the envelope;
+    the kernel verifies it against its registry and recomputes the
+    digest from the message fields, so any changed term refuses.
+    """
+    canonical = root_grant_fields(**fields)
+    keyring = IdentityKeyring()
+    keyring.load_signing_key(issuer, issuer_key_bytes)
+    return keyring.sign(
+        signer=issuer, purpose="grant_issue_root",
+        payload={"grant_fields_digest": root_grant_fields_digest(canonical)})
+
+
+def sign_actor_bind_envelope(
+    *, signer: Identity, signer_key_bytes: bytes,
+    actor_id: str, kind: str, bound_runtime_principal: str,
+    org_id: str = "", tenant_id: str = "tenant-local",
+    deployment_id: str = "deployment-local",
+    expires_at: str | None = None,
+) -> dict[str, Any]:
+    """Owner/self envelope binding an actor to a runtime principal (T2)."""
+    from .actor_bindings import actor_bind_payload
+
+    keyring = IdentityKeyring()
+    keyring.load_signing_key(signer, signer_key_bytes)
+    return keyring.sign(
+        signer=signer, purpose="actor_bind",
+        payload=actor_bind_payload(
+            actor_id=actor_id, kind=kind,
+            bound_runtime_principal=bound_runtime_principal,
+            org_id=org_id, tenant_id=tenant_id,
+            deployment_id=deployment_id, expires_at=expires_at))
+
+
+def sign_context_register_envelope(
+    *, owner: Identity, owner_key_bytes: bytes,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    """Owner envelope over the digest of every context field (T3).
+
+    Signing side only: the owner's own key produces the envelope;
+    the kernel verifies it against its registry and recomputes the
+    digest, so any changed context term refuses.
+    """
+    canonical = context_pack_fields(
+        context_id=str(fields.get("id", "")),
+        goal=fields.get("goal", ""),
+        allowed_operations=fields.get("allowed_operations", ()),
+        allowed_resources=fields.get("allowed_resources", ("*",)),
+        policy_profile=str(fields.get("policy_profile", "read_only")),
+        risk_level=str(fields.get("risk_level", "low")),
+        tenant_id=str(fields.get("tenant_id", "tenant-local")),
+        deployment_id=str(fields.get("deployment_id", "deployment-local")),
+        version=str(fields.get("version", "1")),
+        expires_at=fields.get("expires_at"),
+        success_criteria=fields.get("success_criteria", ()))
+    keyring = IdentityKeyring()
+    keyring.load_signing_key(owner, owner_key_bytes)
+    return keyring.sign(
+        signer=owner, purpose="context_register",
+        payload={"context_digest":
+                 context_pack_fields_digest(canonical)})
 
 
 class KernelRecordStore:
@@ -134,16 +235,50 @@ class KernelRecordStore:
         self.client.call("record_save", {"table": table, "record": record})
 
 
-def _client_key_file(state_path: str | Path) -> Path:
-    return Path(str(state_path) + ".kernel-client.key")
+def principal_key_file(state_path: str | Path, principal_id: str) -> Path:
+    """Default 0600 key file for one wrapper principal (T1)."""
+    slug = "".join(
+        ch if ch.isalnum() or ch in "._-" else "-"
+        for ch in principal_id)
+    return Path(str(state_path) + f".{slug}.key")
 
 
-def _load_or_create_client_key(state_path: str | Path) -> bytes:
-    key_path = _client_key_file(state_path)
+def _enroll_instructions(principal_id: str, key_path: Path) -> str:
+    return (
+        f"wrapper principal {principal_id!r} has no enrolled key file "
+        f"at {key_path}; enroll it first with an admin envelope: "
+        f"'uao principal enroll --id {principal_id} --kind system "
+        f"--controller <controller> --roles runtime "
+        f"--key-file {key_path} --by <admin> --by-key <admin key "
+        "file>' (generate the key file yourself, 0600, >=32 bytes). "
+        "No client key is auto-created and no wrapper is "
+        "auto-enrolled on a non-simulated profile")
+
+
+def _load_client_key(
+    state_path: str | Path, principal_id: str, *,
+    key_file: str | Path | None = None, simulated: bool = False,
+) -> tuple[bytes, Path]:
+    """Load a wrapper key; create it only on simulated profiles (T1/A14)."""
+    key_path = Path(key_file) if key_file is not None else \
+        principal_key_file(state_path, principal_id)
     if key_path.exists():
         if key_path.is_symlink():
-            raise IdentityError("refusing symlinked kernel client key file")
-        return key_path.read_bytes()
+            raise IdentityError(
+                f"refusing symlinked wrapper key file: {key_path}")
+        if key_path.stat().st_mode & 0o077:
+            raise IdentityError(
+                f"wrapper key file {key_path} must have 0600 permissions")
+        key = key_file_bytes(key_path.read_bytes())
+        if len(key) < 32:
+            raise IdentityError(
+                f"wrapper key file {key_path} must contain >= 32 bytes")
+        return key, key_path
+    if not simulated:
+        raise IdentityError(_enroll_instructions(principal_id, key_path))
+    # Simulated profile only (demo/reference, labelled): the wrapper
+    # key is generated locally and the kernel auto-enrolls the
+    # wrapper principal as a simulated principal.
     key_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
@@ -151,7 +286,7 @@ def _load_or_create_client_key(state_path: str | Path) -> bytes:
         os.write(fd, key)
     finally:
         os.close(fd)
-    return key
+    return key, key_path
 
 
 class KernelProcess:
@@ -188,44 +323,105 @@ def kernel_socket_path(state_path: str | Path) -> Path:
     return Path(str(state_path) + ".kernel.sock")
 
 
-def connect_kernel(state_path: str | Path) -> KernelClient | None:
-    """Connect to an already-running kernel for this state, if any."""
+def connect_kernel(
+    state_path: str | Path, *, principal_id: str | None = None,
+    principal_kind: str = "system",
+    key_file: str | Path | None = None,
+    key_bytes: bytes | None = None,
+    simulated: bool = False,
+) -> KernelClient | None:
+    """Connect to an already-running kernel for this state, if any.
+
+    A missing wrapper key file on a non-simulated profile raises
+    with enrollment instructions instead of auto-creating one
+    (T1/A14); ``None`` means only "no kernel socket is live".
+    """
     socket_path = kernel_socket_path(state_path)
     if not socket_path.exists():
         return None
-    key = _load_or_create_client_key(state_path)
+    principal_id = principal_id or "cli:local"
+    if key_bytes is None:
+        key_bytes, _path = _load_client_key(
+            state_path, principal_id, key_file=key_file,
+            simulated=simulated)
     client = KernelClient(
-        socket_path=socket_path, principal_id=CLIENT_PRINCIPAL_ID,
-        key_bytes=key)
+        socket_path=socket_path, principal_id=principal_id,
+        principal_kind=principal_kind, key_bytes=key_bytes)
     try:
         client.status()
+    except IdentityError as exc:
+        if "peercred" in str(exc):
+            raise
+        return None
     except Exception:
         return None
     return client
 
 
-def launch_kernel(state_path: str | Path, *, profile: str,
-                  timeout_seconds: float = 60.0) -> KernelProcess:
-    """Launch a kernel subprocess for ``profile`` and wait until ready."""
+def launch_kernel(
+    state_path: str | Path, *, profile: str,
+    timeout_seconds: float = 60.0,
+    principal_id: str | None = None,
+    principal_kind: str = "system",
+    key_file: str | Path | None = None,
+    key_bytes: bytes | None = None,
+    kernel_key_file: str | Path | None = None,
+) -> KernelProcess:
+    """Launch a kernel subprocess for ``profile`` and wait until ready.
+
+    The launching wrapper speaks as its own enrolled principal
+    (T1); on a non-simulated profile its key file must already
+    exist and the principal must already be enrolled by an admin.
+    """
     state = Path(state_path).expanduser()
     state.parent.mkdir(parents=True, exist_ok=True)
     socket_path = kernel_socket_path(state)
-    key = _load_or_create_client_key(state)
+    principal_id = principal_id or PROFILE_PRINCIPALS.get(
+        profile, "cli:local")
+    simulated = profile in SIMULATED_PROFILES
+    key_path = Path(key_file) if key_file is not None else \
+        principal_key_file(state, principal_id)
+    if simulated and key_bytes is None:
+        key_bytes, key_path = _load_client_key(
+            state, principal_id, key_file=key_file, simulated=True)
     env = dict(os.environ)
     env.pop("UAO_IN_PROCESS_KERNEL", None)
+    if kernel_key_file is not None:
+        # T7: explicit kernel key custody outside the state dir.
+        env["UAO_KERNEL_KEY_FILE"] = str(kernel_key_file)
     src = Path(__file__).resolve().parents[2]
     env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
     process = subprocess.Popen(
         [sys.executable, "-m", "uao.kernel.server",
          "--state", str(state), "--profile", profile,
          "--socket", str(socket_path),
-         "--client-id", CLIENT_PRINCIPAL_ID,
-         "--client-key-file", str(_client_key_file(state))],
+         "--client-id", principal_id,
+         "--client-kind", principal_kind,
+         "--client-key-file", str(key_path)]
+        + (["--kernel-key-file", str(kernel_key_file)]
+           if kernel_key_file is not None else []),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
         text=True)
+    if key_bytes is None:
+        # Load after spawn: a fresh state must report the kernel's
+        # NoOwnerEnrolled, and a missing wrapper key the kernel's
+        # enroll instructions -- whichever the kernel hits first.
+        try:
+            key_bytes, key_path = _load_client_key(
+                state, principal_id, key_file=key_file,
+                simulated=simulated)
+        except IdentityError:
+            try:
+                output, _ = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                raise
+            raise IdentityError(
+                f"kernel process exited ({process.returncode}): "
+                f"{(output or '')[-2000:]}") from None
     client = KernelClient(
-        socket_path=socket_path, principal_id=CLIENT_PRINCIPAL_ID,
-        key_bytes=key)
+        socket_path=socket_path, principal_id=principal_id,
+        principal_kind=principal_kind, key_bytes=key_bytes)
     deadline = time.time() + timeout_seconds
     last_error: Exception | None = None
     while time.time() < deadline:
@@ -242,16 +438,42 @@ def launch_kernel(state_path: str | Path, *, profile: str,
                 return KernelProcess(client, process, str(socket_path))
             last_error = IdentityError(
                 f"kernel profile mismatch: {status.get('profile')!r}")
-        except Exception as exc:  # not ready yet
+        except UAOError as exc:
+            # A typed refusal from the live kernel (peercred uid
+            # mismatch, unknown field, role denied) will not heal
+            # by waiting; surface it now instead of timing out.
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+            if process.stdout is not None:
+                process.stdout.close()
+            raise IdentityError(
+                f"kernel refused the launching principal: {exc}"
+            ) from exc
+        except Exception as exc:  # not ready yet (socket absent)
             last_error = exc
         time.sleep(0.05)
     process.terminate()
     raise IdentityError(f"kernel process did not become ready: {last_error}")
 
 
-def connect_or_launch_kernel(state_path: str | Path, *,
-                             profile: str) -> KernelProcess:
-    existing = connect_kernel(state_path)
+def connect_or_launch_kernel(
+    state_path: str | Path, *, profile: str,
+    principal_id: str | None = None,
+    principal_kind: str = "system",
+    key_file: str | Path | None = None,
+    key_bytes: bytes | None = None,
+    kernel_key_file: str | Path | None = None,
+) -> KernelProcess:
+    principal_id = principal_id or PROFILE_PRINCIPALS.get(
+        profile, "cli:local")
+    existing = connect_kernel(
+        state_path, principal_id=principal_id,
+        principal_kind=principal_kind, key_file=key_file,
+        key_bytes=key_bytes, simulated=profile in SIMULATED_PROFILES)
     if existing is not None:
         status = existing.status()
         if status.get("profile") == profile:
@@ -259,4 +481,7 @@ def connect_or_launch_kernel(state_path: str | Path, *,
         raise IdentityError(
             f"a kernel with profile {status.get('profile')!r} already "
             f"owns this state; refusing to start {profile!r} beside it")
-    return launch_kernel(state_path, profile=profile)
+    return launch_kernel(
+        state_path, profile=profile, principal_id=principal_id,
+        principal_kind=principal_kind, key_file=key_file,
+        key_bytes=key_bytes, kernel_key_file=kernel_key_file)

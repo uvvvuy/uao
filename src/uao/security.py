@@ -249,8 +249,14 @@ class DelegationAuthority:
         context_pack_id: str = "",
         budget_units: int = 100,
     ) -> DelegationGrant:
-        if not isinstance(issuer, Identity) or issuer.kind not in {"user", "human", "system"}:
-            raise AuthorizationError("only a user/human/system authority may issue a root grant")
+        # T4: no machine is a root of authority.  A system principal
+        # can never issue a root grant, even if an admin enrolled it
+        # with the owner role; the issuer is a human/user owner whose
+        # envelope the kernel verified over the grant fields.
+        if not isinstance(issuer, Identity) or issuer.kind not in {"user", "human"}:
+            raise AuthorizationError(
+                "only a human/user owner may issue a root grant; "
+                "a system principal is never a root issuer")
         if not _valid_positive_int(ttl_seconds) or not _valid_positive_int(max_calls) \
                 or not isinstance(depth_remaining, int) or isinstance(depth_remaining, bool) \
                 or depth_remaining < 0 or not _valid_positive_int(budget_units):
@@ -562,6 +568,10 @@ class Approval:
     approver: str | None = None
     approvers: tuple[str, ...] = ()
     required_approvals: int = 1
+    # T8: declared independence of this approval -- "quorum",
+    # "single_operator" (one operator; SoD not achieved), or
+    # "simulated".  Never silently upgraded.
+    approval_independence: str = "quorum"
     status: str = "pending"  # pending | approved | consumed | rejected
     created_at: datetime = field(default_factory=utcnow)
     consumed_at: datetime | None = None
@@ -573,8 +583,11 @@ class ApprovalStore:
     Production path (Q1/R1): ``approve(approval_id, envelope=...)`` only.
     The envelope is verified against the kernel's own principal
     registry, bound to approval_id + action_digest, and separation of
-    duties compares controllers, not just ids.  No caller-supplied
-    actor object is ever authority.
+    duties compares enrollment roots, not controller names (T8): two
+    approvers one sole admin enrolled are one operator.  In a
+    declared single_operator deployment approvals still work but
+    carry ``approval_independence: "single_operator"``.  No
+    caller-supplied actor object is ever authority.
 
     ``approver=Identity`` exists only for explicitly simulated stores
     (demo/reference scenario, honestly labelled); it is refused in
@@ -611,6 +624,7 @@ class ApprovalStore:
             summary=scrub_text(summary),
             expires_at=utcnow() + timedelta(seconds=ttl_seconds),
             required_approvals=required_approvals,
+            approval_independence=self._independence(),
         )
         if self.store is not None:
             self.store.save_approval(approval)
@@ -640,22 +654,26 @@ class ApprovalStore:
             )
             if approver_id in existing:
                 raise ApprovalError("dual approval requires a different second approver")
-            # Separation of duties by controller (Q2): a second approver
-            # under the same controller as an existing approver, or as
-            # the requester, is not an independent human.
-            if controller:
+            # Separation of duties by enrollment root (T8): an
+            # approver one sole admin enrolled, approving beside
+            # another person that same sole admin enrolled (or the
+            # admin themselves), is not an independent human --
+            # whatever controller names were written.  A declared
+            # single_operator deployment labels the approval
+            # instead of pretending independence.
+            if self._independence() == "quorum":
                 for other_id in existing:
-                    other = self._controller_of(other_id)
-                    if other and other == controller:
+                    if not self._roots_independent(approver_id, other_id):
                         raise ApprovalError(
-                            "separation of duties: approvers share controller "
-                            f"{controller!r}; distinct controllers required")
-                requester_controller = self._controller_of(
-                    approval.requested_by)
-                if requester_controller and requester_controller == controller:
+                            "separation of duties: approvers share an "
+                            "enrollment root; independent approvers "
+                            "required (quorum-enrolled or founding)")
+                if self._is_registered(approval.requested_by) and \
+                        not self._roots_independent(
+                            approver_id, approval.requested_by):
                     raise ApprovalError(
-                        "separation of duties: approver shares controller "
-                        f"{controller!r} with the requester")
+                        "separation of duties: approver shares an "
+                        "enrollment root with the requester")
             snapshot = (approval.approver, approval.approvers, approval.status)
             approval.approvers = (*existing, approver_id)
             approval.approver = approver_id
@@ -672,11 +690,24 @@ class ApprovalStore:
                 raise
         return approval
 
-    def _controller_of(self, principal_id: str) -> str:
-        if self.principals is None:
-            return ""
-        record = self.principals.records.get(principal_id)
-        return record.controller if record is not None else ""
+    def _independence(self) -> str:
+        if self.simulated:
+            return "simulated"
+        if self.principals is not None and hasattr(
+                self.principals, "approval_independence"):
+            return str(self.principals.approval_independence())
+        return "quorum"
+
+    def _is_registered(self, principal_id: str) -> bool:
+        return bool(
+            self.principals is not None
+            and self.principals.records.get(principal_id) is not None)
+
+    def _roots_independent(self, a_id: str, b_id: str) -> bool:
+        if self.principals is None or not hasattr(
+                self.principals, "roots_independent"):
+            return a_id != b_id
+        return bool(self.principals.roots_independent(a_id, b_id))
 
     def _verify_envelope(self, approval: Approval,
                          envelope: dict[str, Any]) -> tuple[str, str]:
@@ -756,14 +787,18 @@ class ApprovalStore:
                 raise ApprovalError(
                     "approval lacks the required distinct human approver(s)"
                 )
-            # Distinct controllers, rechecked at consumption time: two
-            # approver ids under one controller never satisfy dual.
-            controllers = [self._controller_of(a) for a in approvers]
-            known = [c for c in controllers if c]
-            if len(known) != len(set(known)):
-                raise ApprovalError(
-                    "approval approvers share a controller; "
-                    "distinct controllers required")
+            # Independent roots, rechecked at consumption time: two
+            # approver ids one sole admin enrolled never satisfy
+            # dual approval in a quorum deployment (T8).
+            if self._independence() == "quorum":
+                approver_list = sorted(approvers)
+                for index, a_id in enumerate(approver_list):
+                    for b_id in approver_list[index + 1:]:
+                        if not self._roots_independent(a_id, b_id):
+                            raise ApprovalError(
+                                "approval approvers share an "
+                                "enrollment root; independent "
+                                "approvers required")
             snapshot = (approval.status, approval.consumed_at)
             approval.status = "consumed"
             approval.consumed_at = utcnow()

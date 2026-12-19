@@ -98,6 +98,14 @@ def generated_block(root: Path, release_path: Path) -> str:
     mutations = hardening.get("mutations")
     survived = hardening.get("mutations_survived")
     head = git_head(root)
+    # T10: trust_model + approval_independence are generated from
+    # the release report, never hand-written; a report without
+    # them cannot generate STATUS.
+    for field_name in ("trust_model", "approval_independence"):
+        if not report.get(field_name):
+            raise SystemExit(
+                f"gen-status: release.json has no {field_name}; "
+                "rerun release-check. Nothing written.")
     lines = [
         BEGIN,
         "## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)",
@@ -115,6 +123,8 @@ def generated_block(root: Path, release_path: Path) -> str:
            if isinstance(mutations, int) and isinstance(survived, int)
            else "غير مسجلة في release.json"),
         f"- نطاق الفحص: {report.get('scope', 'غير مسجل')}",
+        f"- trust_model: {report['trust_model']}",
+        f"- approval_independence: {report['approval_independence']}",
     ]
     if head:
         lines.append(f"- git HEAD: {head}")

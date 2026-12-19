@@ -23,13 +23,18 @@ sys.path.insert(0, str(ROOT / "src"))
 
 def existing_tests() -> set[str]:
     found: set[str] = set()
-    for path in sorted((ROOT / "tests").glob("test_*.py")):
+    # Top-level plus adversarial/invariants suites: round-3 claims
+    # cite adversarial tests by their full module path.
+    paths = sorted((ROOT / "tests").rglob("test_*.py"))
+    for path in paths:
+        module = ".".join(
+            path.relative_to(ROOT).with_suffix("").parts)
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 for item in node.body:
                     if isinstance(item, ast.FunctionDef) and item.name.startswith("test_"):
-                        found.add(f"tests.{path.stem}.{node.name}.{item.name}")
+                        found.add(f"{module}.{node.name}.{item.name}")
     return found
 
 
@@ -85,6 +90,8 @@ class GenStatusTests(unittest.TestCase):
             "version": uao.__version__,
             "generated_at": "2026-12-19T00:00:00+00:00",
             "scope": "local-single-host",
+            "trust_model": "kernel_fully_trusted_hmac",
+            "approval_independence": "quorum",
             "stages": [
                 {"name": "unit_tests", "ok": True,
                  "report": {"ok": True, "tests_run": 4242}},
@@ -138,6 +145,9 @@ class GenStatusTests(unittest.TestCase):
             self.assertIn("نص يدوي يبقى.", text)
             self.assertIn("4242", text)  # Ran N from the report, not AST
             self.assertIn("mutations=25, survived=0", text)
+            self.assertIn(
+                "trust_model: kernel_fully_trusted_hmac", text)
+            self.assertIn("approval_independence: quorum", text)
             current = self.run_gen("--check", "--status", str(status),
                                    "--release", str(release))
             self.assertEqual(current.returncode, 0,

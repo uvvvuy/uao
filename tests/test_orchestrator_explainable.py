@@ -95,7 +95,7 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(task["selected_operation"], "tool.good:execute")
         self.assertIn("chose tool.good:execute", task["selection_reason"])
         self.assertIn("tool.poor:execute", task["selection_reason"])
-        events = [e for e in audit.events if e.event_type == "orchestrator.selection"]
+        events = [e for e in audit.events if e.event_type == "external.orchestrator.selection"]
         self.assertEqual(len(events), 1)
         payload = events[0].payload
         self.assertEqual(payload["chosen"]["operation_key"], "tool.good:execute")
@@ -124,7 +124,9 @@ class AuthoritySubsetTests(unittest.TestCase):
         root = authority.grants[plan.root_grant_id]
         self.assertEqual(root.issuer, "owner")
         self.assertEqual(root.operations, frozenset({"tool.a:execute"}))
-        self.assertEqual(root.resources, ("tasks/t",))
+        # T10: the operation declares resource_template "none";
+        # the caller task label is not a grant resource.
+        self.assertEqual(root.resources, ("none",))
         children = [g for g in authority.grants.values() if g.parent_grant_id]
         self.assertTrue(children)
         for child in children:
@@ -226,7 +228,7 @@ class SagaTests(unittest.TestCase):
              "c": "compensated", "d": "failed"},
         )
         events = [e for e in audit.events
-                  if e.event_type == "orchestrator.compensation"]
+                  if e.event_type == "external.orchestrator.compensation"]
         self.assertEqual([e.payload["task_id"] for e in events], ["c", "b", "a"])
         self.assertEqual(
             [e.payload["reverse_order_position"] for e in events], [0, 1, 2]

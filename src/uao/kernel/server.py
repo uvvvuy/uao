@@ -4,12 +4,22 @@ The server builds its own Kernel and hosted profile system inside
 this process (handlers/adapters/secrets loaded kernel-side from the
 verified signed bootstrap set and ENABLED components).  No executor
 or callable is injected from outside.  Every request is a signed
-envelope from an enrolled principal with the kernel_client (or
-admin) role; unsigned, unknown, or wrongly-signed requests are
-refused.  Messages: execute, approve, reconcile, status, plus the
-coordinator messages the orchestrator/service/workers need
-(approvals, grants, catalog, inbox, records) -- all signed, all
-dispatched inside the kernel.
+envelope from an enrolled wrapper principal (runtime:service,
+runtime:worker-<id>, runtime:cluster-<node>, cli:<user>, owner,
+approver, observer); the kernel dispatch authorises each message
+by the signer's RPC role from its MAC-signed registry (T1).
+Unsigned, unknown, wrongly-signed, or wrong-role requests are
+refused.  External callers cannot append kernel audit events (T5).
+
+T7 (key custody): a non-simulated profile refuses to serve when
+the kernel key sits inside the state directory (the default
+``<state>.kernel.key`` is refused, A13); the key must live outside
+it, ideally owned by a dedicated OS user (``serve-kernel
+--run-as``, docs/DEPLOYMENT_KERNEL.md).  On Linux the peer uid
+from SO_PEERCRED is compared with the signing principal's
+registered ``os_uid`` as a second layer over HMAC; where
+SO_PEERCRED is unavailable, status declares it and a principal
+with a registered uid is refused rather than pretended-checked.
 """
 
 from __future__ import annotations
@@ -17,26 +27,116 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import socketserver
+import struct
+import sys
 import threading
 from pathlib import Path
 from typing import Any
 
-from ..errors import IdentityError, ValidationError
+from ..errors import (
+    IdentityError, NoOwnerEnrolled, StorageError, ValidationError)
+from ..vault import key_file_bytes
 from .client import KernelClient, in_process_kernel_requested
 
 _MESSAGES = {
     "execute", "approve", "reject", "reconcile", "status",
     "approval_request", "approvals", "action_digest", "has_attempt",
     "grant_issue_root", "grant_issue_child", "grant_status",
-    "audit_append", "catalog", "outcome_record", "human_tasks",
+    "audit_note", "catalog", "outcome_record", "human_tasks",
     "records_load", "record_save", "demo_info", "universal_info",
     "inbox_scan", "inbox_stage", "inbox_status", "enroll",
+    "principal_revoke", "actor_bind", "context_register",
 }
 _MAX_FRAME = 4_194_304
 
 __all__ = ["KernelServer", "KernelClient", "in_process_kernel_requested",
-           "main"]
+           "main", "peercred_available", "check_peercred"]
+
+
+def peercred_available() -> bool:
+    """SO_PEERCRED exists on Linux Unix sockets; nowhere else here."""
+    return sys.platform.startswith("linux") and hasattr(
+        socket, "SO_PEERCRED")
+
+
+def _peer_uid(connection: socket.socket) -> int | None:
+    """Peer process uid via SO_PEERCRED (Linux ucred: pid, uid, gid)."""
+    if not peercred_available():
+        return None
+    try:
+        raw = connection.getsockopt(
+            socket.SOL_SOCKET, socket.SO_PEERCRED,
+            struct.calcsize("iII"))
+        _pid, uid, _gid = struct.unpack("iII", raw)
+        return int(uid)
+    except OSError:
+        return None
+
+
+def check_peercred(record: Any, peer_uid: int | None) -> None:
+    """T7 second layer: peer uid must equal the registered os_uid.
+
+    No registered uid: the HMAC envelope alone speaks (status
+    declares the peercred state).  Registered uid but no peer
+    credential available: refuse -- never pretend it was checked.
+    """
+    registered = getattr(record, "os_uid", None)
+    if registered is None:
+        return
+    if peer_uid is None:
+        raise IdentityError(
+            f"peercred unavailable: principal {record.id!r} has a "
+            f"registered os_uid {registered} but SO_PEERCRED is "
+            "not available on this platform/transport; refusing "
+            "rather than pretending the uid was checked")
+    if peer_uid != registered:
+        raise IdentityError(
+            f"peercred uid mismatch: principal {record.id!r} is "
+            f"registered for os_uid {registered} but the socket "
+            f"peer runs as uid {peer_uid} (SO_PEERCRED)")
+
+
+def assert_kernel_key_outside_state_dir(host: Any) -> None:
+    """T7/A13: non-simulated kernel key outside the state directory."""
+    store = host.store or getattr(host.kernel, "store", None)
+    if store is None:
+        return
+    key_file = getattr(store, "kernel_key_file", None)
+    if key_file is None:
+        return  # explicit key bytes: custody is the operator's act
+    state_dir = Path(store.path).expanduser().resolve().parent
+    key_path = Path(key_file).expanduser().resolve()
+    if key_path.parent == state_dir or state_dir in key_path.parents:
+        raise IdentityError(
+            f"kernel key {key_path} is inside the state directory "
+            f"{state_dir}; on a non-simulated profile the kernel "
+            "key must live outside the state directory (the "
+            "default <state>.kernel.key is refused). Move the key "
+            "file outside the state directory, owned 0600 by the "
+            "kernel OS user, and point UAO_KERNEL_KEY_FILE or "
+            "--kernel-key-file at it (docs/DEPLOYMENT_KERNEL.md)")
+
+
+def assert_run_as(run_as: str | None) -> None:
+    """serve-kernel --run-as: this process must be that OS user."""
+    if not run_as:
+        return
+    import pwd
+    try:
+        expected = pwd.getpwnam(run_as).pw_uid
+    except KeyError:
+        raise IdentityError(
+            f"--run-as user {run_as!r} does not exist on this host"
+        ) from None
+    if os.geteuid() != expected:
+        raise IdentityError(
+            f"kernel must run as OS user {run_as!r} (uid "
+            f"{expected}) but this process runs as euid "
+            f"{os.geteuid()}; start it as that user (systemd "
+            "User=, sudo -u, or su) so only it can read the "
+            "kernel key and state (docs/DEPLOYMENT_KERNEL.md)")
 
 
 class KernelServer:
@@ -46,23 +146,75 @@ class KernelServer:
                  state_path: str | Path | None = None,
                  profile: str = "bare",
                  client_principal_id: str | None = None,
-                 client_key_bytes: bytes | None = None) -> None:
+                 client_principal_kind: str = "system",
+                 client_key_bytes: bytes | None = None,
+                 client_key_file: str | Path | None = None,
+                 kernel_key_file: str | Path | None = None,
+                 run_as: str | None = None,
+                 socket_group: str | None = None) -> None:
         # Composition root is kernel-side (kernel_host); imported here
         # so kernel core modules stay free of outer-layer imports.
-        from ..kernel_host import build_hosted_system, enroll_kernel_client
+        from ..kernel_host import build_hosted_system, enroll_wrapper_principal
+        assert_run_as(run_as)
         self.socket_path = Path(socket_path)
         self._close_done = threading.Event()
         self.profile = profile
-        self.host = build_hosted_system(state_path, profile=profile)
+        self.socket_group = socket_group
+        self.host = build_hosted_system(
+            state_path, profile=profile,
+            kernel_key_file=kernel_key_file)
+        self.host.peercred_available = peercred_available()
         self.kernel = self.host.kernel
+        if (profile in {"bare", "universal-service"}
+                and not self.kernel.simulated
+                and not self.kernel.principals.has_real_owner()):
+            # T6: serving a non-simulated profile with no enrolled
+            # owner fails closed.  'uao init' builds bare directly
+            # (no server) to create that owner.
+            self.host.close()
+            raise NoOwnerEnrolled(
+                "NoOwnerEnrolled: no enrolled owner on a "
+                "non-simulated profile; run 'uao init' with a key "
+                "you generated, enroll an approver, and sign "
+                "bootstrap with 'uao bootstrap sign --key-file'")
+        if profile in {"bare", "universal-service"} \
+                and not self.kernel.simulated:
+            # T7/A13, after the owner check so a fresh state still
+            # reports NoOwnerEnrolled first.
+            try:
+                assert_kernel_key_outside_state_dir(self.host)
+            except IdentityError:
+                self.host.close()
+                raise
+        if client_key_bytes is None and client_key_file is not None:
+            # T1/A14: never auto-create a wrapper key; the owner
+            # check above runs first so a fresh state reports
+            # NoOwnerEnrolled, not a missing wrapper key.
+            key_path = Path(client_key_file)
+            if not key_path.is_file():
+                self.host.close()
+                raise IdentityError(
+                    f"wrapper principal {client_principal_id!r} key "
+                    f"file missing: {key_path}; enroll the wrapper "
+                    "with an admin envelope first (no auto-created "
+                    "client key on a non-simulated profile)")
+            if key_path.is_symlink() or (key_path.stat().st_mode & 0o077):
+                self.host.close()
+                raise IdentityError(
+                    "wrapper key file must be 0600, not a symlink")
+            client_key_bytes = key_file_bytes(key_path.read_bytes())
         if client_principal_id is not None and client_key_bytes is not None:
-            enroll_kernel_client(
+            # T1: verify the enrolled wrapper; auto-enrollment is
+            # simulated-profile only, inside enroll_wrapper_principal.
+            enroll_wrapper_principal(
                 self.host, principal_id=client_principal_id,
+                principal_kind=client_principal_kind,
                 key_bytes=client_key_bytes)
         self._server: socketserver.UnixStreamServer | None = None
         self._thread: threading.Thread | None = None
 
-    def handle(self, envelope: dict[str, Any]) -> dict[str, Any]:
+    def handle(self, envelope: dict[str, Any], *,
+               peer_uid: int | None = None) -> dict[str, Any]:
         if not isinstance(envelope, dict):
             raise IdentityError("kernel request envelope is malformed")
         payload_peek = envelope.get("payload") or {}
@@ -71,9 +223,10 @@ class KernelServer:
             raise ValidationError(f"unknown kernel message: {message!r}")
         principal, payload = self.kernel.principals.verify(
             envelope, purpose=f"kernel_{message}")
-        if not ({"kernel_client", "admin"} & set(principal.roles)):
-            raise IdentityError(
-                f"principal {principal.id} lacks the kernel_client role")
+        # T7: SO_PEERCRED uid vs the signer's registered os_uid.
+        check_peercred(principal, peer_uid)
+        # T1: dispatch checks the signer's RPC role for this
+        # message against RPC_ROLES; transport alone is no role.
         from ..kernel_host import dispatch
         result = dispatch(self.host, principal.id, message, payload)
         return {"ok": True, "result": result}
@@ -91,7 +244,9 @@ class KernelServer:
                     return
                 try:
                     envelope = json.loads(raw.decode("utf-8"))
-                    reply = outer.handle(envelope)
+                    reply = outer.handle(
+                        envelope,
+                        peer_uid=_peer_uid(self.connection))
                 except Exception as exc:  # fail closed, typed error only
                     reply = {"ok": False,
                              "error_type": type(exc).__name__,
@@ -104,7 +259,15 @@ class KernelServer:
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         self._server = socketserver.UnixStreamServer(
             str(self.socket_path), Handler)
-        os.chmod(self.socket_path, 0o600)
+        if self.socket_group:
+            # Deployment: wrappers reach the socket through group
+            # membership; the kernel user alone owns key + state.
+            import grp
+            os.chown(self.socket_path, -1,
+                     grp.getgrnam(self.socket_group).gr_gid)
+            os.chmod(self.socket_path, 0o660)
+        else:
+            os.chmod(self.socket_path, 0o600)
         if block:
             try:
                 self._server.serve_forever()
@@ -137,27 +300,85 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True)
     parser.add_argument("--profile", default="bare")
     parser.add_argument("--socket", required=True)
-    parser.add_argument("--client-id", default="uao.kernel-client")
+    parser.add_argument("--client-id", default="cli:local")
+    parser.add_argument("--client-kind", default="system")
     parser.add_argument("--client-key-file", required=False)
+    parser.add_argument("--kernel-key-file",
+                        help="kernel key file outside the state "
+                             "directory (T7, non-simulated)")
+    parser.add_argument("--run-as",
+                        help="OS user this kernel process must run "
+                             "as (T7 deployment)")
+    parser.add_argument("--socket-group",
+                        help="group granted socket access (0660)")
+    parser.add_argument("--init-os-uid", type=int,
+                        help="registered OS uid for the first admin")
     parser.add_argument("--init-admin", help="enroll first admin and exit")
     parser.add_argument("--init-controller")
     parser.add_argument("--init-key-file")
     parser.add_argument("--init-kind", default="human")
+    parser.add_argument("--init-single-operator", action="store_true",
+                        help="declare single_operator deployment (T8)")
+    parser.add_argument("--init-quorum-k", type=int, default=2)
+    parser.add_argument("--init-founding-admin",
+                        help="second founding admin id (quorum init)")
+    parser.add_argument("--init-founding-controller")
+    parser.add_argument("--init-founding-key-file")
+    parser.add_argument("--init-founding-kind", default="human")
     args = parser.parse_args(argv)
+    # T9/A11: this process is the kernel process; only server
+    # startup sets the marker build_hosted_system requires for
+    # non-simulated profiles.
+    from ..kernel_host import mark_kernel_process
+    mark_kernel_process()
     if args.init_admin:
         # First-admin creation is a kernel-side bootstrap act; the CLI
         # client never builds a Kernel in its own process.
         from ..kernel_host import build_hosted_system
         from ..kernel.principals import key_fingerprint
-        key_bytes = Path(args.init_key_file).read_bytes().rstrip(b"\r\n")
-        host = build_hosted_system(args.state, profile="bare")
+        key_bytes = key_file_bytes(
+            Path(args.init_key_file).read_bytes())
+        host = build_hosted_system(
+            args.state, profile="bare",
+            kernel_key_file=args.kernel_key_file)
         try:
+            founding = []
+            if args.init_founding_admin:
+                founding.append({
+                    "id": args.init_founding_admin,
+                    "kind": args.init_founding_kind,
+                    "controller": args.init_founding_controller,
+                    "key_bytes": key_file_bytes(Path(
+                        args.init_founding_key_file).read_bytes())})
             record = host.kernel.enroll_first_admin(
                 args.init_admin, kind=args.init_kind,
-                controller=args.init_controller, key_bytes=key_bytes)
+                controller=args.init_controller, key_bytes=key_bytes,
+                single_operator=args.init_single_operator,
+                quorum_k=args.init_quorum_k,
+                founding_admins=founding, os_uid=args.init_os_uid)
             print(json.dumps({
                 "valid": True, "admin": record.id,
                 "controller": record.controller,
+                "deployment_mode":
+                    host.kernel.principals.deployment_mode,
+                "quorum_k": host.kernel.principals.quorum_k,
+                "approval_independence":
+                    host.kernel.principals.approval_independence(),
+                "sod_warning_ar":
+                    host.kernel.principals.sod_warning_ar(),
+                "founding_admins": [item["id"] for item in founding],
+                "independent_admins": sum(
+                    1 for item in
+                    host.kernel.principals.records.values()
+                    if host.kernel.principals.is_independent_admin(item)),
+                "quorum_ready": (
+                    host.kernel.principals.deployment_mode
+                    == "single_operator" or sum(
+                        1 for item in
+                        host.kernel.principals.records.values()
+                        if host.kernel.principals.is_independent_admin(
+                            item))
+                    >= host.kernel.principals.quorum_k),
                 "key_fingerprint": key_fingerprint(key_bytes)[:24],
                 "kernel_key_fingerprint":
                     host.store.kernel_key_fingerprint if host.store else None,
@@ -166,13 +387,21 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             host.close()
         return 0
-    key_path = Path(args.client_key_file)
-    if key_path.is_symlink() or (key_path.stat().st_mode & 0o077):
-        raise IdentityError("kernel client key file must be 0600, not a symlink")
-    server = KernelServer(
-        socket_path=args.socket, state_path=args.state,
-        profile=args.profile, client_principal_id=args.client_id,
-        client_key_bytes=key_path.read_bytes())
+    try:
+        server = KernelServer(
+            socket_path=args.socket, state_path=args.state,
+            profile=args.profile, client_principal_id=args.client_id,
+            client_principal_kind=args.client_kind,
+            client_key_file=args.client_key_file,
+            kernel_key_file=args.kernel_key_file,
+            run_as=args.run_as, socket_group=args.socket_group)
+    except (NoOwnerEnrolled, IdentityError, StorageError) as exc:
+        # Explicit fail-closed startup error, no traceback noise.
+        import sys as _sys
+        print(json.dumps({
+            "valid": False, "error_type": type(exc).__name__,
+            "error": str(exc)}), file=_sys.stderr, flush=True)
+        return 1
     print(json.dumps({"kernel_ready": True, "profile": args.profile,
                       "kernel_mode": "process"}), flush=True)
     # SIGTERM must flush the audit anchor (store close), or a later

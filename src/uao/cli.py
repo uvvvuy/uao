@@ -32,7 +32,8 @@ from .schema_validation import load_contract_schemas, validate_contract
 from .storage import SQLiteStore
 from .ops import backup_state, gate_report, health_report, restore_state
 from .planner import GoalPlanner, GoalSpec
-from .vault import IdentityKeyring, SecretBroker, load_key_material
+from .vault import (
+    IdentityKeyring, SecretBroker, key_file_bytes, load_key_material)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INBOX = PROJECT_ROOT / "capabilities" / "inbox"
@@ -72,19 +73,44 @@ def _read_identity_key_file(path: str) -> bytes:
     info = os.stat(path)
     if stat.S_IMODE(info.st_mode) & 0o077:
         raise UAOError(f"key file {path} must have 0600 permissions")
-    key = Path(path).read_bytes().rstrip(b"\r\n")
+    key = key_file_bytes(Path(path).read_bytes())
     if len(key) < 32:
         raise UAOError("identity key file must contain at least 32 bytes")
     return key
 
 
-def _kernel_for(state: str, profile: str = "bare") -> Any:
-    """Connect to the kernel owning this state, or launch one (Q5)."""
-    from .kernel.client import KernelProcess, connect_kernel, launch_kernel
-    existing = connect_kernel(state)
+def _kernel_for(state: str, profile: str = "bare", *,
+                principal_id: str | None = None,
+                principal_kind: str = "system",
+                key_file: str | None = None,
+                kernel_key_file: str | None = None) -> Any:
+    """Connect to the kernel owning this state, or launch one (Q5).
+
+    T1: the CLI speaks as its own enrolled principal -- the human
+    whose key file the command carries, or cli:local by default.
+    A missing key file on a non-simulated profile fails with
+    enrollment instructions; nothing is auto-created.
+    """
+    from .kernel.client import (
+        KernelProcess, connect_kernel, kernel_socket_path, launch_kernel,
+    )
+    existing = connect_kernel(
+        state, principal_id=principal_id,
+        principal_kind=principal_kind, key_file=key_file,
+        simulated=profile in {"demo", "universal-reference"})
     if existing is not None:
         return KernelProcess(existing, None, existing.socket_path)
-    return launch_kernel(state, profile=profile)
+    if kernel_socket_path(state).exists():
+        raise UAOError(
+            "a kernel already owns this state but principal "
+            f"{principal_id or 'cli:local'!r} could not authenticate "
+            "to it; enroll that wrapper principal with an admin "
+            "envelope or pass the enrolled principal's key file")
+    return launch_kernel(
+        state, profile=profile, principal_id=principal_id,
+        principal_kind=principal_kind, key_file=key_file,
+        kernel_key_file=kernel_key_file or os.environ.get(
+            "UAO_KERNEL_KEY_FILE") or None)
 
 
 def _sign_envelope(actor: Identity, key_bytes: bytes, purpose: str,
@@ -105,6 +131,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     status = sub.add_parser("status", help="show durable state without opening a writer")
     status.add_argument("--state", required=True, help="SQLite state path")
+    status.add_argument("--profile",
+                        help="ask the kernel process for this profile "
+                             "(e.g. universal-service) instead of the "
+                             "read-only store summary; a non-simulated "
+                             "profile without an enrolled owner fails "
+                             "NoOwnerEnrolled")
+    status.add_argument("--principal", default="cli:local")
+    status.add_argument("--principal-key")
+    status.add_argument("--kernel-key-file",
+                        help="kernel key file outside the state "
+                             "directory (T7)")
 
     init = sub.add_parser(
         "init", help="initialise state + kernel key + first admin (once)")
@@ -116,6 +153,29 @@ def main(argv: list[str] | None = None) -> int:
                       help="admin identity key file (0600, >=32 bytes)")
     init.add_argument("--admin-kind", default="human",
                       choices=("human", "user"))
+    init.add_argument(
+        "--single-operator", action="store_true",
+        help="declare single_operator deployment (T8): one operator "
+             "may enroll sensitive roles, labelled everywhere; "
+             "default is quorum k=2")
+    init.add_argument("--quorum-k", type=int, default=2,
+                      help="independent admins required for "
+                           "sensitive-role enrollment (default 2)")
+    init.add_argument("--founding-admin",
+                      help="second founding admin id (quorum init)")
+    init.add_argument("--founding-controller")
+    init.add_argument("--founding-key-file",
+                      help="second founding admin key file (0600)")
+    init.add_argument("--founding-kind", default="human",
+                      choices=("human", "user"))
+    init.add_argument("--kernel-key-file",
+                      help="where the kernel key lives, outside the "
+                           "state directory (T7/A13); or set "
+                           "UAO_KERNEL_KEY_FILE. The default "
+                           "<state>.kernel.key is refused")
+    init.add_argument("--os-uid", type=int,
+                      help="registered OS uid for the first admin "
+                           "(SO_PEERCRED second layer, T7)")
 
     principal = sub.add_parser(
         "principal", help="enroll principals with a signed admin envelope")
@@ -137,6 +197,28 @@ def main(argv: list[str] | None = None) -> int:
     enroll.add_argument("--by-key", required=True,
                         help="admin key file (0600) signing the enrollment")
     enroll.add_argument("--by-kind", default="human",
+                        choices=("human", "user"))
+    enroll.add_argument(
+        "--also-by", action="append", default=[],
+        help="additional independent admin signing the same "
+             "enrollment (quorum, T8); repeatable")
+    enroll.add_argument(
+        "--also-by-key", action="append", default=[],
+        help="key file for each --also-by admin, in order")
+    enroll.add_argument("--also-by-kind", default="human",
+                        choices=("human", "user"))
+    enroll.add_argument("--os-uid", type=int,
+                        help="registered OS uid for this principal "
+                             "(SO_PEERCRED check, T7); bound by the "
+                             "enrollment envelope")
+    revoke = principal_sub.add_parser(
+        "revoke", help="إبطال فاعل بظرف مدير موقّع")
+    revoke.add_argument("--state", required=True)
+    revoke.add_argument("--id", dest="principal_id", required=True)
+    revoke.add_argument("--by", required=True, help="enrolled admin id")
+    revoke.add_argument("--by-key", required=True,
+                        help="admin key file (0600) signing the revocation")
+    revoke.add_argument("--by-kind", default="human",
                         choices=("human", "user"))
 
     migrate = sub.add_parser(
@@ -191,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     capabilities.add_argument("--state", help="مسار SQLite اختياري")
     capabilities.add_argument("--json", action="store_true", help="إخراج JSON")
+    capabilities.add_argument("--principal", default="cli:local",
+                              help="مبدأ CLI المسجّل المتكلم باسمك")
+    capabilities.add_argument("--principal-key",
+                              help="ملف مفتاح مبدأ CLI (0600)")
 
     plan_demo = sub.add_parser(
         "plan-demo",
@@ -228,7 +314,9 @@ def main(argv: list[str] | None = None) -> int:
     scan = sub.add_parser("scan-inbox", help="discover inbox manifests and quarantine them")
     scan.add_argument("--inbox", default=str(DEFAULT_INBOX))
     scan.add_argument("--state", help="optional SQLite state path for durable quarantine")
-    scan.add_argument("--submitted-by", default="inbox", help="identity submitting the manifests")
+    scan.add_argument("--submitted-by", help="must equal the signing CLI principal")
+    scan.add_argument("--principal", default="cli:local")
+    scan.add_argument("--principal-key")
 
     inbox = sub.add_parser(
         "inbox",
@@ -239,12 +327,17 @@ def main(argv: list[str] | None = None) -> int:
     inbox_scan = inbox_sub.add_parser("scan", help="اكتشاف القدرات وحجرها دون تنفيذها")
     inbox_scan.add_argument("--inbox", default=str(DEFAULT_INBOX))
     inbox_scan.add_argument("--state", required=True, help="SQLite state path")
-    inbox_scan.add_argument("--submitted-by", required=True, help="هوية مقدّم القدرة")
+    inbox_scan.add_argument("--submitted-by",
+                            help="يجب أن يساوي مبدأ CLI الموقّع")
+    inbox_scan.add_argument("--principal", default="cli:local")
+    inbox_scan.add_argument("--principal-key")
 
     inbox_status = inbox_sub.add_parser("status", help="عرض حالة قدرات inbox والخطوة التالية")
     inbox_status.add_argument("--state", required=True, help="SQLite state path")
     inbox_status.add_argument("--id", dest="component_id")
     inbox_status.add_argument("--version")
+    inbox_status.add_argument("--principal", default="cli:local")
+    inbox_status.add_argument("--principal-key")
 
     for action, help_text in (
         ("inspect", "فحص قدرة محجورة فحصًا كاملًا"),
@@ -282,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
     goal_review = sub.add_parser("goal-review", help="مراجعة هدف منظم وتحويله إلى DAG قبل التنفيذ")
     goal_review.add_argument("path", help="ملف JSON للهدف المنظم")
     goal_review.add_argument("--state", help="مسار SQLite اختياري لكتالوج القدرات المحلي")
+    goal_review.add_argument("--principal", default="cli:local")
+    goal_review.add_argument("--principal-key")
 
     conformance = sub.add_parser(
         "conformance",
@@ -317,8 +412,37 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--tls-cert", help="شهادة TLS محلية؛ إلزامية لأي ربط غير محلي")
     serve.add_argument("--tls-key", help="مفتاح TLS بصلاحيات 0600")
     serve.add_argument("--tls-client-ca", help="CA اختياري لشهادات العملاء mTLS")
+    serve.add_argument("--owner", help="مبدأ المالك البشري مُصدِر المنح الجذرية")
+    serve.add_argument("--owner-key-file",
+                       help="ملف مفتاح المالك (0600) لتوقيع ظروف المنح")
     serve.add_argument("--cors-origins",
                        help="أصول CORS مسموحة مفصولة بفواصل؛ الافتراضي مغلق")
+
+    serve_kernel = sub.add_parser(
+        "serve-kernel",
+        help="تشغيل عملية النواة وحدها (T7: مستخدم نظام مستقل "
+             "ومفتاح نواة خارج مجلد الحالة)")
+    serve_kernel.add_argument("--state", required=True)
+    serve_kernel.add_argument("--profile", default="universal-service",
+                              choices=("bare", "demo",
+                                       "universal-service",
+                                       "universal-reference"))
+    serve_kernel.add_argument("--socket",
+                              help="Unix socket path (default "
+                                   "<state>.kernel.sock)")
+    serve_kernel.add_argument("--run-as",
+                              help="OS user this kernel must run as; "
+                                   "refuses to start as anyone else")
+    serve_kernel.add_argument("--kernel-key-file",
+                              help="kernel key file outside the state "
+                                   "directory (or UAO_KERNEL_KEY_FILE)")
+    serve_kernel.add_argument("--socket-group",
+                              help="group granted socket access (0660)")
+    serve_kernel.add_argument("--principal", default="runtime:service",
+                              help="launching wrapper principal")
+    serve_kernel.add_argument("--principal-kind", default="system")
+    serve_kernel.add_argument("--principal-key",
+                              help="wrapper principal key file (0600)")
 
     worker = sub.add_parser(
         "worker", help="عامل متعدد العمليات على مضيف واحد بطابور دائم وlease/fencing"
@@ -479,6 +603,73 @@ def main(argv: list[str] | None = None) -> int:
         if name == "revoke-grant":
             item.add_argument("--grant-id", required=True)
 
+    actor_cmd = sub.add_parser(
+        "actor", help="ربط فاعل بمبدأ تشغيل بظرف مالك (T2)")
+    actor_sub = actor_cmd.add_subparsers(
+        dest="actor_command", required=True)
+    actor_bind = actor_sub.add_parser("bind")
+    actor_bind.add_argument("--state", required=True)
+    actor_bind.add_argument("--actor-id", required=True)
+    actor_bind.add_argument("--kind", default="agent",
+                            choices=("user", "human", "team", "company",
+                                     "agent", "system"))
+    actor_bind.add_argument("--runtime", required=True,
+                            help="مبدأ التشغيل المربوط، مثل runtime:service")
+    actor_bind.add_argument("--org", default="")
+    actor_bind.add_argument("--expires-at")
+    actor_bind.add_argument("--by", required=True, help="المالك الموقّع")
+    actor_bind.add_argument("--by-key", required=True)
+    actor_bind.add_argument("--by-kind", default="human",
+                            choices=("human", "user"))
+
+    context_cmd = sub.add_parser(
+        "context", help="تسجيل حزمة سياق في النواة بظرف مالك (T3)")
+    context_sub = context_cmd.add_subparsers(
+        dest="context_command", required=True)
+    context_register = context_sub.add_parser("register")
+    context_register.add_argument("--state", required=True)
+    context_register.add_argument("--id", dest="context_id",
+                                  required=True)
+    context_register.add_argument("--goal", default="")
+    context_register.add_argument(
+        "--operations", required=True,
+        help="عمليات مسموحة مفصولة بفواصل")
+    context_register.add_argument("--resources", default="*")
+    context_register.add_argument(
+        "--policy-profile", default="read_only",
+        choices=("read_only", "approved_write"))
+    context_register.add_argument("--risk-level", default="low")
+    context_register.add_argument("--version", default="1")
+    context_register.add_argument("--expires-at")
+    context_register.add_argument("--by", required=True,
+                                  help="المالك الموقّع")
+    context_register.add_argument("--by-key", required=True)
+    context_register.add_argument("--by-kind", default="human",
+                                  choices=("human", "user"))
+
+    grant_cmd = sub.add_parser(
+        "grant", help="إصدار منحة جذرية بظرف مالك بشري (T4)")
+    grant_sub = grant_cmd.add_subparsers(
+        dest="grant_command", required=True)
+    grant_root = grant_sub.add_parser("issue-root")
+    grant_root.add_argument("--state", required=True)
+    grant_root.add_argument("--subject", required=True)
+    grant_root.add_argument("--operations", required=True,
+                            help="عمليات مفصولة بفواصل")
+    grant_root.add_argument("--resources", default="*")
+    grant_root.add_argument("--scopes", default="")
+    grant_root.add_argument("--ttl-seconds", type=int, default=3600)
+    grant_root.add_argument("--max-calls", type=int, default=100)
+    grant_root.add_argument("--depth", type=int, default=3)
+    grant_root.add_argument("--context-pack-id", default="")
+    grant_root.add_argument("--budget-units", type=int, default=100)
+    grant_root.add_argument("--allow-wildcard", action="store_true",
+                            help="موافقة صريحة على * داخل بصمة المنحة")
+    grant_root.add_argument("--by", required=True, help="المالك المُصدِر")
+    grant_root.add_argument("--by-key", required=True)
+    grant_root.add_argument("--by-kind", default="human",
+                            choices=("human", "user"))
+
     approve_cmd = sub.add_parser(
         "approve", help="اعتماد طلب موافقة بظرف بشري موقّع عبر النواة")
     approve_cmd.add_argument("--state", required=True)
@@ -506,10 +697,29 @@ def main(argv: list[str] | None = None) -> int:
     bootstrap_sub = bootstrap_cmd.add_subparsers(
         dest="bootstrap_command", required=True)
     bootstrap_sign = bootstrap_sub.add_parser("sign")
-    bootstrap_sign.add_argument("--owner", required=True)
-    bootstrap_sign.add_argument("--owner-key", required=True)
-    bootstrap_sign.add_argument("--approver", required=True)
-    bootstrap_sign.add_argument("--approver-key", required=True)
+    # Two humans in one invocation (legacy convenience), or one
+    # human signing with their own key file (T6):
+    #   uao bootstrap sign --signer ID --role owner|approver \
+    #       --key-file KEY --out DOC [--in DOC]
+    bootstrap_sign.add_argument("--owner")
+    bootstrap_sign.add_argument("--owner-key")
+    bootstrap_sign.add_argument("--owner-kind", default="human",
+                                choices=("human", "user"))
+    bootstrap_sign.add_argument("--approver")
+    bootstrap_sign.add_argument("--approver-key")
+    bootstrap_sign.add_argument("--approver-kind", default="human",
+                                choices=("human", "user"))
+    bootstrap_sign.add_argument("--signer",
+                                help="one human signer id (with --key-file)")
+    bootstrap_sign.add_argument("--role", choices=("owner", "approver"),
+                                help="signer role (with --key-file)")
+    bootstrap_sign.add_argument("--key-file",
+                                help="the human signer's own key file (0600)")
+    bootstrap_sign.add_argument("--signer-kind", default="human",
+                                choices=("human", "user"))
+    bootstrap_sign.add_argument("--in", dest="in_path",
+                                help="existing document to add/replace "
+                                     "one signature in")
     bootstrap_sign.add_argument("--out", required=True,
                                 help="مسار المستند الموقّع (بجانب الحالة عادة)")
 
@@ -521,56 +731,234 @@ def main(argv: list[str] | None = None) -> int:
             # CLI never builds a Kernel in its own process (Q5).
             import subprocess as _subprocess
             _read_identity_key_file(args.key_file)
+            kernel_key_file = args.kernel_key_file or os.environ.get(
+                "UAO_KERNEL_KEY_FILE")
+            if not kernel_key_file:
+                raise UAOError(
+                    "kernel key custody (T7/A13): pass "
+                    "--kernel-key-file <path outside the state "
+                    "directory> or set UAO_KERNEL_KEY_FILE; the "
+                    "default <state>.kernel.key inside the state "
+                    "directory is refused on non-simulated "
+                    "profiles (docs/DEPLOYMENT_KERNEL.md)")
+            _state_dir = Path(args.state).expanduser().resolve().parent
+            _key_dir = Path(kernel_key_file).expanduser().resolve().parent
+            if _key_dir == _state_dir or _state_dir in _key_dir.parents:
+                raise UAOError(
+                    f"kernel key {kernel_key_file} is inside the "
+                    f"state directory {_state_dir}; it must live "
+                    "outside the state directory (T7/A13)")
+            init_argv = [
+                sys.executable, "-m", "uao.kernel.server",
+                "--state", args.state, "--profile", "bare",
+                "--socket", args.state + ".kernel.sock",
+                "--init-admin", args.admin,
+                "--init-controller", args.controller,
+                "--init-key-file", args.key_file,
+                "--init-kind", args.admin_kind,
+                "--init-quorum-k", str(args.quorum_k),
+                "--kernel-key-file", kernel_key_file]
+            if args.os_uid is not None:
+                init_argv += ["--init-os-uid", str(args.os_uid)]
+            if args.single_operator:
+                init_argv.append("--init-single-operator")
+            if args.founding_admin:
+                if not (args.founding_controller
+                        and args.founding_key_file):
+                    raise UAOError(
+                        "--founding-admin requires "
+                        "--founding-controller and "
+                        "--founding-key-file")
+                _read_identity_key_file(args.founding_key_file)
+                init_argv += [
+                    "--init-founding-admin", args.founding_admin,
+                    "--init-founding-controller",
+                    args.founding_controller,
+                    "--init-founding-key-file",
+                    args.founding_key_file,
+                    "--init-founding-kind", args.founding_kind]
             proc = _subprocess.run(
-                [sys.executable, "-m", "uao.kernel.server",
-                 "--state", args.state, "--profile", "bare",
-                 "--socket", args.state + ".kernel.sock",
-                 "--init-admin", args.admin,
-                 "--init-controller", args.controller,
-                 "--init-key-file", args.key_file,
-                 "--init-kind", args.admin_kind],
-                capture_output=True, text=True, timeout=120)
+                init_argv, capture_output=True, text=True, timeout=120)
             if proc.returncode != 0:
                 raise UAOError(
                     f"kernel init failed: {(proc.stderr or proc.stdout)[-1000:]}")
             report = json.loads(proc.stdout.strip().splitlines()[-1])
             report["message_ar"] = (
                 "أُنشئ أول مدير مرة واحدة؛ احفظ بصمته وبصمة مفتاح "
-                "النواة خارج الجهاز للتحقق لاحقًا")
+                "النواة خارج الجهاز للتحقق لاحقًا"
+                + ("؛ هذا التثبيت يديره شخص واحد؛ فصل الواجبات غير "
+                   "محقق (single_operator معلن)"
+                   if report.get("deployment_mode")
+                   == "single_operator" else
+                   "؛ تسجيل الأدوار الحساسة يتطلب نصاب مديرين "
+                   "مستقلين"
+                   + ("" if report.get("quorum_ready") else
+                      "؛ تنبيه: لا يوجد نصاب مؤسس بعد، فلن يُسجَّل "
+                      "أي دور حساس حتى يُعاد التهيئة بمديرين "
+                      "مؤسسين أو يُعلن single_operator")))
             _print(report)
+            return 0
+
+        if args.command == "principal" and \
+                args.principal_command == "revoke":
+            admin_key = _read_identity_key_file(args.by_key)
+            envelope = _sign_envelope(
+                Identity(id=args.by, kind=args.by_kind), admin_key,
+                "principal_revoke",
+                {"principal_id": args.principal_id})
+            kernel_process = _kernel_for(args.state, "bare", principal_id=args.by, principal_kind=args.by_kind, key_file=args.by_key)
+            try:
+                record = kernel_process.client.call("principal_revoke", {
+                    "envelope": envelope,
+                    "principal_id": args.principal_id})
+            finally:
+                kernel_process.close()
+            _print({
+                "valid": True, "principal": record["principal"],
+                "status": record["status"], "trust": record["trust"],
+                "kernel_mode": "process",
+                "message_ar": "أُبطل الفاعل بظرف مدير موقّع عبر النواة",
+            })
             return 0
 
         if args.command == "principal":
             from .canonical import digest as _digest
             key_bytes = _read_identity_key_file(args.key_file)
             admin_key = _read_identity_key_file(args.by_key)
+            roles = [role.strip() for role in args.roles.split(",")
+                     if role.strip()]
+            enroll_payload = {
+                "principal_id": args.principal_id, "kind": args.kind,
+                "controller": args.controller,
+                "key_fingerprint": _digest({"key": key_bytes.hex()}),
+                "roles": sorted(roles), "os_uid": args.os_uid}
             envelope = _sign_envelope(
                 Identity(id=args.by, kind=args.by_kind), admin_key,
-                "principal_enroll",
-                {"principal_id": args.principal_id, "kind": args.kind,
-                 "controller": args.controller,
-                 "key_fingerprint": _digest({"key": key_bytes.hex()})})
-            kernel_process = _kernel_for(args.state, "bare")
+                "principal_enroll", enroll_payload)
+            if len(args.also_by) != len(args.also_by_key):
+                raise UAOError(
+                    "each --also-by admin requires one --also-by-key")
+            envelopes = [
+                _sign_envelope(
+                    Identity(id=also_id, kind=args.also_by_kind),
+                    _read_identity_key_file(also_key),
+                    "principal_enroll", enroll_payload)
+                for also_id, also_key in zip(
+                    args.also_by, args.also_by_key)]
+            kernel_process = _kernel_for(args.state, "bare", principal_id=args.by, principal_kind=args.by_kind, key_file=args.by_key)
             try:
                 record = kernel_process.client.call("enroll", {
-                    "envelope": envelope,
+                    "envelope": envelope, "envelopes": envelopes,
                     "principal_id": args.principal_id, "kind": args.kind,
                     "controller": args.controller,
                     "key_hex": key_bytes.hex(),
-                    "roles": [role.strip() for role in args.roles.split(",")
-                              if role.strip()]})
+                    "roles": roles, "os_uid": args.os_uid})
             finally:
                 kernel_process.close()
             _print({
                 "valid": True, "principal": record["principal"],
                 "kind": record["kind"], "controller": record["controller"],
                 "roles": record["roles"], "kernel_mode": "process",
+                "enrollment_root": record.get("enrollment_root"),
+                "deployment_mode": record.get("deployment_mode"),
+                "approval_independence":
+                    record.get("approval_independence"),
                 "message_ar": "سُجّل الفاعل بظرف مدير موقّع عبر النواة",
             })
             return 0
 
+        if args.command == "actor":
+            from .kernel.client import sign_actor_bind_envelope
+            signer = Identity(id=args.by, kind=args.by_kind)
+            envelope = sign_actor_bind_envelope(
+                signer=signer,
+                signer_key_bytes=_read_identity_key_file(args.by_key),
+                actor_id=args.actor_id, kind=args.kind,
+                bound_runtime_principal=args.runtime,
+                org_id=args.org, expires_at=args.expires_at)
+            kernel_process = _kernel_for(
+                args.state, "bare", principal_id=args.by,
+                principal_kind=args.by_kind, key_file=args.by_key)
+            try:
+                result = kernel_process.client.call("actor_bind", {
+                    "envelope": envelope, "actor_id": args.actor_id,
+                    "kind": args.kind,
+                    "bound_runtime_principal": args.runtime,
+                    "org_id": args.org, "expires_at": args.expires_at})
+            finally:
+                kernel_process.close()
+            _print({"valid": True, **result, "kernel_mode": "process",
+                    "message_ar": "رُبط الفاعل بمبدأ التشغيل بظرف مالك موقّع"})
+            return 0
+
+        if args.command == "context":
+            from .kernel.client import sign_context_register_envelope
+            from .models import context_pack_fields
+            fields = context_pack_fields(
+                context_id=args.context_id, goal=args.goal,
+                allowed_operations=[
+                    item.strip() for item in args.operations.split(",")
+                    if item.strip()],
+                allowed_resources=[
+                    item.strip() for item in args.resources.split(",")
+                    if item.strip()],
+                policy_profile=args.policy_profile,
+                risk_level=args.risk_level, version=args.version,
+                expires_at=args.expires_at)
+            owner = Identity(id=args.by, kind=args.by_kind)
+            envelope = sign_context_register_envelope(
+                owner=owner,
+                owner_key_bytes=_read_identity_key_file(args.by_key),
+                fields=fields)
+            kernel_process = _kernel_for(
+                args.state, "bare", principal_id=args.by,
+                principal_kind=args.by_kind, key_file=args.by_key)
+            try:
+                result = kernel_process.client.call("context_register", {
+                    "fields": fields, "envelope": envelope})
+            finally:
+                kernel_process.close()
+            _print({"valid": True, **result, "kernel_mode": "process",
+                    "message_ar": "سُجّلت حزمة السياق في النواة بظرف "
+                                  "مالك على بصمتها؛ التنفيذ يحمل "
+                                  "context_id فقط"})
+            return 0
+
+        if args.command == "grant":
+            from .kernel.client import sign_root_grant_envelope
+            from .models import root_grant_fields
+            fields = root_grant_fields(
+                subject=args.subject,
+                operations=[item.strip() for item in
+                            args.operations.split(",") if item.strip()],
+                resources=[item.strip() for item in
+                           args.resources.split(",") if item.strip()],
+                scopes=[item.strip() for item in
+                        args.scopes.split(",") if item.strip()],
+                ttl_seconds=args.ttl_seconds, max_calls=args.max_calls,
+                depth_remaining=args.depth,
+                context_pack_id=args.context_pack_id,
+                budget_units=args.budget_units,
+                allow_wildcard=args.allow_wildcard)
+            issuer = Identity(id=args.by, kind=args.by_kind)
+            envelope = sign_root_grant_envelope(
+                issuer=issuer,
+                issuer_key_bytes=_read_identity_key_file(args.by_key),
+                fields=fields)
+            kernel_process = _kernel_for(
+                args.state, "bare", principal_id=args.by,
+                principal_kind=args.by_kind, key_file=args.by_key)
+            try:
+                result = kernel_process.client.call("grant_issue_root", {
+                    **fields, "issuer_envelope": envelope})
+            finally:
+                kernel_process.close()
+            _print({"valid": True, **result, "kernel_mode": "process",
+                    "message_ar": "صدرت المنحة الجذرية بظرف مالك بشري على بصمة كل الحقول"})
+            return 0
+
         if args.command == "approve":
-            kernel_process = _kernel_for(args.state, "bare")
+            kernel_process = _kernel_for(args.state, "bare", principal_id=args.actor, principal_kind=args.actor_kind, key_file=args.key_file)
             try:
                 client = kernel_process.client
                 approval = next(
@@ -595,7 +983,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "reconcile":
             from .canonical import digest as _digest
-            kernel_process = _kernel_for(args.state, "bare")
+            kernel_process = _kernel_for(args.state, "bare", principal_id=args.actor, principal_kind=args.actor_kind, key_file=args.key_file)
             try:
                 client = kernel_process.client
                 actor = Identity(id=args.actor, kind=args.actor_kind)
@@ -623,17 +1011,52 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "bootstrap":
             from .kernel.bootstrap import (
                 load_bootstrap_document, sign_bootstrap_payload)
-            document = load_bootstrap_document()
-            payload = document["payload"]
-            signed = {"payload": payload, "signatures": [
-                sign_bootstrap_payload(
-                    payload, signer_id=args.owner, signer_kind="human",
-                    key_bytes=_read_identity_key_file(args.owner_key),
-                    role="owner"),
-                sign_bootstrap_payload(
-                    payload, signer_id=args.approver, signer_kind="human",
-                    key_bytes=_read_identity_key_file(args.approver_key),
-                    role="approver")]}
+            if args.key_file or args.signer or args.role:
+                # One human, their own key file (T6): the kernel
+                # verifies at startup and never signs for anyone.
+                if not (args.signer and args.role and args.key_file):
+                    raise UAOError(
+                        "bootstrap sign with --key-file requires "
+                        "--signer, --role owner|approver, and --key-file")
+                document = load_bootstrap_document(
+                    args.in_path if args.in_path else None)
+                payload = document["payload"]
+                signature = sign_bootstrap_payload(
+                    payload, signer_id=args.signer,
+                    signer_kind=args.signer_kind,
+                    key_bytes=_read_identity_key_file(args.key_file),
+                    role=args.role)
+                signatures = [
+                    item for item in document.get("signatures", [])
+                    if not (isinstance(item, dict)
+                            and item.get("role") == args.role)]
+                signatures.append(signature)
+                signed = {"payload": payload, "signatures": signatures}
+                report = {"signer": args.signer, "role": args.role,
+                          "signatures": len(signatures)}
+            else:
+                if not (args.owner and args.owner_key
+                        and args.approver and args.approver_key):
+                    raise UAOError(
+                        "bootstrap sign requires either --signer/--role/"
+                        "--key-file or --owner/--owner-key/--approver/"
+                        "--approver-key")
+                document = load_bootstrap_document(
+                    args.in_path if args.in_path else None)
+                payload = document["payload"]
+                signed = {"payload": payload, "signatures": [
+                    sign_bootstrap_payload(
+                        payload, signer_id=args.owner,
+                        signer_kind=args.owner_kind,
+                        key_bytes=_read_identity_key_file(args.owner_key),
+                        role="owner"),
+                    sign_bootstrap_payload(
+                        payload, signer_id=args.approver,
+                        signer_kind=args.approver_kind,
+                        key_bytes=_read_identity_key_file(
+                            args.approver_key),
+                        role="approver")]}
+                report = {"owner": args.owner, "approver": args.approver}
             out_path = Path(args.out)
             if out_path.is_symlink():
                 raise UAOError("refusing symlinked bootstrap output")
@@ -643,10 +1066,9 @@ def main(argv: list[str] | None = None) -> int:
                 os.write(fd, json.dumps(signed, ensure_ascii=False).encode())
             finally:
                 os.close(fd)
-            _print({"valid": True, "out": str(out_path),
-                    "owner": args.owner, "approver": args.approver,
+            _print({"valid": True, "out": str(out_path), **report,
                     "components": payload["components"],
-                    "message_ar": "وُقّع bootstrap؛ النواة ستتحقق منه ضد الفاعلين المسجلين عند البدء وترفض المزوّر"})
+                    "message_ar": "وُقّع bootstrap بمفتاح الإنسان نفسه؛ النواة ستتحقق منه ضد الفاعلين المسجلين عند البدء وترفض المزوّر ولا توقّع نيابة عن أحد"})
             return 0
 
         if args.command == "migrate":
@@ -681,7 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if report.get("ok") is True and report.get("audit_chain_valid") is True else 1
 
         if args.command == "capabilities":
-            kernel_process = _kernel_for(args.state, "universal-service")
+            kernel_process = _kernel_for(args.state, "universal-service", principal_id=args.principal, key_file=args.principal_key)
             try:
                 catalog = kernel_process.client.call("catalog", {})
                 payload = {
@@ -773,6 +1195,20 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if report.get("ok") is True else 1
 
         if args.command == "status":
+            if args.profile:
+                # Kernel-process status: NoOwnerEnrolled on a fresh
+                # non-simulated profile; with an owner it shows
+                # trust_model, approval_independence, kernel_mode.
+                kernel_process = _kernel_for(
+                    args.state, args.profile,
+                    principal_id=args.principal,
+                    key_file=args.principal_key,
+                    kernel_key_file=args.kernel_key_file)
+                try:
+                    _print(kernel_process.client.status())
+                finally:
+                    kernel_process.close()
+                return 0
             with SQLiteStore(args.state, read_only=True) as store:
                 summary = store.summary()
             _print(summary)
@@ -831,7 +1267,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "scan-inbox":
             if args.state:
-                kernel_process = _kernel_for(args.state, "bare")
+                kernel_process = _kernel_for(args.state, "bare", principal_id=args.principal, key_file=args.principal_key)
                 try:
                     result = kernel_process.client.call("inbox_scan", {
                         "inbox": str(Path(args.inbox)),
@@ -850,7 +1286,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0 if reports and all(r["valid"] for r in reports) else 1
             registry = CapabilityRegistry()
             reports = discover_inbox(
-                Path(args.inbox), registry, submitted_by=args.submitted_by)
+                Path(args.inbox), registry,
+                submitted_by=args.submitted_by or "inbox")
             payload = {
                 "reports": [report.__dict__ for report in reports],
                 "counts": registry.counts(),
@@ -868,8 +1305,7 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     client = kernel_process.client
                     scan = client.call("inbox_scan", {
-                        "inbox": str(DEFAULT_INBOX),
-                        "submitted_by": "inbox"})
+                        "inbox": str(DEFAULT_INBOX)})
                     catalog = client.call("catalog", {})
                 finally:
                     kernel_process.close()
@@ -884,7 +1320,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "goal-review":
             from .catalog import catalog_view, registry_replica
             data = json.loads(Path(args.path).read_text(encoding="utf-8"))
-            kernel_process = _kernel_for(args.state, "universal-service")
+            kernel_process = _kernel_for(args.state, "universal-service", principal_id=args.principal, key_file=args.principal_key)
             try:
                 client = kernel_process.client
                 catalog_payload = client.call("catalog", {})
@@ -966,6 +1402,38 @@ def main(argv: list[str] | None = None) -> int:
             # fail and not_run both exit non-zero: an incomplete gate
             # is not a passing gate.
             return 0 if _checks_all_pass(report) else 1
+        if args.command == "serve-kernel":
+            # The kernel process is a subprocess (server.py sets the
+            # kernel-process marker); this CLI only launches it and
+            # stays as its parent.  --run-as is enforced inside the
+            # kernel process against its own euid.
+            import subprocess as _subprocess
+            from .kernel.client import principal_key_file
+            socket_path = args.socket or (args.state + ".kernel.sock")
+            principal_key = args.principal_key or str(
+                principal_key_file(args.state, args.principal))
+            kernel_argv = [
+                sys.executable, "-m", "uao.kernel.server",
+                "--state", args.state, "--profile", args.profile,
+                "--socket", socket_path,
+                "--client-id", args.principal,
+                "--client-kind", args.principal_kind,
+                "--client-key-file", principal_key]
+            kernel_key_file = args.kernel_key_file or os.environ.get(
+                "UAO_KERNEL_KEY_FILE")
+            if kernel_key_file:
+                kernel_argv += ["--kernel-key-file", kernel_key_file]
+            if args.run_as:
+                kernel_argv += ["--run-as", args.run_as]
+            if args.socket_group:
+                kernel_argv += ["--socket-group", args.socket_group]
+            proc = _subprocess.Popen(kernel_argv)
+            try:
+                return proc.wait()
+            except KeyboardInterrupt:
+                proc.terminate()
+                return proc.wait(timeout=30)
+
         if args.command == "serve":
             from .service import config_from_env, serve as serve_api
 
@@ -979,6 +1447,11 @@ def main(argv: list[str] | None = None) -> int:
                     o.strip() for o in args.cors_origins.split(",") if o.strip()
                 ) if args.cors_origins else None,
             )
+            if args.owner or args.owner_key_file:
+                from .service import validate_service_config
+                config.owner_principal_id = args.owner
+                config.owner_key_file = args.owner_key_file
+                validate_service_config(config)
             serve_api(config)
             return 0
         if args.command == "worker":
@@ -1305,7 +1778,7 @@ def main(argv: list[str] | None = None) -> int:
             # only signs with the actor's key file; the kernel process
             # verifies against enrolled principals.  A self-made key
             # or unregistered name is refused as "unknown principal".
-            kernel_process = _kernel_for(args.state, "bare")
+            kernel_process = _kernel_for(args.state, "bare", principal_id=getattr(args, "principal", "cli:local"), key_file=getattr(args, "principal_key", None))
             try:
                 client = kernel_process.client
                 if args.inbox_command == "status":
@@ -1367,7 +1840,7 @@ def main(argv: list[str] | None = None) -> int:
                     "stage": stage,
                     "component_id": args.component_id,
                     "version": args.version,
-                    "actor": {"id": actor.id, "kind": actor.kind},
+                    "actor_identity": {"id": actor.id, "kind": actor.kind},
                     "envelope": envelope,
                     "second_actor": (
                         {"id": second.id, "kind": second.kind}

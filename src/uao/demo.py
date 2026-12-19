@@ -139,7 +139,12 @@ def build_demo_system(
     # Embedded components activate only from the signed bootstrap
     # document verified against enrolled principals (Q6); on a fresh
     # state this is the labelled simulated local init.
-    bootstrap_components, bootstrap_mode = ensure_bootstrap(kernel)
+    try:
+        bootstrap_components, bootstrap_mode = ensure_bootstrap(kernel)
+    except Exception:
+        if store is not None:
+            store.close()
+        raise
     registry = kernel.registry
     note_store = NoteStore(store)
 
@@ -150,7 +155,8 @@ def build_demo_system(
         version="0.1.0",
         description="Deterministic local agent that may only act through the gateway.",
         operations=(
-            Operation(id="plan", component_id="uao.demo-agent", name="Plan"),
+            Operation(id="plan", component_id="uao.demo-agent", name="Plan",
+                          resource_template="none"),
         ),
     )
     read_tool = Component(
@@ -264,6 +270,23 @@ def build_demo_system(
         risk_level="medium",
         success_criteria=("note written once", "rollback possible"),
     )
+
+    # T3: even simulated contexts live in the kernel registry
+    # (labelled simulated registration); execute sends context_id.
+    for _context in (read_context, write_context):
+        kernel.contexts.register_simulated(
+            fields={
+                "id": _context.id, "goal": _context.goal,
+                "allowed_operations": sorted(_context.allowed_operations),
+                "allowed_resources": list(_context.allowed_resources),
+                "policy_profile": _context.policy_profile,
+                "risk_level": _context.risk_level,
+                "tenant_id": _context.tenant_id,
+                "deployment_id": _context.deployment_id,
+                "version": _context.version,
+                "expires_at": None,
+                "success_criteria": list(_context.success_criteria)},
+            created_by="simulated-kernel")
 
     authority = kernel.authority
 
@@ -442,7 +465,7 @@ def run_demo(state_path: str | Path | None = None) -> dict[str, Any]:
     from .kernel.client import in_process_kernel_requested
     if in_process_kernel_requested():
         result = _run_demo_in_process(state_path)
-        result["kernel_mode"] = "in_process"
+        result["kernel_mode"] = "in_process (dev)"
         return result
     return _run_demo_via_kernel_process(state_path)
 
@@ -466,7 +489,8 @@ def _run_demo_via_kernel_process(state_path: str | Path | None) -> dict[str, Any
                     operation_id: str, arguments: dict, resource: str,
                     key: str, approval_id: str | None = None) -> dict:
             return client.execute({
-                "actor": agent, "context": context, "grant_id": grant_id,
+                "actor_id": agent["id"], "context_id": context["id"],
+                "grant_id": grant_id,
                 "component_id": component_id, "operation_id": operation_id,
                 "arguments": arguments, "resource": resource,
                 "idempotency_key": key, "approval_id": approval_id})
@@ -490,14 +514,15 @@ def _run_demo_via_kernel_process(state_path: str | Path | None) -> dict[str, Any
                             resource, "demo-write-1")
         else:
             action_digest = client.call("action_digest", {
-                "actor": agent, "context": info["write_context"],
+                "actor_id": agent["id"],
+                "context_id": info["write_context"]["id"],
                 "component_id": "uao.notes-writer",
                 "operation_id": "write_note", "resource": resource,
                 "arguments": arguments,
                 "idempotency_key": "demo-write-1"})["action_digest"]
             approval = client.call("approval_request", {
                 "action_digest": action_digest,
-                "requested_by": agent["id"],
+                "actor_id": agent["id"],
                 "summary": f"[simulated approval] Write one reversible note: {text!r}",
             })["approval"]
             client.approve(approval["id"], approver=approver)

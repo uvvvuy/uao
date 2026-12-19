@@ -44,8 +44,10 @@ class AdapterSpec:
     quality: float = 0.8  # 0..1 prior, refined by observed feedback
     tags: frozenset[str] = frozenset()
     description: str = ""
-    # Universal contract passthrough (P2/P5/P8)
-    resource_template: str = ""
+    # Universal contract passthrough (P2/P5/P8).  T10: every
+    # operation declares a template or explicit "none" (read, no
+    # resource); empty is refused below.
+    resource_template: str = "none"
     effect_class: str = ""
     outcome_probe: str = ""
     input_schema: dict | None = None
@@ -78,9 +80,17 @@ class AdapterSpec:
             raise ValidationError(
                 f"effect_class={effect!r} contradicts "
                 f"side_effect={self.side_effect.value!r}")
-        if effect != "read" and not self.resource_template.strip():
+        if not isinstance(self.resource_template, str) \
+                or not self.resource_template.strip():
             raise ValidationError(
-                "non-read adapter operations require a resource_template")
+                "every adapter operation requires a "
+                "resource_template (concrete, or explicit 'none' "
+                "for a read with no resource)")
+        if effect != "read" \
+                and self.resource_template.strip() == "none":
+            raise ValidationError(
+                "non-read adapter operations require a concrete "
+                "resource_template; 'none' is read-only")
         if effect == "physical" and not self.safety_envelope:
             raise ValidationError("physical operations require a safety_envelope")
 
@@ -165,7 +175,7 @@ def spec_from_record(record: dict[str, Any]) -> AdapterSpec:
         quality=float(record.get("quality", 0.8)),
         tags=frozenset(record.get("tags", ())),
         description=str(record.get("description", "")),
-        resource_template=str(record.get("resource_template", "")),
+        resource_template=str(record.get("resource_template") or "none"),
         effect_class=str(record.get("effect_class", "")),
         outcome_probe=str(record.get("outcome_probe", "")),
         input_schema=record.get("input_schema"),
@@ -280,7 +290,10 @@ def component_from_record(record: dict[str, Any]) -> Component:
             required_scopes=frozenset(op.get("required_scopes", ())),
             approval_required=bool(op.get("approval_required", False)),
             reversible=bool(op.get("reversible", False)),
-            resource_template=str(op.get("resource_template", "")),
+            # Legacy record without the field: a read loads as
+            # explicit "none" (caller resource then refused, T10);
+            # a write without a template refuses in Operation.
+            resource_template=str(op.get("resource_template") or "none"),
             effect_class=str(op.get("effect_class", "")),
             outcome_probe=str(op.get("outcome_probe", "")),
             input_schema=op.get("input_schema"),

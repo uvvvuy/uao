@@ -416,6 +416,17 @@ class ToolGateway:
                           idempotency_key: str) -> str:
         """The only digest approvals may bind (manifest/handler/policy)."""
         component = self.registry.get(component_id)
+        operation = component.operation(operation_id) if component else None
+        if operation is not None \
+                and operation.resource_template.strip() == "none":
+            # T10: the bound resource is "none"; a caller resource
+            # can never enter an approval digest for this operation.
+            if resource not in (None, "none"):
+                raise PolicyDenied(
+                    f"resource {resource!r} refused: operation "
+                    f"{component_id}:{operation_id} declares "
+                    "resource_template 'none' (no resource)")
+            resource = "none"
         return self._enriched_action_digest(
             actor=actor, context=context, component=component,
             operation_id=operation_id, resource=resource,
@@ -471,15 +482,34 @@ class ToolGateway:
         grant = self.authority.verify(reference) if reference else None
         component = self.registry.get(component_id)
         operation_obj = component.operation(operation_id) if component else None
-        # Resource derived from arguments (C3/R7), never merely
-        # supplied.  A non-read operation without a template is
-        # refused here as defence in depth (Operation refuses it at
-        # construction); there is no caller-resource fallback.
-        if operation_obj is not None and operation_obj.effect_class != "read" \
-                and not operation_obj.resource_template:
+        # Resource derived from arguments (C3/R7/T10), never merely
+        # supplied -- reads included.  An operation without a
+        # template is refused here as defence in depth (Operation
+        # refuses it at construction); there is no caller-resource
+        # fallback.  The explicit "none" template binds resource
+        # "none" and the caller must send no resource at all (A12).
+        if operation_obj is not None \
+                and not operation_obj.resource_template.strip():
             raise PolicyDenied(
-                "non-read operation without resource_template is refused")
-        if operation_obj is not None and operation_obj.resource_template:
+                "operation without resource_template is refused; "
+                "every operation declares a template or explicit "
+                "'none'")
+        if operation_obj is not None \
+                and operation_obj.resource_template.strip() == "none":
+            if resource is not None:
+                self.audit.append(
+                    "tool_call.denied", actor=actor.id,
+                    subject=f"{component_id}:{operation_id}",
+                    payload={"reasons": [
+                        "resource sent for a 'none' operation"]},
+                )
+                raise PolicyDenied(
+                    f"resource {resource!r} refused: operation "
+                    f"{component_id}:{operation_id} declares "
+                    "resource_template 'none' (no resource); the "
+                    "caller must not send a resource")
+            resource = "none"
+        elif operation_obj is not None and operation_obj.resource_template:
             try:
                 derived = operation_obj.derive_resource(arguments)
             except ValidationError as exc:

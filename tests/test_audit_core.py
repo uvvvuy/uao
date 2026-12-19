@@ -216,7 +216,9 @@ class ChildGrantTests(unittest.TestCase):
         self.assertEqual(self.authority.state(child.id).status, "revoked")
 
     def test_budget_units_enforced_by_policy(self):
-        operation = Operation(id="run", component_id="tool.x", name="Run")
+        operation = Operation(
+            id="run", component_id="tool.x", name="Run",
+            resource_template="notes/a")
         _, gateway, _, agent, grant, context = make_gateway(operation, budget_units=1)
         execute(gateway, agent, context, grant, arguments={})
         with self.assertRaises(PolicyDenied):
@@ -422,7 +424,9 @@ class DualApprovalTests(unittest.TestCase):
 
 class GatewayReplayAndResultTests(unittest.TestCase):
     def test_replay_rechecks_revoked_grant(self):
-        operation = Operation(id="run", component_id="tool.x", name="Run")
+        operation = Operation(
+            id="run", component_id="tool.x", name="Run",
+            resource_template="notes/a")
         _, gateway, authority, agent, grant, context = make_gateway(operation)
         execute(gateway, agent, context, grant, arguments={})
         authority.revoke(grant.id)
@@ -430,7 +434,9 @@ class GatewayReplayAndResultTests(unittest.TestCase):
             execute(gateway, agent, context, grant, arguments={})
 
     def test_non_dict_handler_result_is_unknown_outcome(self):
-        operation = Operation(id="run", component_id="tool.x", name="Run")
+        operation = Operation(
+            id="run", component_id="tool.x", name="Run",
+            resource_template="notes/a")
         _, gateway, _, agent, grant, context = make_gateway(
             operation, handler=lambda args: ["not", "a", "dict"]
         )

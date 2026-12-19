@@ -674,12 +674,14 @@ def _scenario_secret_leakage(root: Path, cfg: ChaosConfig) -> tuple[bool, dict[s
 
     system.catalog.register(CallableAdapter(
         AdapterSpec(component_id="chaos.leaky", kind="tool", name="Leaky result",
-                    operation_id="read", capability="chaos.leaky"),
+                    operation_id="read", capability="chaos.leaky",
+                    resource_template="notes/leak"),
         leaky_result,
     ))
     system.catalog.register(CallableAdapter(
         AdapterSpec(component_id="chaos.leaky", kind="tool", name="Leaky error",
-                    operation_id="fail", capability="chaos.leaky_fail"),
+                    operation_id="fail", capability="chaos.leaky_fail",
+                    resource_template="notes/leak"),
         leaky_error,
     ))
     grant, context = _grant_and_context(
@@ -790,6 +792,7 @@ def _scenario_injection(root: Path, cfg: ChaosConfig) -> tuple[bool, dict[str, A
         AdapterSpec(
             component_id="chaos.echo", kind="tool", name="Echo",
             operation_id="read", capability="chaos.echo",
+            resource_template="notes/public",
             description=injection,  # hostile tool description
         ),
         echo,
@@ -1037,7 +1040,8 @@ def _scenario_replay(root: Path, cfg: ChaosConfig) -> tuple[bool, dict[str, Any]
 
     system.catalog.register(CallableAdapter(
         AdapterSpec(component_id="chaos.counted", kind="tool", name="Counted",
-                    operation_id="read", capability="chaos.counted"),
+                    operation_id="read", capability="chaos.counted",
+                    resource_template="notes/replay"),
         counted,
     ))
     grant, context = _grant_and_context(system, frozenset({"chaos.counted:read"}))

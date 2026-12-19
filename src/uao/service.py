@@ -320,6 +320,17 @@ class ServiceConfig:
     tls_client_cafile: str | None = None
     # Exact allowlisted CORS origins; empty = CORS fully closed.
     cors_origins: tuple[str, ...] = ()
+    # T4 root-grant issuer: a human owner principal + their 0600
+    # key file, supplied explicitly by the operator.  Without it,
+    # plans needing a fresh root grant fail closed; the runtime
+    # wrapper (runtime:service) can never issue root grants.
+    owner_principal_id: str | None = None
+    owner_key_file: str | None = None
+    owner_kind: str = "human"
+    # T7 kernel key custody: file outside the state directory
+    # (or UAO_KERNEL_KEY_FILE).  The kernel refuses the default
+    # sibling key on the non-simulated service profile.
+    kernel_key_file: str | None = None
 
     def __post_init__(self) -> None:
         validate_service_config(self)
@@ -422,6 +433,15 @@ def validate_service_config(config: ServiceConfig) -> None:
         )
     if config.tls_client_cafile and not config.tls_enabled:
         raise ValidationError("tls_client_cafile requires TLS cert/key (mTLS)")
+    if bool(config.owner_principal_id) != bool(config.owner_key_file):
+        raise ValidationError(
+            "owner_principal_id and owner_key_file must be supplied "
+            "together (root-grant issuer, T4)")
+    if config.owner_kind not in {"human", "user"}:
+        raise ValidationError("owner_kind must be human or user")
+    if config.owner_key_file:
+        _check_tls_file(
+            config.owner_key_file, label="owner key", private=True)
     if config.tls_enabled:
         _check_tls_file(config.tls_certfile or "", label="certificate")
         _check_tls_file(config.tls_keyfile or "", label="private key", private=True)
@@ -855,12 +875,14 @@ class UaoService:
     def _client(self) -> Any:
         if self._kernel_process is None:
             if in_process_kernel_requested():
-                self.kernel_mode = "in_process"
+                self.kernel_mode = "in_process (dev)"
                 self._kernel_process = _InProcessServiceKernel(
                     self.config.state_path)
             else:
                 self._kernel_process = connect_or_launch_kernel(
-                    self.config.state_path, profile="universal-service")
+                    self.config.state_path, profile="universal-service",
+                    kernel_key_file=self.config.kernel_key_file
+                    or os.environ.get("UAO_KERNEL_KEY_FILE") or None)
         return self._kernel_process.client
 
     def _with_system(self, fn: Any) -> Any:
@@ -870,11 +892,29 @@ class UaoService:
             catalog_payload = client.call("catalog", {})
             from .catalog import catalog_view, registry_replica
             registry = registry_replica(catalog_payload)
+            owner_client = None
+            owner = None
+            owner_key = None
+            if self.config.owner_principal_id and \
+                    self.config.owner_key_file:
+                from .kernel.client import KernelClient
+                from .vault import key_file_bytes
+                owner_key = key_file_bytes(Path(
+                    self.config.owner_key_file).read_bytes())
+                owner = Identity(
+                    id=self.config.owner_principal_id,
+                    kind=self.config.owner_kind)
+                owner_client = KernelClient(
+                    socket_path=client.socket_path,
+                    principal_id=owner.id, principal_kind=owner.kind,
+                    key_bytes=owner_key)
             system = _ClientSystem(
                 client=client, registry=registry,
                 catalog=catalog_view(client, catalog_payload, registry),
                 catalog_payload=catalog_payload,
-                orchestrator=client_orchestrator(client, simulated=False))
+                orchestrator=client_orchestrator(
+                    client, simulated=False, owner_client=owner_client,
+                    owner=owner, owner_key_bytes=owner_key))
             return fn(system)
 
     # -- endpoints -----------------------------------------------------------
@@ -943,7 +983,11 @@ class UaoService:
             key = str(payload.get("idempotency_key") or f"plan-run:{plan_id}:{uuid.uuid4().hex}")
             job = self.queue.enqueue(
                 "plan_run",
-                {"state_path": self.config.state_path, "plan_id": plan_id},
+                {"state_path": self.config.state_path, "plan_id": plan_id,
+                 "owner_principal_id": self.config.owner_principal_id,
+                 "owner_key_file": self.config.owner_key_file,
+                 "owner_kind": self.config.owner_kind,
+                 "kernel_key_file": self.config.kernel_key_file},
                 idempotency_key=key,
             )
             return {
@@ -1594,6 +1638,9 @@ def config_from_env(
             tls_client_cafile or os.environ.get("UAO_TLS_CLIENT_CA") or None
         ),
         cors_origins=cors_origins,
+        owner_principal_id=os.environ.get("UAO_OWNER_PRINCIPAL") or None,
+        owner_key_file=os.environ.get("UAO_OWNER_KEY_FILE") or None,
+        kernel_key_file=os.environ.get("UAO_KERNEL_KEY_FILE") or None,
     )
 
 

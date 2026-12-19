@@ -618,16 +618,25 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
             errors.append(
                 f"$.operations[{index}].approval: {side_effect} requires dual-human approval"
             )
-        # Resource binding (R7/R18): a writing operation must declare
-        # the resource_template the kernel derives its resource from;
+        # Resource binding (R7/R18/T10): every operation, reads
+        # included, must declare resource_template -- the concrete
+        # template the kernel derives its resource from, or explicit
+        # "none" for a read with no resource (caller then sends no
+        # resource).  validate-manifest refuses its absence.
         # effect_class must agree with side_effect.
         resource_template = str(operation.get("resource_template") or "")
         effect_class = str(operation.get("effect_class") or "")
-        if side_effect and side_effect != "read_only" \
-                and not resource_template.strip():
+        if not resource_template.strip():
             errors.append(
-                f"$.operations[{index}].resource_template: non-read "
-                "operations require a resource_template")
+                f"$.operations[{index}].resource_template: every "
+                "operation requires a resource_template (concrete, "
+                "or explicit 'none' for a read with no resource)")
+        if resource_template.strip() == "none" \
+                and side_effect and side_effect != "read_only":
+            errors.append(
+                f"$.operations[{index}].resource_template: 'none' "
+                "is only for read_only operations; writes require "
+                "a concrete resource_template")
         if resource_template and ("*" in resource_template
                                   or "\\" in resource_template
                                   or ".." in resource_template.split("/")):
@@ -1149,6 +1158,24 @@ class InboxPipeline:
                 f"{sorted(rule.get('allowed_kinds') or [])}, not "
                 f"{signer_kind!r} (kind comes from the key registry)"
             )
+        # T8: when the signer is a registered principal, the stage
+        # role must be a role they were enrolled with (quorum- or
+        # single-operator-enrolled).  Enrolling without the
+        # sensitive role and then acting in it is refused; a plain
+        # keyring (simulated/dev seam) has no registry to check.
+        if hasattr(self.keyring, "records"):
+            record = self.keyring.records.get(signer_id)
+            if record is not None:
+                allowed_roles = (
+                    {"approver", "admin", "owner"}
+                    if stage == "reject" else {role})
+                if not (allowed_roles & set(record.roles)):
+                    raise ValidationError(
+                        f"{role} signer {signer_id!r} does not hold "
+                        f"the {role} role (enrolled roles: "
+                        f"{sorted(record.roles)}); sensitive roles "
+                        "are enrolled by quorum or declared "
+                        "single_operator only")
         if actor is not None:
             claimed = actor.id if isinstance(actor, Identity) else str(actor)
             if claimed.strip() != signer_id:
@@ -1187,17 +1214,24 @@ class InboxPipeline:
                     f"separation of duties: {stage} signer "
                     f"{signed.identity_id!r} must differ from the {party}"
                 )
-            # Controllers, not just ids (Q2): a signer under the same
-            # controller as a prior party is not independent.
-            if signed.controller and hasattr(self.keyring, "records"):
+            # Enrollment roots, not controller names (T8): a signer
+            # one sole admin enrolled is not independent of another
+            # person that same sole admin enrolled, whatever
+            # controller names were written.  In a declared
+            # single_operator deployment the approval is labelled
+            # instead (see status()); independence is never faked.
+            if self._independence() == "quorum" and hasattr(
+                    self.keyring, "roots_independent"):
                 for other_id in parties.get(party, set()):
-                    record = self.keyring.records.get(other_id)
-                    if record is not None \
-                            and record.controller == signed.controller:
+                    if other_id in self.keyring.records and \
+                            not self.keyring.roots_independent(
+                                signed.identity_id, other_id):
                         raise ValidationError(
                             f"separation of duties: {stage} signer "
-                            f"{signed.identity_id!r} shares controller "
-                            f"{signed.controller!r} with the {party}")
+                            f"{signed.identity_id!r} shares an "
+                            f"enrollment root with the {party}; "
+                            "independent (quorum-enrolled or "
+                            "founding) principals required")
 
     def _is_high_risk(self, component: Component) -> bool:
         risk = str(component.manifest.get("risk_class") or "")
@@ -1235,6 +1269,7 @@ class InboxPipeline:
             return component
         event = component.lifecycle_events[-1]
         event["stage"] = stage
+        event["approval_independence"] = self._independence()
         event["signer_id"] = ",".join(
             signed.identity_id for signed in signed_actors
         )
@@ -1531,6 +1566,16 @@ class InboxPipeline:
         )
         return self._record_envelopes(rejected, "reject", [signed])
 
+    def _independence(self) -> str:
+        if hasattr(self.keyring, "approval_independence"):
+            return str(self.keyring.approval_independence())
+        return "unregistered_keyring"
+
+    def _sod_warning_ar(self) -> str | None:
+        if hasattr(self.keyring, "sod_warning_ar"):
+            return self.keyring.sod_warning_ar()
+        return None
+
     def status(self, component_id: str | None = None, version: str | None = None) -> dict[str, Any]:
         if component_id is not None:
             components = [self._component(component_id, version)]
@@ -1562,6 +1607,11 @@ class InboxPipeline:
                         component.state.value, "لا خطوة تالية متاحة من هذه الحالة."
                     ),
                     "lifecycle_events": list(component.lifecycle_events),
+                    "approval_independence": self._independence(),
                 }
             )
-        return {"components": items, "count": len(items)}
+        return {
+            "components": items, "count": len(items),
+            "approval_independence": self._independence(),
+            "sod_warning_ar": self._sod_warning_ar(),
+        }

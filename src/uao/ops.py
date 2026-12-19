@@ -274,6 +274,26 @@ def gate_report(
 
     add("audit_chain", bool(health["state"].get("audit_chain_valid", True))
         if state_path else None, "SQLite audit hash chain")
+    # T8: separation-of-duties independence is a named check.  A
+    # declared single_operator deployment is yellow (warn) with the
+    # Arabic reason -- never a silent pass.
+    deployment_mode = health["state"].get("deployment_mode")
+    if state_path and deployment_mode == "single_operator":
+        checks.append({
+            "name": "sod_independence", "status": "warn",
+            "color": "yellow",
+            "detail": "single_operator: هذا التثبيت يديره شخص واحد؛ "
+                      "فصل الواجبات غير محقق"})
+    elif state_path:
+        checks.append({
+            "name": "sod_independence", "status": "pass",
+            "detail": f"deployment_mode={deployment_mode or 'quorum'}; "
+                      "sensitive roles require a quorum of "
+                      "independent admins"})
+    else:
+        checks.append({
+            "name": "sod_independence", "status": "not_run",
+            "detail": "no state supplied"})
     valid_count = (
         isinstance(test_count, int) and not isinstance(test_count, bool)
         and 0 < test_count <= 100000
@@ -344,7 +364,15 @@ def gate_report(
             "ولا تثبت حجمًا موزعًا"
         ),
     }
-    report["ok"] = all(c["status"] == "pass" for c in checks)
-    report["verdict"] = "pass" if report["ok"] else "fail_or_not_run"
+    report["ok"] = all(
+        c["status"] == "pass"
+        or (c["name"] == "sod_independence" and c["status"] == "warn")
+        for c in checks)
+    report["sod_independence"] = next(
+        (c for c in checks if c["name"] == "sod_independence"), None)
+    report["verdict"] = (
+        "pass_with_warnings" if report["ok"] and any(
+            c["status"] == "warn" for c in checks)
+        else "pass" if report["ok"] else "fail_or_not_run")
     report["report_digest"] = digest(redact(report))
     return report

@@ -20,6 +20,8 @@ from typing import Any
 from ..gateway import ToolGateway
 from ..registry import CapabilityRegistry
 from ..security import ApprovalStore, AuditLog, DelegationAuthority
+from .actor_bindings import ActorBinding, ActorBindingRegistry
+from .contexts import ContextRegistry, RegisteredContext
 from .principals import PrincipalRecord, PrincipalRegistry
 
 
@@ -33,6 +35,20 @@ class Kernel:
         self.simulated = simulated
         self.registry = CapabilityRegistry(store)
         self.principals = PrincipalRegistry(store=store)
+        self.principals.simulated = simulated
+        if not simulated:
+            # T6 migration: simulated bootstrap principals found on
+            # a non-simulated profile become simulated_legacy and
+            # can sign nothing until a real owner revokes them.
+            self.principals.mark_simulated_legacy()
+        # T2: actor -> runtime-principal bindings, MAC rows in the
+        # same store; the kernel alone loads actor identities.
+        self.actor_bindings = ActorBindingRegistry(
+            store, principals=self.principals)
+        # T3: context packs registered by owner envelope, MAC rows;
+        # execute carries context_id only.
+        self.contexts = ContextRegistry(
+            store, principals=self.principals)
         self.authority = DelegationAuthority(store)
         self.approvals = ApprovalStore(
             store, simulated=simulated, principals=self.principals)
@@ -46,32 +62,91 @@ class Kernel:
     def enroll_first_admin(self, principal_id: str, *, kind: str = "human",
                            controller: str, key_bytes: bytes,
                            roles: frozenset[str] = frozenset({"admin"}),
+                           trust: str = "enrolled",
+                           single_operator: bool = False,
+                           quorum_k: int = 2,
+                           founding_admins: Any = (),
+                           os_uid: int | None = None,
                            ) -> PrincipalRecord:
         record = self.principals.enroll_first_admin(
             principal_id, kind=kind, controller=controller,
-            key_bytes=key_bytes, roles=roles)
+            key_bytes=key_bytes, roles=roles, trust=trust,
+            single_operator=single_operator, quorum_k=quorum_k,
+            founding_admins=founding_admins, os_uid=os_uid)
         self.audit.append(
             "principal.enrolled_first_admin", actor=principal_id,
             subject=principal_id,
             payload={"kind": kind, "controller": controller,
-                     "roles": sorted(record.roles)})
+                     "roles": sorted(record.roles), "trust": record.trust,
+                     "deployment_mode": self.principals.deployment_mode,
+                     "quorum_k": self.principals.quorum_k,
+                     "founding_admins": [
+                         str(extra.get("id", ""))
+                         for extra in founding_admins or ()]})
         return record
 
     def enroll_principal(self, *, envelope: dict[str, Any],
                          principal_id: str, kind: str, controller: str,
                          key_bytes: bytes,
                          roles: frozenset[str] = frozenset(),
-                         org_id: str = "") -> PrincipalRecord:
+                         org_id: str = "",
+                         trust: str = "enrolled",
+                         envelopes: Any = None,
+                         os_uid: int | None = None) -> PrincipalRecord:
         record = self.principals.enroll(
             envelope=envelope, principal_id=principal_id, kind=kind,
             controller=controller, key_bytes=key_bytes, roles=roles,
-            org_id=org_id)
+            org_id=org_id, trust=trust, envelopes=envelopes,
+            os_uid=os_uid)
         self.audit.append(
             "principal.enrolled", actor=str(envelope.get("signer_id", "")),
             subject=principal_id,
             payload={"kind": kind, "controller": controller,
-                     "roles": sorted(record.roles)})
+                     "roles": sorted(record.roles), "trust": record.trust,
+                     "enrollment_root": list(record.enrollment_root),
+                     "os_uid": record.os_uid,
+                     "deployment_mode": self.principals.deployment_mode})
         return record
+
+    def register_context(self, *, envelope: dict[str, Any],
+                         fields: dict[str, Any]) -> RegisteredContext:
+        """Owner-signed context registration (T3), audited."""
+        registered = self.contexts.register(
+            envelope=envelope, fields=fields)
+        self.audit.append(
+            "context.registered", actor=registered.created_by,
+            subject=registered.id,
+            payload={"context_digest": registered.context_digest,
+                     "allowed_operations":
+                         registered.fields["allowed_operations"]})
+        return registered
+
+    def revoke_principal(self, *, envelope: dict[str, Any],
+                         principal_id: str) -> PrincipalRecord:
+        """Signed admin revocation (T6 migration exit)."""
+        record = self.principals.revoke_signed(
+            envelope=envelope, principal_id=principal_id)
+        self.audit.append(
+            "principal.revoked", actor=str(envelope.get("signer_id", "")),
+            subject=principal_id,
+            payload={"kind": record.kind, "trust": record.trust,
+                     "status": record.status})
+        return record
+
+    def bind_actor(self, **kwargs: Any) -> ActorBinding:
+        """Owner/self-signed actor binding (T2), audited by the kernel."""
+        binding = self.actor_bindings.bind(**kwargs)
+        self.audit.append(
+            "actor_binding.created", actor=binding.created_by,
+            subject=binding.actor_id,
+            payload={
+                "kind": binding.kind,
+                "bound_runtime_principal":
+                    binding.bound_runtime_principal,
+                "org_id": binding.org_id,
+                "expires_at": binding.expires_at,
+            })
+        return binding
 
     # -- decision surface: references and envelopes only ---------------
     def approve(self, approval_id: str, *,

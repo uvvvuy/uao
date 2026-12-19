@@ -58,7 +58,7 @@ class UniversalSystem:
     kernel: Kernel | None = None
     http_server: ThreadingHTTPServer | None = None
     shared: dict[str, Any] | None = None
-    bootstrap_mode: str = "simulated_local_init"
+    bootstrap_mode: str = "signed"
 
     def close(self) -> None:
         if self.http_server is not None:
@@ -120,6 +120,7 @@ def build_universal_system(
     *,
     store: SQLiteStore | None = None,
     mode: str = "reference_scenario",
+    kernel_key_file: str | Path | None = None,
 ) -> UniversalSystem:
     """mode="service": no automatic approver (C1) — writes wait for a
     signed human envelope.  mode="reference_scenario": simulated
@@ -128,13 +129,27 @@ def build_universal_system(
         raise ValueError(f"unknown universal system mode: {mode!r}")
     simulated = mode == "reference_scenario"
     if store is None and state_path is not None:
-        store = SQLiteStore(state_path)
+        # T7: service-mode stores take the kernel key from the
+        # operator-supplied file / UAO_KERNEL_KEY_FILE, outside the
+        # state directory; the default sibling is refused by the
+        # kernel process on non-simulated profiles.
+        store = SQLiteStore(
+            state_path,
+            kernel_key_file=kernel_key_file
+            or os.environ.get("UAO_KERNEL_KEY_FILE") or None)
     # One trust root (Q2): service mode approves only by signed
     # envelope from an enrolled principal; reference mode is simulated.
     kernel = Kernel(store, simulated=simulated)
     # Embedded adapters activate only from the verified signed
-    # bootstrap set (Q6); fresh state = labelled simulated local init.
-    bootstrap_components, bootstrap_mode = ensure_bootstrap(kernel)
+    # bootstrap set (Q6).  Service mode with no enrolled owner
+    # fails NoOwnerEnrolled (T6); only the simulated reference
+    # scenario uses labelled simulated local init.
+    try:
+        bootstrap_components, bootstrap_mode = ensure_bootstrap(kernel)
+    except Exception:
+        if store is not None:
+            store.close()
+        raise
     registry = kernel.registry
     approvals = kernel.approvals
     audit = kernel.audit
@@ -158,7 +173,13 @@ def build_universal_system(
         kernel, None, store, bootstrap_mode)
     with _warnings.catch_warnings():
         _warnings.simplefilter("ignore")
-        _in_process_client = InProcessKernelClient(_host)
+        # Workflow sub-DAG speaks as its own wrapper principal; on
+        # the non-simulated service profile it is not auto-enrolled,
+        # so a workflow task fails closed until an owner enrolls
+        # runtime:kernel-workflow, binds the actor, and issues a
+        # root grant for the sub-plan (documented limit).
+        _in_process_client = InProcessKernelClient(
+            _host, principal_id="runtime:kernel-workflow")
     orchestrator = Orchestrator(
         kernel_client=_in_process_client,
         registry=registry,
@@ -225,22 +246,26 @@ def build_universal_system(
     registrations = [
         CallableAdapter(
             AdapterSpec(component_id="uao.algorithm-stats", kind="algorithm", name="Stats",
-                        operation_id="compute", capability="math.stats"),
+                        operation_id="compute", capability="math.stats",
+                        resource_template="none"),
             algorithm,
         ),
         CallableAdapter(
             AdapterSpec(component_id="uao.library-text", kind="library", name="Text Library",
-                        operation_id="normalize", capability="text.normalize"),
+                        operation_id="normalize", capability="text.normalize",
+                        resource_template="none"),
             library,
         ),
         CallableAdapter(
             AdapterSpec(component_id="uao.agent-planner", kind="agent", name="Planner Agent",
-                        operation_id="plan", capability="agent.plan"),
+                        operation_id="plan", capability="agent.plan",
+                        resource_template="none"),
             agent,
         ),
         ModelAdapter(
             AdapterSpec(component_id="uao.model-local", kind="model", name="Local Model",
-                        operation_id="generate", capability="model.generate"),
+                        operation_id="generate", capability="model.generate",
+                        resource_template="none"),
             model_transport,
         ),
         CallableAdapter(
@@ -262,7 +287,8 @@ def build_universal_system(
         ),
         SubprocessAdapter(
             AdapterSpec(component_id="uao.programming-tool", kind="tool", name="Programming Tool",
-                        operation_id="run_check", capability="code.check"),
+                        operation_id="run_check", capability="code.check",
+                        resource_template="none"),
             [sys.executable, "-c",
              "import json,sys; d=json.load(sys.stdin); "
              "print(json.dumps({'checked': True, 'lines': len(str(d.get('code','')).splitlines())}))"],
@@ -271,7 +297,8 @@ def build_universal_system(
         ),
         HttpAdapter(
             AdapterSpec(component_id="uao.local-service", kind="service", name="Local HTTP Service",
-                        operation_id="call", capability="service.call"),
+                        operation_id="call", capability="service.call",
+                        resource_template="none"),
             base_url,
             allowed_origins=frozenset({base_url}),
             path="/echo",
@@ -279,7 +306,8 @@ def build_universal_system(
         ),
         SQLiteDataSourceAdapter(
             AdapterSpec(component_id="uao.data-facts", kind="data_source", name="Facts",
-                        operation_id="query", capability="data.query"),
+                        operation_id="query", capability="data.query",
+                        resource_template="none"),
             data_db,
             queries={"fact": "SELECT id, text FROM facts WHERE id = ?"},
         ),
@@ -336,7 +364,8 @@ def build_universal_system(
     catalog.register(
         CallableAdapter(
             AdapterSpec(component_id="uao.workflow-verify", kind="workflow", name="Verify Workflow",
-                        operation_id="run", capability="workflow.verify"),
+                        operation_id="run", capability="workflow.verify",
+                        resource_template="none"),
             orchestrator.workflow_handler(subplan),
         )
     )
@@ -421,7 +450,7 @@ def run_acceptance(state_path: str | Path | None = None) -> dict[str, Any]:
     from .kernel.client import in_process_kernel_requested
     if in_process_kernel_requested():
         result = _run_acceptance_in_process(state_path)
-        result["kernel_mode"] = "in_process"
+        result["kernel_mode"] = "in_process (dev)"
         return result
     import tempfile
     from .kernel.client import connect_or_launch_kernel

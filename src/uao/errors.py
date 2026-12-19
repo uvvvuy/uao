@@ -68,6 +68,14 @@ class IdentityError(AuthorizationError):
     """Signed identity envelope was invalid, expired, or replayed."""
 
 
+class NoOwnerEnrolled(IdentityError):
+    """A non-simulated profile has no enrolled human owner (T6).
+
+    The kernel never invents one: startup fails closed until a human
+    runs ``uao init`` with a key they generated themselves.
+    """
+
+
 class IsolationError(AdapterError):
     """Execution would escape its network/file/resource policy."""
 

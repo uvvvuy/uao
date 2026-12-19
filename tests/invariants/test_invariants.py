@@ -31,9 +31,43 @@ class Invariants(unittest.TestCase):
             op.derive_resource({"note_id": "../admin"})
 
     def test_inv04_signed_human_approval(self):
+        # T6: service mode requires a real enrolled owner+approver;
+        # a fresh state fails NoOwnerEnrolled instead of inventing
+        # a human approver.
+        from uao.errors import NoOwnerEnrolled
         from uao.scenarios import build_universal_system
-        s = build_universal_system(mode="service")
-        self.assertIsNone(s.orchestrator.approval_provider)
+        with self.assertRaises(NoOwnerEnrolled):
+            build_universal_system(mode="service")
+        sys.path.insert(0, str(ROOT))
+        from tests._support import (
+            enroll_test_owner_and_approver, honest_kernel_key_file)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = str(Path(tmp) / "state.db")
+            enroll_test_owner_and_approver(state)
+            s = build_universal_system(
+                state, mode="service",
+                kernel_key_file=honest_kernel_key_file(state))
+            try:
+                self.assertIsNone(s.orchestrator.approval_provider)
+                self.assertEqual(s.bootstrap_mode, "signed")
+            finally:
+                s.close()
+
+    def test_inv13_no_simulated_init_on_non_simulated_kernel(self):
+        # T6 invariant: simulated=false beside
+        # bootstrap_mode=simulated_local_init is unrepresentable.
+        from uao.errors import IdentityError
+        from uao.kernel import Kernel
+        from uao.kernel_host import HostedSystem
+        with self.assertRaises(IdentityError):
+            HostedSystem(
+                "universal-service", Kernel(simulated=False), None,
+                None, "simulated_local_init")
+        # The simulated combination remains representable.
+        host = HostedSystem(
+            "demo", Kernel(simulated=True), None, None,
+            "simulated_local_init")
+        self.assertEqual(host.bootstrap_mode, "simulated_local_init")
 
     def test_inv05_digest_binding(self):
         from uao.demo import build_demo_system
