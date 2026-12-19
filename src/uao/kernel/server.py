@@ -20,6 +20,16 @@ from SO_PEERCRED is compared with the signing principal's
 registered ``os_uid`` as a second layer over HMAC; where
 SO_PEERCRED is unavailable, status declares it and a principal
 with a registered uid is refused rather than pretended-checked.
+
+Round 4: U5 refuses to serve a non-simulated profile whose
+launching wrapper key file sits inside the state directory.
+U4 ``admin_join`` is the one message an unenrolled principal may
+send: the second founder's own ritual, self-signed with the key
+being enrolled, accepted only while the founding quorum is
+incomplete, with the joiner ``os_uid`` recorded from SO_PEERCRED
+here -- never from the payload.  The first founder's uid counts
+as proven only when the kernel init process itself ran as the
+asserted ``--init-os-uid``.
 """
 
 from __future__ import annotations
@@ -46,8 +56,11 @@ _MESSAGES = {
     "grant_issue_root", "grant_issue_child", "grant_status",
     "audit_note", "catalog", "outcome_record", "human_tasks",
     "records_load", "record_save", "demo_info", "universal_info",
+    "orchestration_load", "plan_save", "task_transition",
+    "attempt_result", "actor_session_open", "actor_session_close",
     "inbox_scan", "inbox_stage", "inbox_status", "enroll",
-    "principal_revoke", "actor_bind", "context_register",
+    "principal_revoke", "actor_bind", "actor_binding_revoke",
+    "identity_conflict_resolve", "context_register", "admin_join",
 }
 _MAX_FRAME = 4_194_304
 
@@ -119,6 +132,34 @@ def assert_kernel_key_outside_state_dir(host: Any) -> None:
             "--kernel-key-file at it (docs/DEPLOYMENT_KERNEL.md)")
 
 
+def assert_wrapper_key_outside_state_dir(
+        host: Any, principal_id: str | None,
+        key_file: str | Path | None) -> None:
+    """U5/D9: non-simulated wrapper key outside the state directory.
+
+    The client refuses before spawning; the server refuses again
+    so a directly launched kernel (serve-kernel) cannot serve
+    with a wrapper key inside the state directory either.
+    """
+    if not principal_id or key_file is None:
+        return
+    if not str(principal_id).startswith(("runtime:", "cli:")):
+        return
+    store = host.store or getattr(host.kernel, "store", None)
+    if store is None:
+        return
+    state_dir = Path(store.path).expanduser().resolve().parent
+    key_path = Path(key_file).expanduser().resolve()
+    if key_path.parent == state_dir or state_dir in key_path.parents:
+        raise IdentityError(
+            f"wrapper key {key_path} for {principal_id!r} is "
+            f"inside the state directory {state_dir}; on a "
+            "non-simulated profile the wrapper key must live "
+            "outside the state directory (UAO_WRAPPER_KEY_DIR or "
+            "an explicit key file outside the state directory) "
+            "(U5/D9)")
+
+
 def assert_run_as(run_as: str | None) -> None:
     """serve-kernel --run-as: this process must be that OS user."""
     if not run_as:
@@ -183,6 +224,8 @@ class KernelServer:
             # reports NoOwnerEnrolled first.
             try:
                 assert_kernel_key_outside_state_dir(self.host)
+                assert_wrapper_key_outside_state_dir(
+                    self.host, client_principal_id, client_key_file)
             except IdentityError:
                 self.host.close()
                 raise
@@ -221,6 +264,19 @@ class KernelServer:
         message = payload_peek.get("message")
         if message not in _MESSAGES:
             raise ValidationError(f"unknown kernel message: {message!r}")
+        if message == "admin_join":
+            # U4: the joiner is not enrolled yet; the outer
+            # envelope is verified against the very key being
+            # enrolled (proof of possession), and the joiner
+            # os_uid is the SO_PEERCRED peer uid recorded here,
+            # never a payload claim.  Dispatch enforces the
+            # founding-window conditions.
+            payload = self._verify_join_envelope(envelope)
+            from ..kernel_host import dispatch
+            result = dispatch(
+                self.host, str(payload.get("principal_id", "")),
+                message, payload, peer_uid=peer_uid)
+            return {"ok": True, "result": result}
         principal, payload = self.kernel.principals.verify(
             envelope, purpose=f"kernel_{message}")
         # T7: SO_PEERCRED uid vs the signer's registered os_uid.
@@ -230,6 +286,43 @@ class KernelServer:
         from ..kernel_host import dispatch
         result = dispatch(self.host, principal.id, message, payload)
         return {"ok": True, "result": result}
+
+    def _verify_join_envelope(
+            self, envelope: dict[str, Any]) -> dict[str, Any]:
+        """Verify an unenrolled joiner's outer envelope (U4).
+
+        The payload carries ``key_hex`` (the key being enrolled,
+        as enrollment messages do); the envelope signature must
+        verify under that key and the signer must be the joining
+        principal.  Authority to join is decided in dispatch /
+        the principal registry (founding window, peercred uid),
+        not by this signature alone.
+        """
+        from ..models import Identity
+        from ..vault import IdentityKeyring
+        payload_peek = envelope.get("payload") or {}
+        principal_id = str(payload_peek.get("principal_id", ""))
+        kind = str(payload_peek.get("kind", "human"))
+        if envelope.get("signer_id") != principal_id \
+                or envelope.get("signer_kind") != kind:
+            raise IdentityError(
+                "admin join envelope signer must be the joining "
+                "founder themselves")
+        try:
+            key_bytes = bytes.fromhex(
+                str(payload_peek.get("key_hex", "")))
+        except ValueError:
+            raise IdentityError(
+                "admin join key_hex is malformed") from None
+        if len(key_bytes) < 32:
+            raise IdentityError(
+                "admin join key must be at least 32 bytes")
+        keyring = IdentityKeyring()
+        identity = Identity(id=principal_id, kind=kind)
+        keyring.load_signing_key(identity, key_bytes)
+        return keyring.verify(
+            envelope, purpose="kernel_admin_join",
+            consume_nonce=False)
 
     def serve_forever(self, *, block: bool = False) -> None:
         outer = self
@@ -350,12 +443,20 @@ def main(argv: list[str] | None = None) -> int:
                     "controller": args.init_founding_controller,
                     "key_bytes": key_file_bytes(Path(
                         args.init_founding_key_file).read_bytes())})
+            # U4: the first founder's uid is OS-proven only when
+            # this init process itself runs as the asserted uid;
+            # any other asserted uid is declared, unproven.
+            os_uid_source = (
+                "init_process"
+                if args.init_os_uid is not None
+                and args.init_os_uid == os.getuid() else "")
             record = host.kernel.enroll_first_admin(
                 args.init_admin, kind=args.init_kind,
                 controller=args.init_controller, key_bytes=key_bytes,
                 single_operator=args.init_single_operator,
                 quorum_k=args.init_quorum_k,
-                founding_admins=founding, os_uid=args.init_os_uid)
+                founding_admins=founding, os_uid=args.init_os_uid,
+                os_uid_source=os_uid_source)
             print(json.dumps({
                 "valid": True, "admin": record.id,
                 "controller": record.controller,

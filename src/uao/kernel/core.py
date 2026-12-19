@@ -17,11 +17,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..canonical import digest
+from ..errors import IdentityError
 from ..gateway import ToolGateway
 from ..registry import CapabilityRegistry
 from ..security import ApprovalStore, AuditLog, DelegationAuthority
 from .actor_bindings import ActorBinding, ActorBindingRegistry
 from .contexts import ContextRegistry, RegisteredContext
+from .identities import HUMAN_KINDS, IdentityIndex
 from .principals import PrincipalRecord, PrincipalRegistry
 
 
@@ -34,7 +37,12 @@ class Kernel:
         # approvals are verified against enrolled principals either way.
         self.simulated = simulated
         self.registry = CapabilityRegistry(store)
-        self.principals = PrincipalRegistry(store=store)
+        # U2: one identity namespace index, shared by enrollment
+        # and actor binding; constructing it over an existing store
+        # marks pre-U2 kind collisions identity_conflict.
+        self.identities = IdentityIndex(store)
+        self.principals = PrincipalRegistry(
+            store=store, identities=self.identities)
         self.principals.simulated = simulated
         if not simulated:
             # T6 migration: simulated bootstrap principals found on
@@ -44,7 +52,8 @@ class Kernel:
         # T2: actor -> runtime-principal bindings, MAC rows in the
         # same store; the kernel alone loads actor identities.
         self.actor_bindings = ActorBindingRegistry(
-            store, principals=self.principals)
+            store, principals=self.principals,
+            identities=self.identities)
         # T3: context packs registered by owner envelope, MAC rows;
         # execute carries context_id only.
         self.contexts = ContextRegistry(
@@ -67,12 +76,14 @@ class Kernel:
                            quorum_k: int = 2,
                            founding_admins: Any = (),
                            os_uid: int | None = None,
+                           os_uid_source: str = "",
                            ) -> PrincipalRecord:
         record = self.principals.enroll_first_admin(
             principal_id, kind=kind, controller=controller,
             key_bytes=key_bytes, roles=roles, trust=trust,
             single_operator=single_operator, quorum_k=quorum_k,
-            founding_admins=founding_admins, os_uid=os_uid)
+            founding_admins=founding_admins, os_uid=os_uid,
+            os_uid_source=os_uid_source)
         self.audit.append(
             "principal.enrolled_first_admin", actor=principal_id,
             subject=principal_id,
@@ -82,7 +93,13 @@ class Kernel:
                      "quorum_k": self.principals.quorum_k,
                      "founding_admins": [
                          str(extra.get("id", ""))
-                         for extra in founding_admins or ()]})
+                         for extra in founding_admins or ()],
+                     # U4: grade at founding time; same-command
+                     # founding admins are quorum_declared.
+                     "approval_independence":
+                         self.principals.approval_independence(),
+                     "os_uid": record.os_uid,
+                     "os_uid_source": record.os_uid_source})
         return record
 
     def enroll_principal(self, *, envelope: dict[str, Any],
@@ -92,12 +109,13 @@ class Kernel:
                          org_id: str = "",
                          trust: str = "enrolled",
                          envelopes: Any = None,
-                         os_uid: int | None = None) -> PrincipalRecord:
+                         os_uid: int | None = None,
+                         no_peercred: bool = False) -> PrincipalRecord:
         record = self.principals.enroll(
             envelope=envelope, principal_id=principal_id, kind=kind,
             controller=controller, key_bytes=key_bytes, roles=roles,
             org_id=org_id, trust=trust, envelopes=envelopes,
-            os_uid=os_uid)
+            os_uid=os_uid, no_peercred=no_peercred)
         self.audit.append(
             "principal.enrolled", actor=str(envelope.get("signer_id", "")),
             subject=principal_id,
@@ -105,7 +123,37 @@ class Kernel:
                      "roles": sorted(record.roles), "trust": record.trust,
                      "enrollment_root": list(record.enrollment_root),
                      "os_uid": record.os_uid,
-                     "deployment_mode": self.principals.deployment_mode})
+                     "no_peercred": record.no_peercred,
+                     "deployment_mode": self.principals.deployment_mode,
+                     "approval_independence":
+                         self.principals.approval_independence()})
+        return record
+
+    def join_founding_admin(self, *, envelope: dict[str, Any],
+                            principal_id: str, kind: str,
+                            controller: str, key_bytes: bytes,
+                            peer_uid: int | None) -> PrincipalRecord:
+        """Second founder's own join ritual (U4), audited.
+
+        ``peer_uid`` comes from SO_PEERCRED in the server, never
+        from the join payload; the resulting grade is whatever
+        the proven uids actually establish.
+        """
+        record = self.principals.join_founding_admin(
+            envelope=envelope, principal_id=principal_id, kind=kind,
+            controller=controller, key_bytes=key_bytes,
+            peer_uid=peer_uid)
+        self.audit.append(
+            "principal.founding_admin_joined", actor=principal_id,
+            subject=principal_id,
+            payload={"kind": kind, "controller": controller,
+                     "roles": sorted(record.roles),
+                     "os_uid": record.os_uid,
+                     "os_uid_source": record.os_uid_source,
+                     "founding_via": record.founding_via,
+                     "approval_independence":
+                         self.principals.approval_independence(),
+                     "envelope_digest": digest(envelope)})
         return record
 
     def register_context(self, *, envelope: dict[str, Any],
@@ -123,21 +171,38 @@ class Kernel:
 
     def revoke_principal(self, *, envelope: dict[str, Any],
                          principal_id: str) -> PrincipalRecord:
-        """Signed admin revocation (T6 migration exit)."""
+        """Signed admin revocation (T6 migration exit).
+
+        U1: revoking a principal also revokes their actor bindings
+        -- a human's consent binding dies with their principal, and
+        re-enrollment never resurrects it.
+        """
         record = self.principals.revoke_signed(
             envelope=envelope, principal_id=principal_id)
+        removed = self.actor_bindings.revoke_for_actor(principal_id)
         self.audit.append(
             "principal.revoked", actor=str(envelope.get("signer_id", "")),
             subject=principal_id,
             payload={"kind": record.kind, "trust": record.trust,
-                     "status": record.status})
+                     "status": record.status,
+                     "actor_bindings_revoked": [
+                         binding.id for binding in removed]})
         return record
 
     def bind_actor(self, **kwargs: Any) -> ActorBinding:
-        """Owner/self-signed actor binding (T2), audited by the kernel."""
+        """Owner/self-signed actor binding (T2/U1), audited.
+
+        A human binding is the human's own consent act, audited as
+        ``actor_binding.human_consented`` carrying the digest of
+        the human's envelope; a machine binding is the owner's act.
+        """
         binding = self.actor_bindings.bind(**kwargs)
+        envelope = kwargs.get("envelope") or {}
+        human = binding.kind in HUMAN_KINDS
         self.audit.append(
-            "actor_binding.created", actor=binding.created_by,
+            "actor_binding.human_consented" if human
+            else "actor_binding.created",
+            actor=binding.created_by,
             subject=binding.actor_id,
             payload={
                 "kind": binding.kind,
@@ -145,8 +210,133 @@ class Kernel:
                     binding.bound_runtime_principal,
                 "org_id": binding.org_id,
                 "expires_at": binding.expires_at,
+                "human_binding_max_hours":
+                    binding.human_binding_max_hours,
+                "envelope_digest": digest(envelope),
             })
         return binding
+
+    def revoke_actor_binding(self, *, envelope: dict[str, Any],
+                             actor_id: str,
+                             bound_runtime_principal: str,
+                             ) -> ActorBinding:
+        """Revoke a binding (U1: human bindings by the human alone)."""
+        binding = self.actor_bindings.revoke(
+            envelope=envelope, actor_id=actor_id,
+            bound_runtime_principal=bound_runtime_principal)
+        self.audit.append(
+            "actor_binding.revoked",
+            actor=str(envelope.get("signer_id", "")),
+            subject=actor_id,
+            payload={
+                "kind": binding.kind,
+                "bound_runtime_principal":
+                    binding.bound_runtime_principal,
+                "envelope_digest": digest(envelope),
+            })
+        return binding
+
+    def resolve_identity_conflict(
+            self, *, identity_id: str, kind: str,
+            owner_envelope: dict[str, Any],
+            human_envelope: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+        """Resolve an ``identity_conflict`` (U2 migration exit).
+
+        Requires the owner's envelope and, when a human/user kind
+        is one of the conflicting kinds, the concerned human's own
+        envelope -- the registered human principal of that name.
+        The losing side is removed atomically with the resolution:
+        bindings of other kinds are deleted and a principal of
+        another kind is revoked, so the name speaks with exactly
+        the chosen kind afterwards.  A conflict whose human side
+        has no registered human principal cannot be resolved (no
+        one can consent for that human) and stays refused.
+        """
+        record = self.identities.get(identity_id)
+        if record is None or record["status"] != "identity_conflict":
+            raise IdentityError(
+                f"identity {identity_id!r} has no identity_conflict "
+                "to resolve")
+        if kind not in record["conflict_kinds"]:
+            raise IdentityError(
+                f"identity_conflict resolution kind {kind!r} is not "
+                f"one of the conflicting kinds "
+                f"{sorted(record['conflict_kinds'])} for "
+                f"{identity_id!r}")
+        payload = {"identity_id": identity_id, "kind": kind}
+        # Presence/consentability checks before verifying (and
+        # consuming) any envelope, so a refused attempt does not
+        # burn a valid owner envelope on replay protection.
+        human_record = None
+        if HUMAN_KINDS & set(record["conflict_kinds"]):
+            human_record = self.principals.get(identity_id)
+            if human_record is None \
+                    or human_record.kind not in HUMAN_KINDS \
+                    or human_record.status != "active":
+                raise IdentityError(
+                    f"identity_conflict for {identity_id!r} cannot "
+                    "be resolved: the concerned human is not a "
+                    "registered active human principal, so no one "
+                    "can consent for them; execution under this "
+                    "name stays refused (STOP, not a silent "
+                    "downgrade)")
+            if human_envelope is None:
+                raise IdentityError(
+                    "identity_conflict resolution requires the "
+                    "concerned human's own envelope as well as the "
+                    "owner's")
+        owner, owner_payload = self.principals.verify(
+            owner_envelope, purpose="identity_conflict_resolve")
+        if owner.kind not in HUMAN_KINDS or "owner" not in owner.roles:
+            raise IdentityError(
+                "identity_conflict resolution requires an owner "
+                "envelope")
+        if owner_payload != payload:
+            raise IdentityError(
+                "identity_conflict_resolve owner envelope does not "
+                "bind identity_id/kind")
+        human_digest = None
+        if human_record is not None:
+            human, human_payload = self.principals.verify(
+                human_envelope, purpose="identity_conflict_resolve")
+            if human.id != identity_id \
+                    or human.kind != human_record.kind:
+                raise IdentityError(
+                    "identity_conflict resolution human envelope "
+                    "must be signed by the concerned human "
+                    f"{identity_id!r} themselves")
+            if human_payload != payload:
+                raise IdentityError(
+                    "identity_conflict_resolve human envelope does "
+                    "not bind identity_id/kind")
+            human_digest = digest(human_envelope)
+        # Losing side removed before the index settles, so no
+        # restart can re-observe the collision.
+        removed = self.actor_bindings.revoke_for_actor(
+            identity_id,
+            kinds=frozenset(
+                item for item in record["conflict_kinds"]
+                if item != kind))
+        principal = self.principals.get(identity_id)
+        principal_revoked = False
+        if principal is not None and principal.kind != kind \
+                and principal.status == "active":
+            self.principals.revoke(identity_id)
+            principal_revoked = True
+        resolved = self.identities.resolve_conflict(identity_id, kind)
+        self.audit.append(
+            "identity_conflict.resolved", actor=owner.id,
+            subject=identity_id,
+            payload={
+                "kind": kind,
+                "conflict_kinds": sorted(record["conflict_kinds"]),
+                "bindings_removed": [b.id for b in removed],
+                "principal_revoked": principal_revoked,
+                "owner_envelope_digest": digest(owner_envelope),
+                "human_envelope_digest": human_digest,
+            })
+        return resolved
 
     # -- decision surface: references and envelopes only ---------------
     def approve(self, approval_id: str, *,

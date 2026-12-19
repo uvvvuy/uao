@@ -161,3 +161,153 @@ message may carry, and which resource an operation binds:
   `kernel_fully_trusted_hmac` in status — HMAC means the kernel
   holds every principal secret and can sign as any human; no
   public-key verifier is activated.
+
+## ABI 8 (2026-12-19, local, unpushed; directive 4 slice U3)
+
+Narrowing only; no authority widened. Task state is kernel-owned:
+the runtime wrapper can no longer write orchestration rows, and a
+succeeded task exists only with a matching succeeded attempt in
+the kernel ledger.
+
+- `kernel/server.py`: transport whitelist gains
+  `orchestration_load`/`plan_save`/`task_transition`/
+  `attempt_result`; profile dispatch tables in `kernel_host.py`
+  (outside the lock) decide which profiles may use them, and
+  `records_load`/`record_save` are absent from non-simulated
+  tables (simulated only, labelled).
+- `kernel/client.py`: `KernelRecordStore` raw record load/save is
+  replaced by `KernelOrchestrationStore` (kernel-owned plan/task
+  state through the messages above; the old name aliases the new
+  interface).
+- Outside the lock, same slice: `kernel_host.py` validates
+  task transitions against the attempt ledger / human-task /
+  approval objects and writes result mirrors from the ledger;
+  `storage.py` MAC-signs `orchestration_plans`,
+  `orchestration_tasks`, `attempts`, and `human_tasks` (pre-U3
+  unsigned rows fail closed, never silently signed);
+  `orchestrator.py` re-reads succeeded results from the ledger
+  by `attempt_id` on resume instead of trusting the stored
+  mirror. Model-kind tasks execute only through the kernel
+  `execute` message like every other kind (no side path found).
+
+## ABI 9 (2026-12-19, local, unpushed; directive 4 slices U1+U2)
+
+Narrowing only; no authority widened. A human is represented only
+by their own consent, and one identity id has one kind everywhere.
+
+- `kernel/actor_bindings.py`: `is_owner` no longer binds a
+  human/user actor -- only `is_self` (the signer is that
+  registered active human, same kind) does, refusing literally
+  "human actor binding requires the human's own envelope"; an
+  unregistered human refuses naming registration. Human bindings
+  carry a mandatory `expires_at` (24-hour default cap, adjustable
+  only by the human's own signed `human_binding_max_hours`, itself
+  capped at 30 days), are revoked only by the human's envelope or
+  by revoking their principal, and expired consent refuses
+  execution. The owner binds only agent/system/company/team.
+  Simulated binding can never represent a human.
+- `kernel/identities.py` (new, locked): the kernel identity
+  namespace index (MAC rows in the store). Enrollment and actor
+  binding check and claim through it; a name existing with another
+  kind refuses "identity id already exists with kind <kind>".
+  Pre-U2 collisions are observed at kernel construction, marked
+  `identity_conflict`, and execution/binding/enrollment under the
+  name refuse until resolved with the owner's envelope and the
+  concerned human's envelope (losing bindings deleted, losing
+  principal revoked). A conflict with no registered human to
+  consent stays refused -- a documented STOP, not a downgrade.
+- `kernel/principals.py`: enrollment claims the identity namespace
+  before adding the principal.
+- `kernel/core.py`: shared identity index; human binds audit
+  `actor_binding.human_consented` with the human envelope digest;
+  principal revocation deletes the principal's actor bindings;
+  `revoke_actor_binding` and `resolve_identity_conflict` added.
+- `kernel/client.py` / `kernel/server.py`: signing helpers for the
+  human cap, binding revocation, and conflict resolution;
+  transport whitelist gains `actor_binding_revoke` and
+  `identity_conflict_resolve` (profile dispatch tables and the
+  inner envelopes decide authority, as before).
+- Outside the lock, same slices: `storage.py` MAC-signs the
+  `identities` table (additive on schema v4) and reports
+  `identity_conflicts` in summary; `kernel_host.py` dispatch
+  fields/roles for the two new messages, any registered human may
+  transport consent acts, `status.identity_conflicts`;
+  `cli.py` `actor bind` (human self-bind + signed cap),
+  `actor revoke`, `actor resolve-conflict`.
+
+## ABI 10 (2026-12-19, local, unpushed; directive 4 slice U6)
+
+Narrowing only; no authority widened. The carrier is not the
+speaker: speaking as an actor requires a short-lived actor session
+proved from above.
+
+- `kernel/client.py`: signing/MAC helpers for actor sessions
+  (`actor_session_fields`, `sign_actor_session_envelope`,
+  `actor_session_mac`, `with_actor_session`, `open_actor_session`,
+  `close_actor_session`). Signing side only; the kernel verifies
+  the proof against its registry and bound grant/context.
+- `kernel/server.py`: transport whitelist gains
+  `actor_session_open` and `actor_session_close` (profile dispatch
+  tables and the inner proof decide authority, as before).
+- Outside the lock, same slice: `kernel_host.py` owns the session
+  registry (key shown once, stored only wrapped under an ephemeral
+  kernel wrapping key with a record MAC, in kernel memory only),
+  opens sessions only by the human's own envelope, the owner's
+  plan envelope, a parent session narrowed to a descendant grant,
+  or a labelled simulated proof that exists only in simulated
+  dispatch tables, and gates `execute`/`approval_request`/
+  `action_digest` speaking as an actor on session match + request
+  MAC before any attempt is recorded; `orchestrator.py` opens one
+  session per task attempt (owner/human opener, labelled simulated
+  opener on simulated kernels) and closes it explicitly;
+  demo/cluster/benchmark client paths use labelled simulated
+  sessions.
+
+## ABI 11 (2026-12-19, local, unpushed; directive 4 slices U5+U4)
+
+Narrowing/labelling only; no authority widened except the
+founding-window `admin_join` ritual, which closes once the
+founding quorum is complete.
+
+- `kernel/principals.py`: independence grades
+  (`simulated | single_operator | quorum_declared |
+  quorum_os_separated`, never a bare quorum label) derived from
+  founding provenance (`founding_via`, `os_uid_source`);
+  same-command founding admins are `quorum_declared` with the
+  Arabic warning. `join_founding_admin` records the joiner
+  `os_uid` from SO_PEERCRED only. Wrapper (`runtime:*`/`cli:*`)
+  enrollment on a non-simulated kernel requires a registered
+  `os_uid` or a declared envelope-bound `no_peercred`
+  exception; `wrappers_without_peercred()` names the latter
+  and legacy wrappers alike.
+- `kernel/client.py`: `principal_key_file` resolves under
+  `UAO_WRAPPER_KEY_DIR` or an explicit `wrapper_key_dir`, and
+  by default outside the state directory on non-simulated
+  profiles; connect/launch refuse a wrapper key inside the
+  state directory before spawning (no orphan process).
+- `kernel/server.py`: transport whitelist gains `admin_join`
+  (outer envelope verified against the key being enrolled,
+  peer uid from SO_PEERCRED passed to dispatch, never from the
+  payload); non-simulated serving refuses a launching wrapper
+  key inside the state directory; the first founder's uid is
+  proven (`init_process`) only when the init process itself
+  ran as the asserted uid.
+- `kernel/core.py`: enrollment/join audit events carry the
+  grade and peercred facts; `join_founding_admin` audited as
+  `principal.founding_admin_joined`.
+- `security.py`: approval records carry the actual grade at
+  approval time; SoD root checks apply to both quorum grades.
+- Outside the lock, same slices: `kernel_host.py` dispatch
+  `admin_join` + `status.wrappers_without_peercred`, `cli.py`
+  `principal enroll --no-peercred` and `uao admin join`
+  (no `--by`), `storage.py` summary grades/wrappers and legacy
+  approval-label mapping to `quorum_declared`, `ops.py` gate
+  `sod_independence`/`wrapper_peercred` yellow checks,
+  `inbox.py` grade at gate time, `release.py` actual
+  acceptance-state grade. Mutations `wrapper-os-uid-optional`
+  (D8), `wrapper-key-in-state-dir` (D9),
+  `independence-label-collapse` (D6), and `join-peercred-off`
+  (D7) added (51 to 55); the D9 refusal is double-layered
+  (client + server), so its mutation targets wrapper-key
+  resolution into the state directory, which D9 kills at its
+  resolution assertion.

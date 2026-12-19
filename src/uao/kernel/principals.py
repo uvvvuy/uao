@@ -33,7 +33,27 @@ every approval then carries ``approval_independence:
 "single_operator"`` and status/inbox/release-check warn in Arabic
 that separation of duties is not achieved.  There is no silent
 k=1: the deployment mode is a MAC-signed kernel_config row set at
-init, and a state without one defaults to quorum.
+init, and a state without one defaults to quorum mode.
+
+Independence grades (round 4, U4): ``approval_independence`` is
+exactly one of ``simulated``, ``single_operator``,
+``quorum_declared``, or ``quorum_os_separated`` -- never a bare
+quorum label.  Founding admins created in one ``uao init``
+command (``--founding-admin``) are one ritual, so the grade is
+``quorum_declared`` with an Arabic warning, however many keys
+that command carried.  ``quorum_os_separated`` requires founding
+admins whose OS uids were proven by the operating system (the
+init process uid for the first founder, SO_PEERCRED for a later
+``uao admin join``) and are distinct: software cannot prove two
+keys are in two hands, only that two OS users presented them.
+
+Wrapper custody (round 4, U5): enrolling a ``runtime:*`` or
+``cli:*`` wrapper on a non-simulated kernel requires a
+registered ``os_uid`` (bound by the enrollment envelope, checked
+against SO_PEERCRED) or an explicitly declared ``no_peercred``
+exception bound by the same envelope.  Declared wrappers are
+listed in ``status.wrappers_without_peercred`` and turn the gate
+report yellow; the peercred layer never falls away silently.
 """
 
 from __future__ import annotations
@@ -46,6 +66,7 @@ from ..canonical import canonical_json, digest
 from ..errors import IdentityError
 from ..models import Identity
 from ..vault import IdentityKeyring
+from .identities import IdentityIndex
 
 
 class Verifier(Protocol):
@@ -83,6 +104,22 @@ class PrincipalRecord:
     # the kernel socket (Linux).  None = no uid registered; the
     # HMAC envelope alone speaks, and status says peercred state.
     os_uid: int | None = None
+    # U5: declared --no-peercred exception for a wrapper principal
+    # (runtime:*/cli:*), bound by the enrollment envelope.  Visible
+    # in status/gate, never a silent fallback.
+    no_peercred: bool = False
+    # U4: how os_uid was established -- "peercred" (SO_PEERCRED on
+    # the kernel socket, admin join), "init_process" (the uid of
+    # the kernel init process itself, first founder), "declared"
+    # (an operator-asserted --os-uid, unproven), or "" (none).
+    # Only peercred/init_process count toward quorum_os_separated.
+    os_uid_source: str = ""
+    # U4: founding ritual -- "init" (first founder), 
+    # "init_founding_admin" (same init command as the first
+    # founder: one ritual, declared grade), "admin_join" (the
+    # second founder's own separate ritual over the socket), or
+    # "" (not a founding admin).
+    founding_via: str = ""
 
 
 _SIMULATED_BOOTSTRAP = {
@@ -95,7 +132,22 @@ SENSITIVE_ROLES = frozenset({
     "approver", "inspector", "tester", "operator", "admin", "owner"})
 SINGLE_OPERATOR_WARNING_AR = (
     "هذا التثبيت يديره شخص واحد؛ فصل الواجبات غير محقق")
+QUORUM_DECLARED_WARNING_AR = (
+    "النِصاب مُعلَن من طقس واحد؛ الاستقلال غير مُثبت")
 DEFAULT_QUORUM_K = 2
+# U4: the only approval_independence grades any output may carry.
+APPROVAL_INDEPENDENCE_GRADES = frozenset({
+    "simulated", "single_operator", "quorum_declared",
+    "quorum_os_separated"})
+# U4: os_uid provenance that the operating system itself proved.
+PROVEN_OS_UID_SOURCES = frozenset({"peercred", "init_process"})
+# U5: wrapper principals carry other actors' speech; their keys
+# and peercred layer are guarded as such.
+WRAPPER_PREFIXES = ("runtime:", "cli:")
+
+
+def is_wrapper_principal(principal_id: str) -> bool:
+    return str(principal_id).startswith(WRAPPER_PREFIXES)
 
 
 def is_simulated_bootstrap_record(record: PrincipalRecord) -> bool:
@@ -109,8 +161,15 @@ class PrincipalRegistry:
     """Enrolled principals + their HMAC keys, durable when store-backed."""
 
     def __init__(self, keyring: IdentityKeyring | None = None,
-                 store: Any | None = None) -> None:
+                 store: Any | None = None,
+                 identities: IdentityIndex | None = None) -> None:
         self.store = store
+        # U2: one identity namespace.  The kernel hands the same
+        # index to this registry and to the actor bindings; a
+        # standalone registry builds its own over the same store
+        # (migration observation included), so enrollment can never
+        # mint a second kind for an existing name.
+        self.identities = identities or IdentityIndex(store)
         self.keyring = keyring or IdentityKeyring(store)
         self._lock = threading.RLock()
         self.records: dict[str, PrincipalRecord] = {}
@@ -153,6 +212,9 @@ class PrincipalRegistry:
                             if isinstance(data.get("os_uid"), int)
                             and not isinstance(data.get("os_uid"), bool)
                             else None),
+                    no_peercred=data.get("no_peercred") is True,
+                    os_uid_source=str(data.get("os_uid_source", "")),
+                    founding_via=str(data.get("founding_via", "")),
                 )
                 if "trust" not in data and is_simulated_bootstrap_record(
                         record):
@@ -202,24 +264,36 @@ class PrincipalRegistry:
                     "trust": record.trust,
                     "enrollment_root": list(record.enrollment_root),
                     "os_uid": record.os_uid,
+                    "no_peercred": record.no_peercred,
+                    "os_uid_source": record.os_uid_source,
+                    "founding_via": record.founding_via,
                 })
 
     def _add(self, identity: Identity, *, controller: str, org_id: str,
              roles: frozenset[str], key_bytes: bytes | None,
              trust: str = "enrolled",
              enrollment_root: tuple[str, ...] = (),
-             os_uid: int | None = None) -> PrincipalRecord:
+             os_uid: int | None = None,
+             no_peercred: bool = False,
+             os_uid_source: str = "",
+             founding_via: str = "") -> PrincipalRecord:
         if trust not in {"enrolled", "simulated", "simulated_legacy"}:
             raise IdentityError(f"unknown principal trust label: {trust!r}")
         with self._lock:
+            # U2 namespace first: enrolling an existing name under
+            # another kind refuses naming the existing kind, even
+            # when that name is also an active principal.
+            self.identities.check(identity.id, identity.kind)
             existing = self.records.get(identity.id)
             if existing is not None and existing.status == "active":
                 raise IdentityError(
                     f"principal already enrolled: {identity.id}")
+            if key_bytes is not None and len(key_bytes) < 32:
+                raise IdentityError(
+                    "principal HMAC key must be at least 32 bytes")
+            self.identities.claim(
+                identity.id, identity.kind, source="principal")
             if key_bytes is not None:
-                if len(key_bytes) < 32:
-                    raise IdentityError(
-                        "principal HMAC key must be at least 32 bytes")
                 self.keyring.import_key(identity, key_bytes)
             elif identity.id not in self.keyring.keys:
                 self.keyring.create(identity)
@@ -230,7 +304,9 @@ class PrincipalRegistry:
                 org_id=org_id, key_id=identity.id,
                 roles=frozenset(roles), controller=controller,
                 trust=trust, enrollment_root=tuple(enrollment_root),
-                os_uid=os_uid,
+                os_uid=os_uid, no_peercred=bool(no_peercred),
+                os_uid_source=os_uid_source,
+                founding_via=founding_via,
             )
             self._persist(record)
             self.records[identity.id] = record
@@ -251,18 +327,79 @@ class PrincipalRegistry:
             identity, controller=controller or identity.id, org_id=org_id,
             roles=roles, key_bytes=key_bytes, trust=trust)
 
-    # -- deployment mode + independence (T8) ---------------------------
+    # -- deployment mode + independence (T8/U4) ------------------------
+    def founding_admins(self) -> list[PrincipalRecord]:
+        """Active enrolled human admins whose root is themselves."""
+        return [
+            record for record in self.records.values()
+            if record.status == "active"
+            and record.trust == "enrolled"
+            and record.kind in {"human", "user"}
+            and "admin" in record.roles
+            and tuple(record.enrollment_root) == (record.id,)]
+
+    def _quorum_os_separated(self) -> bool:
+        """U4: founding separation proven by OS uids, not declared.
+
+        Every founding admin must have arrived by a separate
+        ritual (first founder at init, later founders by their own
+        ``admin join`` over the socket -- never a second key in
+        the same init command) with an OS-proven uid, and at
+        least quorum_k distinct proven uids must be present.
+        Legacy founding rows (no provenance) stay declared.
+        """
+        founding = self.founding_admins()
+        if len(founding) < self.quorum_k:
+            return False
+        proven_uids = set()
+        for record in founding:
+            if record.founding_via not in {"init", "admin_join"}:
+                return False
+            if record.os_uid is None \
+                    or record.os_uid_source not in PROVEN_OS_UID_SOURCES:
+                return False
+            proven_uids.add(record.os_uid)
+        return len(proven_uids) >= self.quorum_k
+
     def approval_independence(self) -> str:
-        """Declared independence label carried by every approval."""
+        """U4 independence grade carried by every approval.
+
+        One of simulated | single_operator | quorum_declared |
+        quorum_os_separated; the bare quorum label is gone from
+        every output.  deployment_mode remains the internal
+        enrollment rule (quorum k-of-n vs single_operator); the
+        grade names only the separation actually proven.
+        """
         if self.simulated:
             return "simulated"
-        return self.deployment_mode  # "quorum" | "single_operator"
+        if self.deployment_mode == "single_operator":
+            return "single_operator"
+        return ("quorum_os_separated" if self._quorum_os_separated()
+                else "quorum_declared")
 
     def sod_warning_ar(self) -> str | None:
-        if not self.simulated \
-                and self.deployment_mode == "single_operator":
+        if self.simulated:
+            return None
+        grade = self.approval_independence()
+        if grade == "single_operator":
             return SINGLE_OPERATOR_WARNING_AR
+        if grade == "quorum_declared":
+            return QUORUM_DECLARED_WARNING_AR
         return None
+
+    def wrappers_without_peercred(self) -> list[str]:
+        """U5: active wrappers with no registered os_uid.
+
+        Declared --no-peercred exceptions and legacy wrappers
+        enrolled before U5 alike: both lack the SO_PEERCRED
+        layer, so status and the gate name them instead of
+        letting the layer fall away silently.
+        """
+        return sorted(
+            record.id for record in self.records.values()
+            if record.status == "active"
+            and is_wrapper_principal(record.id)
+            and record.os_uid is None)
 
     def _set_deployment_mode(self, *, mode: str, quorum_k: int,
                              declared_by: str) -> None:
@@ -336,6 +473,7 @@ class PrincipalRegistry:
                            quorum_k: int = DEFAULT_QUORUM_K,
                            founding_admins: Any = (),
                            os_uid: int | None = None,
+                           os_uid_source: str = "",
                            ) -> PrincipalRecord:
         """Create the first admin exactly once (``uao init``).
 
@@ -344,13 +482,19 @@ class PrincipalRegistry:
 
         T8: init declares the deployment mode.  Default is quorum
         (k=2): sensitive-role enrollment then needs k independent
-        admin envelopes, so a quorum deployment should found at
-        least k admins here (``founding_admins``: dicts with
-        id/kind/controller/key_bytes, each a human who supplied
-        their own key out-of-band; each founding root is itself).
+        admin envelopes.  U4: founding admins supplied in this
+        same command (``founding_admins``) are one ritual however
+        many keys it carried, so the grade stays
+        ``quorum_declared`` with its warning; proven separation
+        needs the later founders to join by their own
+        ``uao admin join`` ritual from a different OS user.
         ``single_operator=True`` is the declared alternative: one
         operator, labelled in status/inbox/release-check and on
-        every approval.  There is no silent k=1.
+        every approval.  There is no silent k=1.  ``os_uid`` for
+        the first founder counts as proven only when
+        ``os_uid_source`` is ``init_process`` (the kernel init
+        process itself ran as that uid); an asserted uid is
+        recorded as declared and proves nothing.
         """
         with self._lock:
             if any(record.kind in {"human", "user"}
@@ -402,7 +546,12 @@ class PrincipalRegistry:
                 # enrollment role.
                 org_id="", roles=frozenset(roles) | {"admin", "owner"},
                 key_bytes=key_bytes, trust=trust,
-                enrollment_root=(principal_id,), os_uid=os_uid)
+                enrollment_root=(principal_id,), os_uid=os_uid,
+                os_uid_source=(os_uid_source if os_uid is not None
+                               and os_uid_source else
+                               "declared" if os_uid is not None
+                               else ""),
+                founding_via="init")
             for extra in founding:
                 extra_id = str(extra["id"])
                 self._add(
@@ -411,7 +560,11 @@ class PrincipalRegistry:
                     controller=str(extra["controller"]), org_id="",
                     roles=frozenset({"admin", "owner"}),
                     key_bytes=bytes(extra["key_bytes"]), trust=trust,
-                    enrollment_root=(extra_id,))
+                    enrollment_root=(extra_id,),
+                    # U4: same init command = one ritual; no uid
+                    # is proven for this founder, whatever the
+                    # command asserted.
+                    founding_via="init_founding_admin")
             return record
 
     def enroll(self, *, envelope: dict[str, Any], principal_id: str,
@@ -419,7 +572,8 @@ class PrincipalRegistry:
                roles: frozenset[str] = frozenset(),
                org_id: str = "", trust: str = "enrolled",
                envelopes: Any = None,
-               os_uid: int | None = None) -> PrincipalRecord:
+               os_uid: int | None = None,
+               no_peercred: bool = False) -> PrincipalRecord:
         """Enroll a principal with signed admin envelope(s) (Q2/T8).
 
         Non-sensitive roles take one admin envelope.  Sensitive
@@ -428,12 +582,32 @@ class PrincipalRegistry:
         the roles, unless the deployment was declared
         single_operator at init (labelled everywhere) or the
         enrollment is a labelled simulated one.
+
+        U5: a wrapper principal (``runtime:*``/``cli:*``) on a
+        non-simulated kernel requires a registered ``os_uid`` or
+        a declared ``no_peercred`` exception; both are bound by
+        the enrollment envelope(s).  Declared wrappers surface in
+        status/gate as yellow, never silently.
         """
         if os_uid is not None and (
                 isinstance(os_uid, bool)
                 or not isinstance(os_uid, int) or os_uid < 0):
             raise IdentityError(
                 "os_uid must be a non-negative integer OS uid")
+        if no_peercred and os_uid is not None:
+            raise IdentityError(
+                "no_peercred and os_uid are contradictory: register "
+                "the wrapper os_uid for SO_PEERCRED, or declare "
+                "--no-peercred, not both")
+        if trust != "simulated" and not self.simulated \
+                and is_wrapper_principal(principal_id) \
+                and os_uid is None and not no_peercred:
+            raise IdentityError(
+                f"wrapper principal {principal_id!r} enrollment "
+                "requires os_uid (registered for SO_PEERCRED, "
+                "--os-uid) or a declared --no-peercred exception "
+                "bound by the enrollment envelope; the peercred "
+                "layer does not fall away silently (U5)")
         all_envelopes = [envelope, *list(envelopes or ())]
         signers: list[PrincipalRecord] = []
         for item in all_envelopes:
@@ -454,6 +628,10 @@ class PrincipalRegistry:
             if payload.get("os_uid") != os_uid:
                 raise IdentityError(
                     "enrollment envelope does not bind os_uid")
+            if bool(payload.get("no_peercred", False)) \
+                    != bool(no_peercred):
+                raise IdentityError(
+                    "enrollment envelope does not bind no_peercred")
             if "roles" in payload and sorted(
                     str(role) for role in payload.get("roles") or ()
             ) != sorted(roles):
@@ -497,7 +675,102 @@ class PrincipalRegistry:
             org_id=org_id, roles=roles, key_bytes=key_bytes, trust=trust,
             enrollment_root=tuple(sorted(
                 signer.id for signer in signers)),
-            os_uid=os_uid)
+            os_uid=os_uid, no_peercred=bool(no_peercred),
+            os_uid_source="declared" if os_uid is not None else "")
+
+    def join_founding_admin(
+            self, *, envelope: dict[str, Any], principal_id: str,
+            kind: str, controller: str, key_bytes: bytes,
+            peer_uid: int | None) -> PrincipalRecord:
+        """Second founder joins by their own ritual (U4).
+
+        The joiner is not enrolled yet, so there is no admin
+        envelope and no ``--by``: they present a key they
+        generated, prove possession with a self-signed
+        ``admin_join`` envelope binding id/kind/controller/key
+        fingerprint, and the kernel records ``os_uid`` from
+        SO_PEERCRED on the socket (``peer_uid``), never from the
+        payload.  Joining is open only while the founding quorum
+        is incomplete in a quorum-mode, non-simulated deployment;
+        once k founding admins exist, further admins enroll by
+        quorum envelope like everyone else.  Socket access during
+        the founding window is therefore part of the ritual: the
+        operator controls who can reach the kernel socket until
+        the quorum is complete.
+        """
+        if self.simulated:
+            raise IdentityError(
+                "admin join is a non-simulated founding ritual; a "
+                "simulated kernel has no founding quorum to prove")
+        if self.deployment_mode == "single_operator":
+            raise IdentityError(
+                "admin join refused: this deployment was declared "
+                "single_operator at init; founding a quorum is a "
+                "new init, not a silent upgrade")
+        if kind not in {"human", "user"}:
+            raise IdentityError(
+                "founding admin joining must be a human/user")
+        if not controller.strip():
+            raise IdentityError(
+                "joining founding admin controller is required")
+        if peer_uid is None or isinstance(peer_uid, bool) \
+                or not isinstance(peer_uid, int) or peer_uid < 0:
+            raise IdentityError(
+                "admin join requires SO_PEERCRED: the kernel "
+                "records the joiner os_uid from the socket peer, "
+                "and peercred is unavailable on this transport; "
+                "refusing rather than recording an asserted uid")
+        with self._lock:
+            founding = self.founding_admins()
+            if not founding:
+                raise IdentityError(
+                    "admin join refused: no first founder exists "
+                    "yet; run 'uao init' first")
+            if len(founding) >= self.quorum_k:
+                raise IdentityError(
+                    "admin join refused: the founding quorum is "
+                    f"already complete ({len(founding)} founding "
+                    f"admins, k={self.quorum_k}); further admins "
+                    "enroll by quorum envelope")
+            existing = self.records.get(principal_id)
+            if existing is not None and existing.status == "active":
+                raise IdentityError(
+                    f"principal already enrolled: {principal_id}")
+            # Proof of possession: the self-signed envelope must
+            # verify under the very key being enrolled and bind
+            # every field of the join.
+            if not isinstance(envelope, dict) \
+                    or envelope.get("signer_id") != principal_id \
+                    or envelope.get("signer_kind") != kind:
+                raise IdentityError(
+                    "admin join envelope must be signed by the "
+                    "joining founder themselves")
+            keyring = IdentityKeyring()
+            identity = Identity(id=principal_id, kind=kind)
+            keyring.load_signing_key(identity, key_bytes)
+            try:
+                payload = keyring.verify(
+                    envelope, purpose="admin_join",
+                    consume_nonce=False)
+            except IdentityError as exc:
+                raise IdentityError(
+                    f"admin join envelope rejected: {exc}") from None
+            expected = {
+                "principal_id": principal_id, "kind": kind,
+                "controller": controller,
+                "key_fingerprint": key_fingerprint(key_bytes),
+            }
+            for field_name, value in expected.items():
+                if payload.get(field_name) != value:
+                    raise IdentityError(
+                        f"admin join envelope does not bind "
+                        f"{field_name}")
+            return self._add(
+                identity, controller=controller, org_id="",
+                roles=frozenset({"admin", "owner"}),
+                key_bytes=key_bytes, trust="enrolled",
+                enrollment_root=(principal_id,), os_uid=peer_uid,
+                os_uid_source="peercred", founding_via="admin_join")
 
     def revoke(self, principal_id: str) -> None:
         with self._lock:

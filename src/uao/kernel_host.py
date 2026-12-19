@@ -37,7 +37,29 @@ simulated root-grant ``issuer`` fields do not exist in
 non-simulated tables, so they refuse as unknown fields, not by a
 runtime condition.  Non-simulated profiles build only inside the
 kernel process (a marker server.py sets at startup, T9/A11);
-in-process use is labelled ``in_process (dev)``.  The declared
+in-process use is labelled ``in_process (dev)``.  Round 4 U3 (task
+state is kernel-owned): ``records_load``/``record_save`` exist only
+in simulated profile tables; on non-simulated profiles plan/task
+state moves through ``plan_save``/``orchestration_load``/
+``task_transition``/``attempt_result``, a ``succeeded`` transition
+requires a matching succeeded attempt in the kernel ledger, and
+orchestration records are kernel-MAC'd in the store.  Round 4 U6
+(the carrier is not the speaker): ``execute``/``approval_request``/
+``action_digest`` speaking as an actor require a short-lived actor
+session opened by proof from above -- the human's own envelope for
+a human actor, the owner's plan envelope for a machine actor, or a
+parent session narrowed to a descendant grant -- never minted by
+the runtime wrapper that carries the request; the session key is
+shown once, stored only wrapped under an ephemeral kernel wrapping
+key with a record MAC, and each request carries an HMAC under it.
+Simulated kernels keep a labelled simulated session proof that
+exists only in simulated dispatch tables.  Round 4 U5/U4:
+wrapper enrollment requires a registered os_uid or a declared
+no_peercred exception (named in status.wrappers_without_peercred),
+approval_independence is graded simulated | single_operator |
+quorum_declared | quorum_os_separated (never a bare quorum), and
+``admin_join`` is the second founder's own socket ritual with
+the joiner os_uid taken from SO_PEERCRED.  The declared
 trust model (T7, option b) is ``kernel_fully_trusted_hmac``: HMAC
 is symmetric, the kernel holds every human's secret wrapped under
 the kernel key, and whoever owns the kernel can sign as any human
@@ -46,13 +68,18 @@ the kernel key, and whoever owns the kernel can sign as any human
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import hmac
+import secrets
 import threading
 import warnings
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .canonical import digest
 from .catalog import spec_to_record
 from .errors import (
     AuthorizationError, IdentityError, NoOwnerEnrolled, ValidationError,
@@ -63,6 +90,7 @@ from .kernel.bootstrap import activate_components, ensure_bootstrap
 from .models import (
     Component, ComponentKind, ContextPack, Identity, LifecycleState,
     Operation, SideEffect, root_grant_fields, root_grant_fields_digest,
+    utcnow,
 )
 from .registry import CapabilityRegistry
 from .storage import SQLiteStore
@@ -103,14 +131,30 @@ RPC_ROLES: dict[str, frozenset[str]] = {
         {"runtime", "owner", "admin", "approver", "observer"}),
     "outcome_record": frozenset({"runtime"}),
     "human_tasks": frozenset({"runtime", "admin", "owner", "observer"}),
-    "records_load": frozenset({"runtime"}),
-    "record_save": frozenset({"runtime"}),
+    # U3: kernel-owned orchestration state (runtime transport; the
+    # kernel validates attempts/objects before any transition).
+    "orchestration_load": frozenset({"runtime"}),
+    # U6: the runtime wrapper transports the session proof and the
+    # session MAC; it can neither mint a session nor speak as an
+    # actor without one.
+    "actor_session_open": frozenset({"runtime"}),
+    "actor_session_close": frozenset({"runtime"}),
+    "plan_save": frozenset({"runtime"}),
+    "task_transition": frozenset({"runtime"}),
+    "attempt_result": frozenset({"runtime"}),
     "demo_info": frozenset({"runtime", "admin", "owner", "observer"}),
     "universal_info": frozenset(
         {"runtime", "admin", "owner", "observer"}),
     "enroll": frozenset({"admin"}),
+    # U4: admin_join's signer is unenrolled by definition; it is
+    # dispatched before the RPC-role check, and the registry
+    # founding-window + SO_PEERCRED conditions decide authority.
+    "admin_join": frozenset(),
     "principal_revoke": frozenset({"admin"}),
     "actor_bind": frozenset({"owner", "admin", "approver"}),
+    "actor_binding_revoke": frozenset({"owner", "admin", "approver"}),
+    "identity_conflict_resolve": frozenset(
+        {"owner", "admin", "approver"}),
     "inbox_scan": frozenset({"admin", "owner", "runtime"}),
     "inbox_stage": frozenset({"admin", "owner", "approver", "runtime"}),
     "inbox_status": frozenset(
@@ -125,6 +169,14 @@ _SIMULATED_ACTORS = (
     ("uao.orchestrator", "agent"),
     ("company.example-ops", "company"),
 )
+
+# U3: raw record RPC exists only on simulated profiles (labelled);
+# a non-simulated dispatch table has no such message at all, so the
+# runtime wrapper cannot write orchestration rows directly (V3).
+_SIMULATED_RPC_ROLES: dict[str, frozenset[str]] = {
+    "records_load": frozenset({"runtime"}),
+    "record_save": frozenset({"runtime"}),
+}
 
 SIMULATED_PROFILES = frozenset({"demo", "universal-reference"})
 NON_SIMULATED_PROFILES = frozenset({"bare", "universal-service"})
@@ -155,7 +207,8 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
     "execute": frozenset({
         "actor", "actor_id", "context", "context_id", "grant_id",
         "component_id", "operation_id", "arguments", "resource",
-        "idempotency_key", "approval_id", "budget_cost"}),
+        "idempotency_key", "approval_id", "budget_cost",
+        "session_id", "session_mac"}),
     "approve": frozenset({"approval_id", "envelope"}),
     "reject": frozenset({"approval_id", "envelope"}),
     "reconcile": frozenset({
@@ -163,11 +216,20 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
     # T2/T9: no requested_by field at all -- it is computed in
     # the kernel; sending it is an unknown field (A6).
     "approval_request": frozenset({
-        "action_digest", "summary", "actor", "actor_id"}),
+        "action_digest", "summary", "actor", "actor_id",
+        "context_id", "grant_id", "session_id", "session_mac"}),
     "approvals": frozenset(),
     "action_digest": frozenset({
         "actor", "actor_id", "context", "context_id", "component_id",
-        "operation_id", "resource", "arguments", "idempotency_key"}),
+        "operation_id", "resource", "arguments", "idempotency_key",
+        "grant_id", "session_id", "session_mac"}),
+    # U6 contract fields; parent_* is the narrowing derivation
+    # proof, ttl_seconds is bounded by the kernel (default 900).
+    "actor_session_open": frozenset({
+        "actor_id", "bound_runtime_principal", "context_id",
+        "grant_id", "plan_digest", "envelope", "ttl_seconds",
+        "parent_session_id", "parent_session_mac"}),
+    "actor_session_close": frozenset({"session_id", "session_mac"}),
     "has_attempt": frozenset({
         "actor", "actor_id", "operation_key", "idempotency_key"}),
     "grant_issue_root": frozenset({
@@ -186,17 +248,43 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
     "outcome_record": frozenset({
         "operation_key", "success", "latency_ms", "error"}),
     "human_tasks": frozenset(),
-    "records_load": frozenset({"table"}),
-    "record_save": frozenset({"table", "record"}),
+    "orchestration_load": frozenset(),
+    "plan_save": frozenset({"record"}),
+    # U3 contract fields (plan/task/status + attempt evidence +
+    # waiting objects) plus display-mirror fields the kernel
+    # overwrites from the attempt ledger for succeeded/compensated.
+    "task_transition": frozenset({
+        "plan_id", "task_id", "status", "attempt_id",
+        "result_digest", "actor_id", "operation_key",
+        "idempotency_key", "human_task_id", "approval_id",
+        "attempts", "selected_operation", "shortlist",
+        "selection_reason", "result_trust", "result", "error",
+        "context_id", "latency_ms", "compensation_attempt_id",
+        "compensation_result_digest", "compensation_operation_key",
+        "compensation_idempotency_key", "updated_at"}),
+    "attempt_result": frozenset({
+        "attempt_id", "actor_id", "operation_key",
+        "idempotency_key"}),
     "demo_info": frozenset(),
     "universal_info": frozenset(),
     "enroll": frozenset({
         "envelope", "envelopes", "principal_id", "kind",
-        "controller", "key_hex", "roles", "os_uid"}),
+        "controller", "key_hex", "roles", "os_uid", "no_peercred"}),
+    # U4: no os_uid field exists here -- the kernel records the
+    # joiner uid from SO_PEERCRED, so asserting one is an
+    # unknown field.
+    "admin_join": frozenset({
+        "envelope", "principal_id", "kind", "controller",
+        "key_hex"}),
     "principal_revoke": frozenset({"envelope", "principal_id"}),
     "actor_bind": frozenset({
         "envelope", "actor_id", "kind", "bound_runtime_principal",
-        "org_id", "tenant_id", "deployment_id", "expires_at"}),
+        "org_id", "tenant_id", "deployment_id", "expires_at",
+        "human_binding_max_hours"}),
+    "actor_binding_revoke": frozenset({
+        "envelope", "actor_id", "bound_runtime_principal"}),
+    "identity_conflict_resolve": frozenset({
+        "identity_id", "kind", "owner_envelope", "human_envelope"}),
     "inbox_scan": frozenset({"inbox", "submitted_by"}),
     # actor_identity is a claim checked against the signed gate
     # envelope signer in the pipeline, never trusted alone.
@@ -205,11 +293,19 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
         "envelope", "second_actor", "second_envelope", "reason"}),
     "inbox_status": frozenset({"component_id", "version"}),
 }
+_SIMULATED_MESSAGE_FIELDS: dict[str, frozenset[str]] = {
+    "records_load": frozenset({"table"}),
+    "record_save": frozenset({"table", "record"}),
+}
 _SIMULATED_FIELD_EXTRAS: dict[str, frozenset[str]] = {
     "approve": frozenset({"approver"}),
     # Simulated-only, labelled: a non-simulated kernel refuses
     # this field as unknown and requires issuer_envelope (T4).
     "grant_issue_root": frozenset({"simulated_issuer"}),
+    # U6 simulated-only session proof, labelled and audited as
+    # simulated; absent from non-simulated tables, so the runtime
+    # wrapper cannot mint a session there by asserting it (D12).
+    "actor_session_open": frozenset({"simulated_proof"}),
 }
 
 
@@ -225,6 +321,7 @@ def _dispatch_table(profile: str) -> dict[str, frozenset[str]]:
     elif profile == "universal-reference":
         table.pop("demo_info")
     if profile in SIMULATED_PROFILES:
+        table.update(_SIMULATED_MESSAGE_FIELDS)
         for message, extra in _SIMULATED_FIELD_EXTRAS.items():
             table[message] = table[message] | extra
     return table
@@ -262,6 +359,11 @@ class HostedSystem:
     # instead of pretending peer credentials were checked.
     peercred_available: bool | None = None
     _lock: threading.RLock = field(default_factory=threading.RLock)
+    # U3: orchestration records for store-less (simulated/in-memory)
+    # kernels; with a store they live MAC-signed in SQLite instead.
+    _orchestration_memory: dict[str, dict[str, dict[str, Any]]] = field(
+        default_factory=lambda: {"plans": {}, "tasks": {}},
+        repr=False)
 
     def __post_init__(self) -> None:
         # T6 invariant: status must never claim simulated=false
@@ -434,10 +536,17 @@ def _signer_record(host: HostedSystem, principal_id: str) -> Any:
 def _check_rpc_role(host: HostedSystem, principal_id: str,
                     message: str) -> Any:
     """T1: the message must belong to the signer's RPC role."""
-    allowed = RPC_ROLES.get(message)
+    allowed = RPC_ROLES.get(message) or _SIMULATED_RPC_ROLES.get(message)
     if allowed is None:
         raise ValidationError(f"unknown kernel message: {message!r}")
     record = _signer_record(host, principal_id)
+    if message in {"actor_bind", "actor_binding_revoke",
+                   "identity_conflict_resolve"} \
+            and record.kind in {"human", "user"}:
+        # U1/U2: any registered human may transport these; the
+        # inner envelope (self-consent, owner, concerned human)
+        # is the authority the kernel verifies, never the role.
+        return record
     if not (allowed & set(record.roles)):
         # Simulated root-grant issuance is the labelled simulated
         # shortcut (simulated issuer, audited as such); it exists
@@ -563,6 +672,537 @@ def _resolve_actor(host: HostedSystem, signer_id: str,
     return identity
 
 
+# -- U6: actor sessions (the carrier carries, the actor proves) ----------
+#
+# A session is short-lived (default 15 minutes), bound to
+# (actor_id, bound_runtime_principal, context_id, grant_id), and
+# opened only by proof from above: the human's own envelope for a
+# human/user actor, the human owner's plan envelope for a machine
+# actor, or a parent session MAC narrowed to a descendant grant.
+# The runtime wrapper transports the proof; holding the wrapper key
+# alone mints nothing (D12) and speaks for no actor (D11), and a
+# session presented for another actor/context/grant refuses before
+# any attempt is recorded (D10).  The session key (64 hex) is shown
+# once; the kernel stores it only wrapped under an ephemeral
+# per-kernel wrapping key (HMAC stream + tag) beside a record MAC,
+# never raw, and sessions live in kernel memory only -- a kernel
+# restart ends every session, which the 15-minute life makes cheap.
+# Honest limit (SECURITY.md): a component that can read the whole
+# kernel process memory sees live sessions; the guarantee bounds
+# scope and time, it does not remove trust in the process.
+
+ACTOR_SESSION_DEFAULT_TTL_SECONDS = 900
+ACTOR_SESSION_MAX_TTL_SECONDS = 3600
+_HUMAN_ACTOR_KINDS = frozenset({"human", "user"})
+
+
+def actor_session_plan_digest(actor_id: str,
+                              bound_runtime_principal: str,
+                              context_id: str, grant_id: str) -> str:
+    """The plan digest the proof envelope signs (U6 contract)."""
+    return digest({
+        "actor_id": actor_id,
+        "bound_runtime_principal": bound_runtime_principal,
+        "context_id": context_id,
+        "grant_id": grant_id})
+
+
+def _session_request_mac(key_bytes: bytes, payload: dict[str, Any]) -> str:
+    """HMAC-SHA256 hex over digest(payload without session_mac)."""
+    body = {name: value for name, value in payload.items()
+            if name not in {"session_mac", "message"}}
+    return hmac.new(
+        key_bytes, digest(body).encode("utf-8"),
+        hashlib.sha256).hexdigest()
+
+
+@dataclass
+class _ActorSession:
+    session_id: str
+    actor_id: str
+    actor_kind: str
+    bound_runtime_principal: str
+    context_id: str
+    grant_id: str
+    expires_at: datetime
+    wrapped_key: dict[str, str]
+    record_mac: str
+    proof_digest: str
+    proof_type: str  # human_envelope|owner_plan_envelope|parent_session|simulated
+    parent_session_id: str = ""
+    closed: bool = False
+
+    def record_fields(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id, "actor_id": self.actor_id,
+            "actor_kind": self.actor_kind,
+            "bound_runtime_principal": self.bound_runtime_principal,
+            "context_id": self.context_id, "grant_id": self.grant_id,
+            "expires_at": self.expires_at.isoformat(),
+            "wrapped_key": self.wrapped_key,
+            "proof_digest": self.proof_digest,
+            "proof_type": self.proof_type,
+            "parent_session_id": self.parent_session_id,
+            "closed": self.closed}
+
+
+class _ActorSessionRegistry:
+    """Kernel-memory sessions; keys wrapped, records MAC'd."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self.sessions: dict[str, _ActorSession] = {}
+        # Ephemeral: never persisted, never leaves the kernel
+        # process; sessions die with it by design.
+        self._wrap_key = secrets.token_bytes(32)
+
+    def _stream(self, nonce: bytes, length: int) -> bytes:
+        out = b""
+        counter = 0
+        while len(out) < length:
+            out += hmac.new(
+                self._wrap_key,
+                b"uao-actor-session-wrap:" + nonce
+                + counter.to_bytes(8, "big"),
+                hashlib.sha256).digest()
+            counter += 1
+        return out[:length]
+
+    def wrap_key(self, session_id: str, key_bytes: bytes) -> dict[str, str]:
+        nonce = secrets.token_bytes(16)
+        ciphertext = bytes(
+            a ^ b for a, b in zip(
+                key_bytes, self._stream(nonce, len(key_bytes))))
+        tag = hmac.new(
+            self._wrap_key,
+            b"uao-actor-session-tag:" + session_id.encode("utf-8")
+            + nonce + ciphertext, hashlib.sha256).hexdigest()
+        return {"nonce": nonce.hex(), "ciphertext": ciphertext.hex(),
+                "tag": tag}
+
+    def unwrap_key(self, session: _ActorSession) -> bytes:
+        wrapped = session.wrapped_key
+        try:
+            nonce = bytes.fromhex(wrapped["nonce"])
+            ciphertext = bytes.fromhex(wrapped["ciphertext"])
+        except (KeyError, TypeError, ValueError):
+            raise AuthorizationError(
+                "actor session record is malformed; refusing") from None
+        expected_tag = hmac.new(
+            self._wrap_key,
+            b"uao-actor-session-tag:"
+            + session.session_id.encode("utf-8") + nonce + ciphertext,
+            hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected_tag, str(wrapped.get("tag", ""))):
+            raise AuthorizationError(
+                "actor session record MAC verification failed; refusing")
+        return bytes(
+            a ^ b for a, b in zip(
+                ciphertext, self._stream(nonce, len(ciphertext))))
+
+    def record_mac(self, session: _ActorSession) -> str:
+        return hmac.new(
+            self._wrap_key,
+            ("uao-actor-session-record:"
+             + digest(session.record_fields())).encode("utf-8"),
+            hashlib.sha256).hexdigest()
+
+    def verify_record(self, session: _ActorSession) -> None:
+        if not hmac.compare_digest(
+                self.record_mac(session), session.record_mac):
+            raise AuthorizationError(
+                "actor session record MAC verification failed; refusing")
+
+    def add(self, session: _ActorSession) -> None:
+        with self._lock:
+            if len(self.sessions) > 4096:
+                now = utcnow()
+                self.sessions = {
+                    sid: item for sid, item in self.sessions.items()
+                    if not item.closed and item.expires_at > now}
+            session.record_mac = self.record_mac(session)
+            self.sessions[session.session_id] = session
+
+    def get(self, session_id: str) -> _ActorSession | None:
+        with self._lock:
+            return self.sessions.get(session_id)
+
+    def live_count(self) -> int:
+        now = utcnow()
+        with self._lock:
+            return sum(
+                1 for item in self.sessions.values()
+                if not item.closed and item.expires_at > now)
+
+
+def _actor_sessions(host: HostedSystem) -> _ActorSessionRegistry:
+    """The kernel's session registry, shared by every host view.
+
+    Attached to the Kernel object (like actor bindings), so the
+    workflow sub-DAG host wrapping the same kernel sees the same
+    sessions as the socket host; a second kernel knows none of them.
+    """
+    registry = getattr(host.kernel, "actor_sessions", None)
+    if registry is None:
+        registry = _ActorSessionRegistry()
+        host.kernel.actor_sessions = registry
+    return registry
+
+
+def _grant_descends_from(host: HostedSystem, grant_id: str,
+                         ancestor_grant_id: str) -> bool:
+    """True iff grant_id's ledger chain contains ancestor_grant_id."""
+    seen: set[str] = set()
+    current: str | None = grant_id
+    while current and current not in seen and len(seen) <= 64:
+        if current == ancestor_grant_id:
+            return True
+        seen.add(current)
+        grant = host.kernel.authority.verify(current)
+        if grant is None:
+            return False
+        current = grant.parent_grant_id
+    return False
+
+
+def _require_actor_session(
+        host: HostedSystem, signer_id: str, payload: dict[str, Any],
+        *, actor_id: str, context_id: str | None = None,
+        grant_id: str | None = None) -> _ActorSession:
+    """U6 gate for execute/approval_request/action_digest.
+
+    No session refuses "actor session required"; a session bound to
+    another actor/runtime/context/grant (a descendant grant of the
+    session grant is narrowing and allowed) refuses "actor session
+    does not match actor" -- both before any attempt is recorded.
+    The request MAC is verified last, under the unwrapped key.
+    """
+    session_id = payload.get("session_id")
+    session_mac_value = payload.get("session_mac")
+    if not session_id or not session_mac_value:
+        raise AuthorizationError(
+            "actor session required: speaking as actor "
+            f"{actor_id!r} requires session_id and session_mac from "
+            "actor_session_open (proof from above); the runtime "
+            "wrapper alone cannot speak for an actor")
+    registry = _actor_sessions(host)
+    session = registry.get(str(session_id))
+    if session is None:
+        raise AuthorizationError(
+            f"actor session {session_id!r} is unknown to the kernel; "
+            "open one with actor_session_open and its proof envelope")
+    registry.verify_record(session)
+    if session.closed:
+        raise AuthorizationError(
+            f"actor session {session_id!r} is closed; open a new "
+            "actor session with its proof envelope")
+    if utcnow() >= session.expires_at:
+        session.closed = True
+        session.record_mac = registry.record_mac(session)
+        host.kernel.audit.append(
+            "actor_session.closed", actor=session.actor_id,
+            subject=session.session_id,
+            payload={"reason": "expired",
+                     "proof_digest": session.proof_digest,
+                     "transport_principal": signer_id})
+        raise AuthorizationError(
+            f"actor session {session_id!r} has expired at "
+            f"{session.expires_at.isoformat()}; open a new actor "
+            "session with its proof envelope")
+    mismatch: list[str] = []
+    if session.actor_id != actor_id:
+        mismatch.append(
+            f"session actor {session.actor_id!r} != request actor "
+            f"{actor_id!r}")
+    if session.bound_runtime_principal != signer_id:
+        mismatch.append(
+            f"session bound_runtime_principal "
+            f"{session.bound_runtime_principal!r} != signing runtime "
+            f"{signer_id!r}")
+    if context_id is not None and session.context_id != context_id:
+        mismatch.append(
+            f"session context_id {session.context_id!r} != request "
+            f"context_id {context_id!r}")
+    if grant_id is not None and not _grant_descends_from(
+            host, grant_id, session.grant_id):
+        mismatch.append(
+            f"session grant_id {session.grant_id!r} is not the "
+            f"request grant_id {grant_id!r} or its ancestor")
+    if mismatch:
+        raise AuthorizationError(
+            "actor session does not match actor: "
+            + "; ".join(mismatch))
+    expected_mac = _session_request_mac(
+        registry.unwrap_key(session), payload)
+    if not hmac.compare_digest(expected_mac, str(session_mac_value)):
+        raise AuthorizationError(
+            "actor session MAC verification failed: session_mac "
+            "does not prove the session key for this request")
+    return session
+
+
+def _handle_actor_session_open(
+        host: HostedSystem, signer_id: str,
+        payload: dict[str, Any]) -> dict[str, Any]:
+    """Open a session by proof from above, never by the carrier.
+
+    Human actor: the human's own envelope.  Machine actor: the
+    human owner's plan envelope.  Derivation: a parent session MAC
+    narrowed to a descendant grant (sub-workflow).  Simulated
+    kernels only: a labelled simulated_proof, absent from
+    non-simulated dispatch tables.  No proof, or a runtime-signed
+    envelope, refuses naming the missing envelope/proof (D12).
+    """
+    actor_id = str(payload.get("actor_id") or "")
+    bound_runtime = str(payload.get("bound_runtime_principal") or "")
+    context_id = str(payload.get("context_id") or "")
+    grant_id = str(payload.get("grant_id") or "")
+    plan_digest = str(payload.get("plan_digest") or "")
+    if not actor_id or not bound_runtime or not context_id or not grant_id:
+        raise ValidationError(
+            "actor session open requires actor_id, "
+            "bound_runtime_principal, context_id and grant_id, with "
+            "an envelope proof from above")
+    if signer_id != bound_runtime:
+        raise AuthorizationError(
+            "actor session does not match actor: bound_runtime_"
+            f"principal {bound_runtime!r} is not the signing runtime "
+            f"{signer_id!r}; the named carrier must transport the proof")
+    expected_digest = actor_session_plan_digest(
+        actor_id, bound_runtime, context_id, grant_id)
+    if plan_digest != expected_digest:
+        raise AuthorizationError(
+            "actor session plan_digest does not bind actor_id/"
+            "bound_runtime_principal/context_id/grant_id; the proof "
+            "envelope must sign exactly those five fields")
+    # The actor must be bound to the named carrier, the context
+    # registered, and the grant must name this actor (and this
+    # context, or no context yet for a plan/root grant the session
+    # then narrows to context_id) -- all before any envelope nonce
+    # is consumed.
+    actor = _resolve_actor(host, bound_runtime, {"actor_id": actor_id})
+    _contexts(host).resolve(context_id)
+    grant = host.kernel.authority.verify(grant_id)
+    if grant is None:
+        raise AuthorizationError(
+            f"actor session grant_id {grant_id!r} is not a grant in "
+            "the kernel authority ledger")
+    if grant.subject != actor_id:
+        raise AuthorizationError(
+            f"actor session grant {grant_id!r} names subject "
+            f"{grant.subject!r}, not actor {actor_id!r}")
+    if grant.context_pack_id and grant.context_pack_id != context_id:
+        raise AuthorizationError(
+            f"actor session grant {grant_id!r} names context "
+            f"{grant.context_pack_id!r}, not context_id {context_id!r}")
+    if grant.is_expired():
+        raise AuthorizationError(
+            f"actor session grant {grant_id!r} has expired")
+    ttl = payload.get("ttl_seconds", ACTOR_SESSION_DEFAULT_TTL_SECONDS)
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) \
+            or not 0 < ttl <= ACTOR_SESSION_MAX_TTL_SECONDS:
+        raise ValidationError(
+            "actor session ttl_seconds must be positive and at most "
+            f"{ACTOR_SESSION_MAX_TTL_SECONDS} (default "
+            f"{ACTOR_SESSION_DEFAULT_TTL_SECONDS})")
+    envelope = payload.get("envelope")
+    simulated_proof = payload.get("simulated_proof") is True
+    parent_session_id = str(payload.get("parent_session_id") or "")
+    parent_session_mac = str(payload.get("parent_session_mac") or "")
+    proof_type = ""
+    proof_digest = ""
+    parent: _ActorSession | None = None
+    if envelope is None and not simulated_proof and not parent_session_id:
+        raise AuthorizationError(
+            "actor session requires an envelope proof from above: "
+            "the human's own envelope for a human actor, or the "
+            "owner's plan envelope for a machine actor; the runtime "
+            "wrapper cannot mint an actor session")
+    if simulated_proof:
+        if not host.kernel.simulated:
+            raise AuthorizationError(
+                "actor session simulated_proof is refused on a "
+                "non-simulated kernel; an envelope proof is required")
+        if actor.kind in _HUMAN_ACTOR_KINDS:
+            raise AuthorizationError(
+                "actor session simulated proof cannot represent a "
+                f"human actor {actor_id!r}; the human's own envelope "
+                "is required even in simulation")
+        proof_type = "simulated"
+        proof_digest = digest({
+            "simulated_actor_session": expected_digest})
+    elif parent_session_id:
+        # Narrowing derivation only: same actor, descendant grant,
+        # parent MAC over the derivation fields, expiry no later
+        # than the parent.  A child session without a parent proof
+        # is the envelope-less case refused above.
+        registry = _actor_sessions(host)
+        parent = registry.get(parent_session_id)
+        if parent is None or parent.closed \
+                or utcnow() >= parent.expires_at:
+            raise AuthorizationError(
+                "actor session parent_session_id "
+                f"{parent_session_id!r} is unknown, closed or "
+                "expired; a derived session requires a live parent "
+                "session proof")
+        registry.verify_record(parent)
+        derivation = {
+            "actor_id": actor_id,
+            "bound_runtime_principal": bound_runtime,
+            "context_id": context_id, "grant_id": grant_id,
+            "plan_digest": plan_digest,
+            "parent_session_id": parent_session_id}
+        expected_mac = hmac.new(
+            registry.unwrap_key(parent),
+            digest(derivation).encode("utf-8"),
+            hashlib.sha256).hexdigest()
+        if not parent_session_mac or not hmac.compare_digest(
+                expected_mac, parent_session_mac):
+            raise AuthorizationError(
+                "actor session parent proof MAC verification "
+                "failed; derivation requires the parent session key")
+        if parent.actor_id != actor_id:
+            raise AuthorizationError(
+                "actor session does not match actor: parent session "
+                f"actor {parent.actor_id!r} != derived actor "
+                f"{actor_id!r}; derivation cannot change the actor")
+        if grant_id == parent.grant_id or not _grant_descends_from(
+                host, grant_id, parent.grant_id):
+            raise AuthorizationError(
+                "actor session derivation must narrow to a "
+                f"descendant grant of the parent grant "
+                f"{parent.grant_id!r}; grant {grant_id!r} does not "
+                "descend from it")
+        proof_type = "parent_session"
+        proof_digest = digest({
+            "parent_session_id": parent_session_id,
+            "plan_digest": plan_digest})
+    else:
+        fields = {
+            "actor_id": actor_id,
+            "bound_runtime_principal": bound_runtime,
+            "context_id": context_id, "grant_id": grant_id,
+            "plan_digest": plan_digest}
+        try:
+            signer, signed_payload = host.kernel.principals.verify(
+                envelope, purpose="actor_session_open")
+        except Exception as exc:  # noqa: BLE001 - named as proof
+            raise AuthorizationError(
+                "actor session envelope proof verification failed: "
+                f"{exc}") from None
+        if signed_payload != fields:
+            raise AuthorizationError(
+                "actor session envelope proof does not bind exactly "
+                "actor_id/bound_runtime_principal/context_id/"
+                "grant_id/plan_digest")
+        if actor.kind in _HUMAN_ACTOR_KINDS:
+            if signer.id != actor_id or signer.kind != actor.kind:
+                raise AuthorizationError(
+                    "actor session for a human actor requires the "
+                    "human's own envelope proof; signer "
+                    f"{signer.id!r} is not {actor_id!r}")
+            proof_type = "human_envelope"
+        else:
+            if signer.kind not in _HUMAN_ACTOR_KINDS \
+                    or "owner" not in signer.roles:
+                raise AuthorizationError(
+                    "actor session for a machine actor requires the "
+                    "human owner's plan envelope proof; signer "
+                    f"{signer.id!r} kind={signer.kind!r} roles="
+                    f"{sorted(signer.roles)} cannot mint a session "
+                    "(the runtime carrier is not the speaker)")
+            proof_type = "owner_plan_envelope"
+        proof_digest = digest(envelope)
+    expires_at = utcnow() + timedelta(seconds=float(ttl))
+    if grant.expires_at < expires_at:
+        expires_at = grant.expires_at
+    if parent is not None and parent.expires_at < expires_at:
+        expires_at = parent.expires_at
+    binding = _actor_bindings(host).get(actor_id, bound_runtime)
+    if binding is not None and binding.expires_at:
+        binding_expiry = datetime.fromisoformat(
+            binding.expires_at.replace("Z", "+00:00"))
+        if binding_expiry.tzinfo is None:
+            from datetime import timezone as _tz
+            binding_expiry = binding_expiry.replace(tzinfo=_tz.utc)
+        if binding_expiry < expires_at:
+            expires_at = binding_expiry
+    if expires_at <= utcnow():
+        raise AuthorizationError(
+            "actor session would already be expired (grant, parent "
+            "session or actor binding expiry); refusing")
+    registry = _actor_sessions(host)
+    session_id = "session-" + secrets.token_hex(16)
+    session_key = secrets.token_hex(32)
+    session = _ActorSession(
+        session_id=session_id, actor_id=actor_id,
+        actor_kind=actor.kind, bound_runtime_principal=bound_runtime,
+        context_id=context_id, grant_id=grant_id,
+        expires_at=expires_at,
+        wrapped_key=registry.wrap_key(
+            session_id, bytes.fromhex(session_key)),
+        record_mac="", proof_digest=proof_digest,
+        proof_type=proof_type, parent_session_id=parent_session_id)
+    registry.add(session)
+    host.kernel.audit.append(
+        "actor_session.opened_simulated" if proof_type == "simulated"
+        else "actor_session.opened",
+        actor=actor_id, subject=session_id,
+        payload={
+            "bound_runtime_principal": bound_runtime,
+            "context_id": context_id, "grant_id": grant_id,
+            "expires_at": expires_at.isoformat(),
+            "proof_type": proof_type, "proof_digest": proof_digest,
+            "parent_session_id": parent_session_id,
+            "transport_principal": signer_id})
+    return {
+        "session_id": session_id,
+        # Shown once, to the carrier that presented the proof.
+        "session_key": session_key,
+        "actor_id": actor_id,
+        "bound_runtime_principal": bound_runtime,
+        "context_id": context_id, "grant_id": grant_id,
+        "expires_at": expires_at.isoformat(),
+        "proof_type": proof_type}
+
+
+def _handle_actor_session_close(
+        host: HostedSystem, signer_id: str,
+        payload: dict[str, Any]) -> dict[str, Any]:
+    """Explicit close by the session key holder (U6)."""
+    session_id = str(payload.get("session_id") or "")
+    registry = _actor_sessions(host)
+    session = registry.get(session_id)
+    if session is None:
+        raise AuthorizationError(
+            f"actor session {session_id!r} is unknown to the kernel")
+    registry.verify_record(session)
+    if session.bound_runtime_principal != signer_id:
+        raise AuthorizationError(
+            "actor session does not match actor: session bound to "
+            f"{session.bound_runtime_principal!r}, not signing "
+            f"runtime {signer_id!r}")
+    expected_mac = _session_request_mac(
+        registry.unwrap_key(session), payload)
+    if not hmac.compare_digest(
+            expected_mac, str(payload.get("session_mac") or "")):
+        raise AuthorizationError(
+            "actor session MAC verification failed on close")
+    if session.closed:
+        raise AuthorizationError(
+            f"actor session {session_id!r} is already closed")
+    session.closed = True
+    session.record_mac = registry.record_mac(session)
+    host.kernel.audit.append(
+        "actor_session.closed", actor=session.actor_id,
+        subject=session_id,
+        payload={"reason": "explicit",
+                 "proof_digest": session.proof_digest,
+                 "transport_principal": signer_id})
+    return {"session_id": session_id, "closed": True,
+            "actor_id": session.actor_id}
+
+
 # -- serialization helpers ------------------------------------------------
 
 def _identity(record: dict[str, Any]) -> Identity:
@@ -614,8 +1254,10 @@ def _approval_record(approval: Any) -> dict[str, Any]:
         "approver": getattr(approval, "approver", None),
         "approvers": list(getattr(approval, "approvers", ()) or ()),
         "summary": approval.summary,
+        # U4: the grade recorded at approval time; a legacy
+        # record without one is declared, never bare quorum.
         "approval_independence": getattr(
-            approval, "approval_independence", "quorum"),
+            approval, "approval_independence", "quorum_declared"),
         "action_digest": approval.action_digest,
         "expires_at": approval.expires_at.isoformat(),
     }
@@ -722,9 +1364,419 @@ def _resource_violation(host: HostedSystem,
     return None
 
 
+
+# -- U3: kernel-owned orchestration state --------------------------------
+#
+# Task state is evidence only when the kernel wrote it: a succeeded
+# task means a succeeded attempt in the kernel ledger whose
+# (actor, operation_key, idempotency_key) match and whose stored
+# result digest equals the presented result_digest.  The result
+# mirror in the task record is written by the kernel from that
+# attempt, never taken from the runtime payload for
+# succeeded/compensated.  Records persist MAC-signed in the store
+# (storage.py) or, for store-less simulated kernels, in host memory.
+
+_TASK_STATUSES = frozenset({
+    "pending", "running", "succeeded", "failed", "cancelled",
+    "compensated", "blocked_unknown", "waiting_human",
+    "waiting_approval"})
+_PLAN_STATUSES = frozenset({
+    "pending", "running", "succeeded", "failed", "cancelled",
+    "waiting"})
+# Legal task transitions; terminal states only re-save themselves
+# (idempotent display updates) except succeeded -> compensated.
+_TASK_TRANSITIONS: dict[str | None, frozenset[str]] = {
+    None: frozenset({"pending"}),
+    "pending": frozenset({
+        "pending", "running", "failed", "cancelled"}),
+    "running": frozenset({
+        "running", "pending", "succeeded", "failed", "cancelled",
+        "blocked_unknown", "waiting_human", "waiting_approval"}),
+    "waiting_human": frozenset({
+        "waiting_human", "succeeded", "failed", "cancelled"}),
+    "waiting_approval": frozenset({
+        "waiting_approval", "running", "failed", "cancelled",
+        "blocked_unknown"}),
+    "succeeded": frozenset({"succeeded", "compensated"}),
+    "compensated": frozenset({"compensated"}),
+    "failed": frozenset({"failed"}),
+    "cancelled": frozenset({"cancelled"}),
+    "blocked_unknown": frozenset({"blocked_unknown", "cancelled"}),
+}
+_ORCHESTRATION_TABLES = {
+    "plans": "orchestration_plans", "tasks": "orchestration_tasks"}
+
+
+def _orchestration_list(host: HostedSystem,
+                        kind: str) -> list[dict[str, Any]]:
+    if host.store is not None:
+        # MAC-verified load; tampering fails closed (StorageError
+        # naming the MAC) before any record is trusted.
+        return host.store.load_records(_ORCHESTRATION_TABLES[kind])
+    with host._lock:
+        return [copy.deepcopy(record) for record in sorted(
+            host._orchestration_memory[kind].values(),
+            key=lambda record: str(record.get("id", "")))]
+
+
+def _orchestration_get(host: HostedSystem, kind: str,
+                       record_id: str) -> dict[str, Any] | None:
+    if host.store is not None:
+        return host.store.load_record(
+            _ORCHESTRATION_TABLES[kind], record_id)
+    with host._lock:
+        record = host._orchestration_memory[kind].get(record_id)
+        return copy.deepcopy(record) if record is not None else None
+
+
+def _orchestration_put(host: HostedSystem, kind: str,
+                       record: dict[str, Any]) -> None:
+    if host.store is not None:
+        host.store.save_record(_ORCHESTRATION_TABLES[kind], record)
+        return
+    with host._lock:
+        host._orchestration_memory[kind][str(record["id"])] = \
+            copy.deepcopy(record)
+
+
+def _validate_attempt_evidence(host: HostedSystem, signer_id: str,
+                               payload: dict[str, Any],
+                               status: str) -> Any:
+    """U3: succeeded/compensated requires a ledger attempt.
+
+    The attempt must exist in the kernel gateway ledger, be
+    succeeded, match (actor, operation_key, idempotency_key), the
+    actor must be bound to the signing wrapper, and result_digest
+    must equal the digest of the result stored in the ledger.
+    """
+    attempt_id = str(payload.get("attempt_id") or "")
+    if not attempt_id:
+        raise AuthorizationError(
+            f"task_transition to {status!r} requires attempt_id of "
+            "a succeeded attempt in the kernel ledger; attempt_id "
+            "is missing, so the claimed result is not evidence")
+    attempt = host.kernel.gateway.attempts.get(attempt_id)
+    if attempt is None:
+        raise AuthorizationError(
+            f"task_transition to {status!r} refused: attempt_id "
+            f"{attempt_id!r} is not in the kernel attempt ledger")
+    actor_id = str(payload.get("actor_id") or "")
+    if not actor_id or attempt.actor != actor_id:
+        raise AuthorizationError(
+            f"task_transition attempt_id {attempt_id!r} belongs to "
+            f"actor {attempt.actor!r}, not actor_id {actor_id!r}")
+    _resolve_actor(host, signer_id, {"actor_id": actor_id})
+    if str(payload.get("operation_key") or "") != attempt.operation_key:
+        raise AuthorizationError(
+            f"task_transition attempt_id {attempt_id!r} operation_key "
+            f"{attempt.operation_key!r} does not match the presented "
+            f"operation_key {payload.get('operation_key')!r}")
+    if str(payload.get("idempotency_key") or "") != attempt.idempotency_key:
+        raise AuthorizationError(
+            f"task_transition attempt_id {attempt_id!r} "
+            "idempotency_key does not match the ledger attempt")
+    if attempt.status != "succeeded":
+        raise AuthorizationError(
+            f"task_transition to {status!r} refused: attempt_id "
+            f"{attempt_id!r} ledger status is {attempt.status!r}, "
+            "not 'succeeded'")
+    ledger_digest = digest(attempt.result or {})
+    if str(payload.get("result_digest") or "") != ledger_digest:
+        raise AuthorizationError(
+            f"task_transition result_digest does not match the "
+            f"kernel ledger result for attempt_id {attempt_id!r} "
+            f"(result_digest {payload.get('result_digest')!r} != "
+            f"{ledger_digest!r})")
+    return attempt
+
+
+def _human_task_exists(host: HostedSystem, human_task_id: str) -> bool:
+    service = getattr(host.system, "human_tasks", None)
+    tasks = getattr(service, "tasks", None)
+    if isinstance(tasks, dict) and human_task_id in tasks:
+        return True
+    if host.store is not None:
+        # MAC-verified record load; a forged row fails closed.
+        return host.store.load_record(
+            "human_tasks", human_task_id) is not None
+    return False
+
+
+def _plan_definition_digest(record: dict[str, Any]) -> str:
+    return digest({
+        field: record.get(field) for field in (
+            "goal", "tasks", "max_parallel", "max_calls",
+            "max_cost_units", "max_seconds")})
+
+
+def _handle_plan_save(host: HostedSystem, signer_id: str,
+                      payload: dict[str, Any]) -> dict[str, Any]:
+    record = payload.get("record")
+    if not isinstance(record, dict):
+        raise ValidationError("plan_save requires a plan record object")
+    plan_id = record.get("id")
+    if not isinstance(plan_id, str) or not plan_id or len(plan_id) > 200:
+        raise ValidationError("plan record id must be a bounded string")
+    if not isinstance(record.get("goal"), str):
+        raise ValidationError("plan record goal must be a string")
+    tasks = record.get("tasks")
+    if not isinstance(tasks, list) or not 1 <= len(tasks) <= 10_000:
+        raise ValidationError("plan record tasks must be a bounded list")
+    task_ids = [task.get("id") if isinstance(task, dict) else None
+                for task in tasks]
+    if any(not isinstance(task_id, str) or not task_id
+           for task_id in task_ids) or len(set(task_ids)) != len(task_ids):
+        raise ValidationError("plan record task ids must be unique strings")
+    status = str(record.get("status") or "")
+    if status not in _PLAN_STATUSES:
+        raise ValidationError(f"unknown plan status: {status!r}")
+    existing = _orchestration_get(host, "plans", plan_id)
+    if existing is not None and _plan_definition_digest(existing) != \
+            _plan_definition_digest(record):
+        raise AuthorizationError(
+            f"plan {plan_id!r} already exists with a different "
+            "definition; plan definitions are immutable in the kernel")
+    root_grant_id = str(record.get("root_grant_id") or "")
+    if root_grant_id and host.kernel.authority.verify(root_grant_id) is None:
+        raise AuthorizationError(
+            f"plan root_grant_id {root_grant_id!r} is not a grant "
+            "in the kernel authority ledger")
+    if status == "succeeded":
+        # A plan is succeeded only when every task record in the
+        # kernel is succeeded/compensated; the wrapper cannot
+        # declare success over pending/forged task states.
+        for task_id in task_ids:
+            task_record = _orchestration_get(
+                host, "tasks", f"{plan_id}:{task_id}")
+            if task_record is None or task_record.get("status") not in {
+                    "succeeded", "compensated"}:
+                raise AuthorizationError(
+                    f"plan {plan_id!r} cannot be saved as succeeded: "
+                    f"task {task_id!r} is not succeeded/compensated "
+                    "in the kernel task records")
+    _orchestration_put(host, "plans", record)
+    if existing is None or existing.get("status") != status:
+        host.kernel.audit.append(
+            "orchestration.plan_saved", actor=signer_id,
+            subject=plan_id,
+            payload={"status": status,
+                     "transport_principal": signer_id})
+    return {"plan": record, "saved": True}
+
+
+def _handle_task_transition(host: HostedSystem, signer_id: str,
+                            payload: dict[str, Any]) -> dict[str, Any]:
+    plan_id = str(payload.get("plan_id") or "")
+    task_id = str(payload.get("task_id") or "")
+    status = str(payload.get("status") or "")
+    if not plan_id or not task_id:
+        raise ValidationError(
+            "task_transition requires plan_id and task_id")
+    if status not in _TASK_STATUSES:
+        raise ValidationError(f"unknown task status: {status!r}")
+    attempt = None
+    if status in {"succeeded", "compensated"}:
+        attempt = _validate_attempt_evidence(
+            host, signer_id, payload, status)
+    elif status == "waiting_human":
+        human_task_id = str(payload.get("human_task_id") or "")
+        if payload.get("attempt_id"):
+            attempt = _validate_attempt_evidence(
+                host, signer_id, payload, status)
+        # The human task object must exist in the kernel, or be
+        # the object a succeeded assign/poll attempt in the kernel
+        # ledger returned (an external company/human channel: the
+        # ledger result naming this human_task_id is the kernel
+        # evidence; a bare payload assertion is not).
+        ledger_names_task = attempt is not None and \
+            str((attempt.result or {}).get("human_task_id") or "") == \
+            human_task_id and bool(human_task_id)
+        if not human_task_id or not (
+                _human_task_exists(host, human_task_id)
+                or ledger_names_task):
+            raise AuthorizationError(
+                "task_transition to 'waiting_human' requires "
+                f"human_task_id of a human task in the kernel; "
+                f"{human_task_id!r} does not exist")
+    elif status == "waiting_approval":
+        approval_id = str(payload.get("approval_id") or "")
+        if not approval_id or approval_id not in \
+                host.kernel.approvals.approvals:
+            raise AuthorizationError(
+                "task_transition to 'waiting_approval' requires "
+                f"approval_id of an approval in the kernel; "
+                f"{approval_id!r} does not exist")
+        if payload.get("attempt_id"):
+            attempt = _validate_attempt_evidence(
+                host, signer_id, payload, status)
+    actor_id = str(payload.get("actor_id") or "")
+    if actor_id and attempt is None:
+        # The actor reference must be bound to the signing wrapper
+        # (T2); identity is never taken from the payload alone.
+        _resolve_actor(host, signer_id, {"actor_id": actor_id})
+    plan = _orchestration_get(host, "plans", plan_id)
+    if plan is None:
+        raise ValidationError(
+            f"task_transition for unknown plan_id {plan_id!r}; "
+            "save the plan with plan_save first")
+    plan_task_ids = {
+        task.get("id") for task in plan.get("tasks", [])
+        if isinstance(task, dict)}
+    if task_id not in plan_task_ids:
+        raise ValidationError(
+            f"task_id {task_id!r} is not a task of plan {plan_id!r}")
+    record_id = f"{plan_id}:{task_id}"
+    existing = _orchestration_get(host, "tasks", record_id)
+    existing_status = existing.get("status") if existing else None
+    if status not in _TASK_TRANSITIONS.get(existing_status, frozenset()):
+        raise AuthorizationError(
+            f"task transition {existing_status!r} -> {status!r} "
+            f"for {record_id!r} is not a legal transition")
+    if status == "succeeded" and existing_status == "succeeded" and \
+            existing.get("attempt_id") != payload.get("attempt_id"):
+        raise AuthorizationError(
+            "succeeded task attempt_id cannot be swapped; the "
+            "ledger attempt that proved success is fixed")
+    record: dict[str, Any] = dict(existing or {})
+    record.update({
+        "id": record_id, "plan_id": plan_id, "task_id": task_id,
+        "status": status,
+        "attempts": int(payload.get(
+            "attempts", record.get("attempts", 0)) or 0),
+        "selected_operation": str(payload.get(
+            "selected_operation",
+            record.get("selected_operation", "")) or ""),
+        "shortlist": list(payload.get(
+            "shortlist", record.get("shortlist", [])) or []),
+        "selection_reason": str(payload.get(
+            "selection_reason",
+            record.get("selection_reason", "")) or ""),
+        "result_trust": str(payload.get(
+            "result_trust", record.get("result_trust", "")) or ""),
+        "error": str(payload.get("error", record.get("error", "")) or ""),
+        "human_task_id": str(payload.get(
+            "human_task_id", record.get("human_task_id", "")) or ""),
+        "approval_id": str(payload.get(
+            "approval_id", record.get("approval_id", "")) or ""),
+        "context_id": str(payload.get(
+            "context_id", record.get("context_id", "")) or ""),
+        "latency_ms": float(payload.get(
+            "latency_ms", record.get("latency_ms", 0.0)) or 0.0),
+        "updated_at": str(payload.get("updated_at") or
+                          utcnow().isoformat()),
+    })
+    if actor_id:
+        record["actor_id"] = actor_id
+    else:
+        record.setdefault("actor_id", "")
+    if status == "succeeded":
+        # Kernel-written mirror from the ledger attempt; the
+        # payload result is never trusted for a succeeded task.
+        record["attempt_id"] = str(payload.get("attempt_id") or "")
+        record["operation_key"] = str(payload.get("operation_key") or "")
+        record["idempotency_key"] = str(
+            payload.get("idempotency_key") or "")
+        record["result_digest"] = str(payload.get("result_digest") or "")
+        if attempt is not None:
+            record["result"] = copy.deepcopy(attempt.result or {})
+        else:
+            record["result"] = payload.get("result")
+    elif status == "compensated":
+        # Compensation evidence is its own ledger attempt; the
+        # original attempt_id/result_digest stay fixed.
+        record["compensation_attempt_id"] = str(
+            payload.get("attempt_id") or "")
+        record["compensation_result_digest"] = str(
+            payload.get("result_digest") or "")
+        record["compensation_operation_key"] = str(
+            payload.get("operation_key") or "")
+        record["compensation_idempotency_key"] = str(
+            payload.get("idempotency_key") or "")
+        if attempt is not None:
+            base = dict(record.get("result") or {})
+            base["compensation"] = copy.deepcopy(attempt.result or {})
+            record["result"] = base
+    else:
+        for field in ("attempt_id", "operation_key",
+                      "idempotency_key", "result_digest",
+                      "compensation_attempt_id",
+                      "compensation_result_digest"):
+            if payload.get(field):
+                record[field] = str(payload[field])
+            else:
+                record.setdefault(field, "")
+        if attempt is not None:
+            # waiting_human via a succeeded assign/poll attempt:
+            # mirror is that attempt's ledger result.
+            record["attempt_id"] = attempt.id
+            record["operation_key"] = attempt.operation_key
+            record["idempotency_key"] = attempt.idempotency_key
+            record["result_digest"] = digest(attempt.result or {})
+            record["result"] = copy.deepcopy(attempt.result or {})
+        elif "result" in payload:
+            # Display mirror only for non-succeeded states; it is
+            # never read as a decision input (resume re-reads the
+            # ledger by attempt_id for succeeded tasks).
+            record["result"] = payload.get("result")
+        else:
+            record.setdefault("result", None)
+    _orchestration_put(host, "tasks", record)
+    host.kernel.audit.append(
+        "orchestration.task_transition",
+        actor=actor_id or signer_id, subject=record_id,
+        payload={"plan_id": plan_id, "task_id": task_id,
+                 "status": status,
+                 "attempt_id": record.get("attempt_id", ""),
+                 "result_digest": record.get("result_digest", ""),
+                 "transport_principal": signer_id})
+    return {"task": record, "saved": True}
+
+
+def _handle_attempt_result(host: HostedSystem, signer_id: str,
+                           payload: dict[str, Any]) -> dict[str, Any]:
+    """U3 resume: re-read a succeeded result from the ledger."""
+    attempt_id = str(payload.get("attempt_id") or "")
+    if not attempt_id:
+        raise ValidationError(
+            "attempt_result requires attempt_id of a kernel attempt")
+    actor_id = str(payload.get("actor_id") or "")
+    if not actor_id:
+        raise ValidationError("attempt_result requires actor_id")
+    _resolve_actor(host, signer_id, {"actor_id": actor_id})
+    attempt = host.kernel.gateway.attempts.get(attempt_id)
+    if attempt is None:
+        raise AuthorizationError(
+            f"attempt_id {attempt_id!r} is not in the kernel "
+            "attempt ledger; refusing to trust any stored mirror")
+    if attempt.actor != actor_id:
+        raise AuthorizationError(
+            f"attempt_id {attempt_id!r} belongs to actor "
+            f"{attempt.actor!r}, not actor_id {actor_id!r}")
+    operation_key = str(payload.get("operation_key") or "")
+    if operation_key and operation_key != attempt.operation_key:
+        raise AuthorizationError(
+            f"attempt_id {attempt_id!r} operation_key does not match")
+    idempotency_key = str(payload.get("idempotency_key") or "")
+    if idempotency_key and idempotency_key != attempt.idempotency_key:
+        raise AuthorizationError(
+            f"attempt_id {attempt_id!r} idempotency_key does not match")
+    if attempt.status != "succeeded":
+        raise AuthorizationError(
+            f"attempt_id {attempt_id!r} ledger status is "
+            f"{attempt.status!r}, not 'succeeded'; no result to resume")
+    return {
+        "attempt_id": attempt.id, "status": attempt.status,
+        "result": copy.deepcopy(attempt.result or {}),
+        "result_digest": digest(attempt.result or {}),
+        "actor_id": attempt.actor,
+        "operation_key": attempt.operation_key,
+        "idempotency_key": attempt.idempotency_key}
+
+
 def dispatch(host: HostedSystem, principal_id: str, message: str,
              payload: dict[str, Any], *,
-             transport: str = "process") -> dict[str, Any]:
+             transport: str = "process",
+             peer_uid: int | None = None) -> dict[str, Any]:
     kernel = host.kernel
     gateway = kernel.gateway
     # No dispatch-wide lock: gateway/registry/authority carry their
@@ -734,6 +1786,44 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
     # record, never from the payload (a runtime wrapper sending
     # grant_issue_root is refused for its role, A4).  Then T9:
     # the message's exact fields for this profile (A10).
+    if message not in DISPATCH_TABLES.get(host.profile, {}):
+        # U3: a message absent from this profile's table (e.g.
+        # record_save on universal-service) is unknown, whatever
+        # role the signer holds.
+        raise ValidationError(
+            f"unknown kernel message: {message!r} for profile "
+            f"{host.profile!r}")
+    if message == "admin_join":
+        # U4: unenrolled joiner; no RPC role exists to check.
+        # The server verified the outer envelope against the key
+        # being enrolled and supplies peer_uid from SO_PEERCRED;
+        # in-process transport has no peercred and refuses in
+        # the registry.  Simulated profiles have no founding
+        # quorum to prove and refuse there too.
+        _check_dispatch_table(host, message, payload)
+        if str(payload.get("principal_id", "")) != principal_id:
+            raise ValidationError(
+                "admin join principal_id does not match the "
+                "envelope signer")
+        record = kernel.join_founding_admin(
+            envelope=payload["envelope"],
+            principal_id=principal_id,
+            kind=str(payload.get("kind", "human")),
+            controller=str(payload.get("controller", "")),
+            key_bytes=bytes.fromhex(str(payload["key_hex"])),
+            peer_uid=peer_uid)
+        return {"principal": record.id, "kind": record.kind,
+                "controller": record.controller,
+                "roles": sorted(record.roles), "trust": record.trust,
+                "os_uid": record.os_uid,
+                "os_uid_source": record.os_uid_source,
+                "founding_via": record.founding_via,
+                "enrollment_root": list(record.enrollment_root),
+                "deployment_mode": kernel.principals.deployment_mode,
+                "approval_independence":
+                    kernel.principals.approval_independence(),
+                "sod_warning_ar":
+                    kernel.principals.sod_warning_ar()}
     signer = _check_rpc_role(host, principal_id, message)
     _check_dispatch_table(host, message, payload)
     if message == "status":
@@ -775,13 +1865,26 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             "kernel_events": len(kernel.audit.events) - external_events,
             "external_events": external_events,
             "actor_bindings": len(_actor_bindings(host).bindings),
+            # U6: live actor sessions (keys never leave the kernel
+            # except once at open; count only here).
+            "actor_sessions": _actor_sessions(host).live_count(),
+            # U2: unresolved identity collisions, named in status;
+            # execution under those names refuses until resolved.
+            "identity_conflicts": (
+                kernel.identities.conflicts()
+                if getattr(kernel, "identities", None) is not None
+                else []),
             "context_packs": len(_contexts(host).contexts),
-            # T8: declared deployment mode + Arabic SoD warning.
+            # T8/U4: deployment mode + graded independence +
+            # Arabic SoD warning for the unproven grades.
             "deployment_mode": kernel.principals.deployment_mode,
             "quorum_k": kernel.principals.quorum_k,
             "approval_independence":
                 kernel.principals.approval_independence(),
             "sod_warning_ar": kernel.principals.sod_warning_ar(),
+            # U5: wrappers lacking the SO_PEERCRED layer, named.
+            "wrappers_without_peercred":
+                kernel.principals.wrappers_without_peercred(),
             "audit_chain_valid": kernel.audit.verify(),
             "counts": host.registry.counts(),
             "shared": {
@@ -809,13 +1912,20 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
         grant_id = payload.get("grant_id")
         if grant_id:
             grant = kernel.authority.verify(str(grant_id))
-            if grant is not None and \
+            if grant is not None and grant.context_pack_id and \
                     grant.context_pack_id != context.id:
                 raise AuthorizationError(
                     f"grant.context_pack_id {grant.context_pack_id!r} "
                     f"does not match context_id {context.id!r}; a "
                     "grant executes only under the context pack it "
                     "was issued for")
+        # U6: the carrier must also hold the actor's session for
+        # this context/grant (or an ancestor grant it narrowed
+        # from); refused before any attempt is recorded (D10/D11).
+        _require_actor_session(
+            host, principal_id, payload, actor_id=actor.id,
+            context_id=context.id,
+            grant_id=str(grant_id) if grant_id else None)
         result = gateway.execute(
             actor=actor,
             context=context,
@@ -829,6 +1939,9 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             budget_cost=int(payload.get("budget_cost", 1)))
         return {"attempt_id": result.attempt_id,
                 "status": result.status, "result": result.result,
+                # U3: kernel-computed digest of the ledger result;
+                # task_transition must present exactly this.
+                "result_digest": digest(result.result),
                 "replayed": result.replayed,
                 "policy_decision_id": result.policy_decision_id,
                 "approval_id": result.approval_id}
@@ -872,6 +1985,20 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                 payload.get("actor") is not None:
             requested_by = _resolve_actor(
                 host, principal_id, payload).id
+            # U6: requesting approval *as an actor* needs that
+            # actor's session; a wrapper requesting as itself
+            # (no actor named, requested_by = signer) speaks only
+            # for itself and needs none.
+            _require_actor_session(
+                host, principal_id, payload, actor_id=requested_by,
+                context_id=(str(payload["context_id"])
+                            if payload.get("context_id") else None),
+                grant_id=(str(payload["grant_id"])
+                          if payload.get("grant_id") else None))
+        elif payload.get("session_id") is not None:
+            raise AuthorizationError(
+                "actor session presented without an actor_id; name "
+                "the actor the session speaks for")
         else:
             requested_by = principal_id
         approval = kernel.approvals.request(
@@ -886,6 +2013,13 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
     if message == "action_digest":
         actor, context = _resolve_actor_context(
             host, principal_id, payload)
+        # U6: computing an action digest as an actor needs the
+        # actor's session for this context/grant.
+        _require_actor_session(
+            host, principal_id, payload, actor_id=actor.id,
+            context_id=context.id,
+            grant_id=(str(payload["grant_id"])
+                      if payload.get("grant_id") else None))
         return {"action_digest": gateway.action_digest_for(
             actor=actor,
             context=context,
@@ -1069,7 +2203,24 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             task.to_record() for task in sorted(
                 tasks.tasks.values(), key=lambda t: t.id)]
             if tasks is not None else []}
+    if message == "actor_session_open":
+        return _handle_actor_session_open(host, principal_id, payload)
+    if message == "actor_session_close":
+        return _handle_actor_session_close(host, principal_id, payload)
+    if message == "orchestration_load":
+        return {"plans": _orchestration_list(host, "plans"),
+                "tasks": _orchestration_list(host, "tasks")}
+    if message == "plan_save":
+        return _handle_plan_save(host, principal_id, payload)
+    if message == "task_transition":
+        return _handle_task_transition(host, principal_id, payload)
+    if message == "attempt_result":
+        return _handle_attempt_result(host, principal_id, payload)
     if message in {"records_load", "record_save"}:
+        # Simulated profiles only: this branch is unreachable on a
+        # non-simulated profile because the message is absent from
+        # its dispatch table (unknown kernel message, U3/D4) --
+        # absent from the table, not condition-guarded (T9/A10).
         table = str(payload.get("table", ""))
         if table not in _RECORD_TABLES:
             raise ValidationError(f"record table not exposed: {table}")
@@ -1126,11 +2277,13 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             controller=str(payload["controller"]),
             key_bytes=bytes.fromhex(str(payload["key_hex"])),
             roles=frozenset(payload.get("roles", ())),
-            os_uid=payload.get("os_uid"))
+            os_uid=payload.get("os_uid"),
+            no_peercred=payload.get("no_peercred") is True)
         return {"principal": record.id, "kind": record.kind,
                 "controller": record.controller,
                 "roles": sorted(record.roles), "trust": record.trust,
                 "os_uid": record.os_uid,
+                "no_peercred": record.no_peercred,
                 "enrollment_root": list(record.enrollment_root),
                 "deployment_mode": kernel.principals.deployment_mode,
                 "approval_independence":
@@ -1170,8 +2323,9 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                 "created_by": registered.created_by,
                 "trust": registered.trust}
     if message == "actor_bind":
-        # T2: owner/self envelope binds every field; transport role
-        # was checked above, authority is the envelope signer.
+        # T2/U1: owner (machine) or self (human) envelope binds
+        # every field; transport was checked above, authority is
+        # the envelope signer.
         binding = kernel.bind_actor(
             envelope=payload["envelope"],
             actor_id=str(payload["actor_id"]),
@@ -1182,8 +2336,28 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             tenant_id=str(payload.get("tenant_id", "tenant-local")),
             deployment_id=str(
                 payload.get("deployment_id", "deployment-local")),
-            expires_at=payload.get("expires_at"))
+            expires_at=payload.get("expires_at"),
+            human_binding_max_hours=payload.get(
+                "human_binding_max_hours"))
         return {"actor_binding": binding.to_record()}
+    if message == "actor_binding_revoke":
+        # U1: a human binding is revoked by the human's envelope
+        # alone; a machine binding by the owner's.
+        binding = kernel.revoke_actor_binding(
+            envelope=payload["envelope"],
+            actor_id=str(payload["actor_id"]),
+            bound_runtime_principal=str(
+                payload["bound_runtime_principal"]))
+        return {"actor_binding_revoked": binding.to_record()}
+    if message == "identity_conflict_resolve":
+        # U2: owner envelope + concerned human's envelope settle a
+        # pre-U2 kind collision; the losing side is removed.
+        resolved = kernel.resolve_identity_conflict(
+            identity_id=str(payload["identity_id"]),
+            kind=str(payload["kind"]),
+            owner_envelope=payload["owner_envelope"],
+            human_envelope=payload.get("human_envelope"))
+        return {"identity": resolved}
     if message in {"inbox_scan", "inbox_stage", "inbox_status"}:
         return _inbox_dispatch(host, principal_id, message, payload)
     raise ValidationError(f"unknown kernel message: {message!r}")

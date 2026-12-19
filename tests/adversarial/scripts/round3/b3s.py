@@ -47,12 +47,15 @@ def enroll_runtime_wrapper(kernel, *, owner_key: bytes, owner_id: str,
         owner_key, owner_id, "human", "principal_enroll",
         {"principal_id": "runtime:service", "kind": "system",
          "controller": "wrapper",
-         "key_fingerprint": digest({"key": runtime_key.hex()})})
+         "key_fingerprint": digest({"key": runtime_key.hex()}),
+         # U5: wrapper os_uid for SO_PEERCRED.
+         "os_uid": os.getuid()})
     kernel.enroll_principal(
         envelope=envelope, principal_id="runtime:service",
         kind="system", controller="wrapper", key_bytes=runtime_key,
-        roles=frozenset({"runtime"}))
+        roles=frozenset({"runtime"}), os_uid=os.getuid())
     target = principal_key_file(state, "runtime:service")
+    target.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
         os.write(fd, runtime_key)

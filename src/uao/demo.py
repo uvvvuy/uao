@@ -473,7 +473,9 @@ def run_demo(state_path: str | Path | None = None) -> dict[str, Any]:
 def _run_demo_via_kernel_process(state_path: str | Path | None) -> dict[str, Any]:
     import tempfile
     from .canonical import digest as _digest2
-    from .kernel.client import connect_or_launch_kernel
+    from .kernel.client import (
+        connect_or_launch_kernel, open_actor_session,
+        with_actor_session)
 
     tmp: tempfile.TemporaryDirectory | None = None
     if state_path is None:
@@ -484,16 +486,31 @@ def _run_demo_via_kernel_process(state_path: str | Path | None) -> dict[str, Any
         client = kernel_process.client
         info = client.call("demo_info", {})
         agent, approver = info["agent"], info["approver"]
+        # U6: even the simulated demo speaks as its agent only
+        # under an actor session (labelled simulated proof, absent
+        # from non-simulated profiles), reused within its life.
+        sessions: dict[tuple[str, str], dict] = {}
+
+        def session_for(context_id: str, grant_id: str) -> dict:
+            key = (context_id, grant_id)
+            if key not in sessions:
+                sessions[key] = open_actor_session(
+                    client, actor_id=agent["id"],
+                    bound_runtime_principal=client.principal_id,
+                    context_id=context_id, grant_id=grant_id,
+                    simulated=True)
+            return sessions[key]
 
         def execute(context: dict, grant_id: str, component_id: str,
                     operation_id: str, arguments: dict, resource: str,
                     key: str, approval_id: str | None = None) -> dict:
-            return client.execute({
+            return client.execute(with_actor_session({
                 "actor_id": agent["id"], "context_id": context["id"],
                 "grant_id": grant_id,
                 "component_id": component_id, "operation_id": operation_id,
                 "arguments": arguments, "resource": resource,
-                "idempotency_key": key, "approval_id": approval_id})
+                "idempotency_key": key, "approval_id": approval_id},
+                session_for(context["id"], grant_id)))
 
         read = execute(info["read_context"], info["read_grant_id"],
                        "uao.notes-reader", "read_note",
@@ -513,18 +530,24 @@ def _run_demo_via_kernel_process(state_path: str | Path | None) -> dict[str, Any
                             "uao.notes-writer", "write_note", arguments,
                             resource, "demo-write-1")
         else:
-            action_digest = client.call("action_digest", {
+            write_session = session_for(
+                info["write_context"]["id"], info["write_grant_id"])
+            action_digest = client.call("action_digest", with_actor_session({
                 "actor_id": agent["id"],
                 "context_id": info["write_context"]["id"],
+                "grant_id": info["write_grant_id"],
                 "component_id": "uao.notes-writer",
                 "operation_id": "write_note", "resource": resource,
                 "arguments": arguments,
-                "idempotency_key": "demo-write-1"})["action_digest"]
-            approval = client.call("approval_request", {
+                "idempotency_key": "demo-write-1"},
+                write_session))["action_digest"]
+            approval = client.call("approval_request", with_actor_session({
                 "action_digest": action_digest,
                 "actor_id": agent["id"],
+                "context_id": info["write_context"]["id"],
+                "grant_id": info["write_grant_id"],
                 "summary": f"[simulated approval] Write one reversible note: {text!r}",
-            })["approval"]
+            }, write_session))["approval"]
             client.approve(approval["id"], approver=approver)
             write = execute(info["write_context"], info["write_grant_id"],
                             "uao.notes-writer", "write_note", arguments,

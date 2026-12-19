@@ -550,7 +550,8 @@ def run_kernel_benchmark(iterations: int = 50) -> dict[str, Any]:
     """
     if isinstance(iterations, bool) or not 1 <= iterations <= 1000:
         raise ValidationError("iterations must be in 1..1000")
-    from .kernel.client import launch_kernel
+    from .kernel.client import (
+        launch_kernel, open_actor_session, with_actor_session)
 
     def _measure(fn: Any) -> list[float]:
         durations = []
@@ -582,9 +583,17 @@ def run_kernel_benchmark(iterations: int = 50) -> dict[str, Any]:
                            principal_id="runtime:benchmark") as kernel_process:
             client = kernel_process.client
             info = client.call("demo_info", {})
+            # U6: one labelled simulated actor session, reused
+            # across the measured reads (its MAC is part of the
+            # measured kernel path, not optimised away).
+            session = open_actor_session(
+                client, actor_id=info["agent"]["id"],
+                bound_runtime_principal=client.principal_id,
+                context_id=info["read_context"]["id"],
+                grant_id=info["read_grant_id"], simulated=True)
 
             def via_kernel(index: int) -> None:
-                client.execute({
+                client.execute(with_actor_session({
                     "actor_id": info["agent"]["id"],
                     "context_id": info["read_context"]["id"],
                     "grant_id": info["read_grant_id"],
@@ -592,7 +601,8 @@ def run_kernel_benchmark(iterations: int = 50) -> dict[str, Any]:
                     "operation_id": "read_note",
                     "arguments": {"note_id": "welcome"},
                     "resource": "notes/welcome",
-                    "idempotency_key": f"kernel-bench-proc-{index}"})
+                    "idempotency_key": f"kernel-bench-proc-{index}"},
+                    session))
             proc_durations = _measure(via_kernel)
     in_summary = _duration_summary(in_durations)
     proc_summary = _duration_summary(proc_durations)

@@ -210,7 +210,15 @@ def main(argv: list[str] | None = None) -> int:
     enroll.add_argument("--os-uid", type=int,
                         help="registered OS uid for this principal "
                              "(SO_PEERCRED check, T7); bound by the "
-                             "enrollment envelope")
+                             "enrollment envelope. Required for "
+                             "runtime:*/cli:* wrappers on "
+                             "non-simulated profiles (U5)")
+    enroll.add_argument(
+        "--no-peercred", action="store_true",
+        help="declared exception (U5): enroll a runtime:*/cli:* "
+             "wrapper without a registered os_uid; bound by the "
+             "enrollment envelope, named in "
+             "status.wrappers_without_peercred, gate yellow")
     revoke = principal_sub.add_parser(
         "revoke", help="إبطال فاعل بظرف مدير موقّع")
     revoke.add_argument("--state", required=True)
@@ -220,6 +228,26 @@ def main(argv: list[str] | None = None) -> int:
                         help="admin key file (0600) signing the revocation")
     revoke.add_argument("--by-kind", default="human",
                         choices=("human", "user"))
+
+    admin_cmd = sub.add_parser(
+        "admin", help="founding admin rituals (U4)")
+    admin_sub = admin_cmd.add_subparsers(
+        dest="admin_command", required=True)
+    admin_join = admin_sub.add_parser(
+        "join",
+        help="second founder joins by their own ritual over the "
+             "kernel socket; no --by, os_uid from SO_PEERCRED")
+    admin_join.add_argument("--state", required=True)
+    admin_join.add_argument("--id", dest="principal_id", required=True)
+    admin_join.add_argument("--controller", required=True)
+    admin_join.add_argument(
+        "--key-file", required=True,
+        help="joining founder's own generated key file (0600)")
+    admin_join.add_argument(
+        "--kernel-key-file", required=True,
+        help="kernel key file outside the state directory")
+    admin_join.add_argument("--kind", default="human",
+                            choices=("human", "user"))
 
     migrate = sub.add_parser(
         "migrate", help="migrate state schema with explicit signed consent")
@@ -288,6 +316,10 @@ def main(argv: list[str] | None = None) -> int:
     plan_status = sub.add_parser("plan-status", help="عرض حالة خطة محفوظة")
     plan_status.add_argument("--state", required=True, help="مسار SQLite")
     plan_status.add_argument("--id", dest="plan_id", required=True, help="معرف الخطة")
+    plan_status.add_argument(
+        "--kernel-key-file",
+        help="مفتاح النواة للتحقق من MAC سجلات الخطة والمهام (U3)؛ "
+             "بدونه يُستعمل UAO_KERNEL_KEY_FILE ويفشل التحميل مغلقًا إن غاب")
 
     scale = sub.add_parser(
         "scale-test",
@@ -604,7 +636,9 @@ def main(argv: list[str] | None = None) -> int:
             item.add_argument("--grant-id", required=True)
 
     actor_cmd = sub.add_parser(
-        "actor", help="ربط فاعل بمبدأ تشغيل بظرف مالك (T2)")
+        "actor",
+        help="ربط فاعل بمبدأ تشغيل: الآلة بظرف المالك، والإنسان "
+             "بظرفه هو فقط مع انتهاء إلزامي (T2/U1/U2)")
     actor_sub = actor_cmd.add_subparsers(
         dest="actor_command", required=True)
     actor_bind = actor_sub.add_parser("bind")
@@ -616,11 +650,45 @@ def main(argv: list[str] | None = None) -> int:
     actor_bind.add_argument("--runtime", required=True,
                             help="مبدأ التشغيل المربوط، مثل runtime:service")
     actor_bind.add_argument("--org", default="")
-    actor_bind.add_argument("--expires-at")
-    actor_bind.add_argument("--by", required=True, help="المالك الموقّع")
+    actor_bind.add_argument(
+        "--expires-at",
+        help="إلزامي لربط إنسان/مستخدم (حد أقصى 24 ساعة افتراضيًا)")
+    actor_bind.add_argument(
+        "--human-binding-max-hours", type=float,
+        help="ضبط حد ربط الإنسان بتوقيع الإنسان نفسه (حتى 720 ساعة)")
+    actor_bind.add_argument(
+        "--by", required=True,
+        help="الموقّع: المالك للآلة، والإنسان نفسه لربط إنسان")
     actor_bind.add_argument("--by-key", required=True)
     actor_bind.add_argument("--by-kind", default="human",
                             choices=("human", "user"))
+    actor_revoke = actor_sub.add_parser("revoke")
+    actor_revoke.add_argument("--state", required=True)
+    actor_revoke.add_argument("--actor-id", required=True)
+    actor_revoke.add_argument("--runtime", required=True)
+    actor_revoke.add_argument(
+        "--by", required=True,
+        help="الموقّع: الإنسان نفسه لربط إنسان، والمالك للآلة")
+    actor_revoke.add_argument("--by-key", required=True)
+    actor_revoke.add_argument("--by-kind", default="human",
+                              choices=("human", "user"))
+    actor_resolve = actor_sub.add_parser("resolve-conflict")
+    actor_resolve.add_argument("--state", required=True)
+    actor_resolve.add_argument("--identity-id", required=True)
+    actor_resolve.add_argument(
+        "--kind", required=True,
+        choices=("user", "human", "team", "company", "agent", "system"),
+        help="النوع الذي يستقر عليه الاسم")
+    actor_resolve.add_argument("--by", required=True, help="المالك الموقّع")
+    actor_resolve.add_argument("--by-key", required=True)
+    actor_resolve.add_argument("--by-kind", default="human",
+                               choices=("human", "user"))
+    actor_resolve.add_argument(
+        "--human-key",
+        help="مفتاح الإنسان المعني (إلزامي إذا كان أحد النوعين "
+             "المتصادمين إنسانًا/مستخدمًا)")
+    actor_resolve.add_argument("--human-kind", default="human",
+                               choices=("human", "user"))
 
     context_cmd = sub.add_parser(
         "context", help="تسجيل حزمة سياق في النواة بظرف مالك (T3)")
@@ -791,12 +859,127 @@ def main(argv: list[str] | None = None) -> int:
                    if report.get("deployment_mode")
                    == "single_operator" else
                    "؛ تسجيل الأدوار الحساسة يتطلب نصاب مديرين "
-                   "مستقلين"
+                   "مستقلين؛ درجة الاستقلال "
+                   + str(report.get("approval_independence"))
+                   + ("؛ النِصاب مُعلَن من طقس واحد؛ الاستقلال "
+                      "غير مُثبت"
+                      if report.get("approval_independence")
+                      == "quorum_declared" else "")
                    + ("" if report.get("quorum_ready") else
                       "؛ تنبيه: لا يوجد نصاب مؤسس بعد، فلن يُسجَّل "
-                      "أي دور حساس حتى يُعاد التهيئة بمديرين "
-                      "مؤسسين أو يُعلن single_operator")))
+                      "أي دور حساس حتى ينضم مؤسس ثانٍ بطقسه "
+                      "المنفصل (uao admin join) أو يُعلن "
+                      "single_operator")))
             _print(report)
+            return 0
+
+        if args.command == "admin":
+            # U4: the second founder's own ritual.  No --by and
+            # no admin envelope: the joiner signs with the key
+            # they generated, over the kernel socket, and the
+            # kernel records os_uid from SO_PEERCRED.  If no
+            # kernel is serving this state yet, a bare kernel is
+            # launched for the join and stopped afterwards; the
+            # joiner never needs the kernel key bytes, only its
+            # path outside the state directory.
+            import subprocess as _subprocess
+            import time as _time
+            from .canonical import digest as _digest
+            from .kernel.client import KernelClient, kernel_socket_path
+            key_bytes = _read_identity_key_file(args.key_file)
+            _state_dir = Path(args.state).expanduser().resolve().parent
+            _key_path = Path(
+                args.kernel_key_file).expanduser().resolve()
+            if _key_path.parent == _state_dir \
+                    or _state_dir in _key_path.parents:
+                raise UAOError(
+                    f"kernel key {args.kernel_key_file} is inside "
+                    f"the state directory {_state_dir}; it must "
+                    "live outside the state directory (T7/A13)")
+            socket_path = kernel_socket_path(args.state)
+            client = KernelClient(
+                socket_path=socket_path,
+                principal_id=args.principal_id,
+                principal_kind=args.kind, key_bytes=key_bytes)
+
+            def _attempt_join() -> dict[str, Any]:
+                envelope = _sign_envelope(
+                    Identity(id=args.principal_id, kind=args.kind),
+                    key_bytes, "admin_join",
+                    {"principal_id": args.principal_id,
+                     "kind": args.kind,
+                     "controller": args.controller,
+                     "key_fingerprint":
+                         _digest({"key": key_bytes.hex()})})
+                return client.call("admin_join", {
+                    "envelope": envelope,
+                    "principal_id": args.principal_id,
+                    "kind": args.kind,
+                    "controller": args.controller,
+                    "key_hex": key_bytes.hex()})
+
+            record = None
+            if socket_path.exists():
+                try:
+                    record = _attempt_join()
+                except OSError:
+                    record = None  # stale socket; launch below
+            if record is None:
+                env = dict(os.environ)
+                env.pop("UAO_IN_PROCESS_KERNEL", None)
+                src = Path(__file__).resolve().parent.parent
+                env["PYTHONPATH"] = (
+                    str(src) + os.pathsep
+                    + env.get("PYTHONPATH", ""))
+                proc = _subprocess.Popen(
+                    [sys.executable, "-m", "uao.kernel.server",
+                     "--state", args.state, "--profile", "bare",
+                     "--socket", str(socket_path),
+                     "--client-id", args.principal_id,
+                     "--client-kind", args.kind,
+                     "--kernel-key-file", args.kernel_key_file],
+                    stdout=_subprocess.PIPE,
+                    stderr=_subprocess.STDOUT, env=env, text=True)
+                try:
+                    deadline = _time.time() + 60
+                    while record is None:
+                        if proc.poll() is not None:
+                            output = (
+                                proc.stdout.read()
+                                if proc.stdout else "")
+                            raise UAOError(
+                                "kernel process exited during "
+                                f"admin join ({proc.returncode}): "
+                                f"{(output or '')[-2000:]}")
+                        try:
+                            record = _attempt_join()
+                        except OSError:
+                            if _time.time() >= deadline:
+                                raise UAOError(
+                                    "kernel did not become ready "
+                                    "for admin join") from None
+                            _time.sleep(0.05)
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except _subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=10)
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+            _print({
+                "valid": True, **record, "kernel_mode": "process",
+                "message_ar": (
+                    "انضم المؤسس الثاني بطقسه المنفصل عبر مقبس "
+                    "النواة؛ سجّلت النواة os_uid من SO_PEERCRED. "
+                    "درجة الاستقلال: "
+                    + str(record.get("approval_independence"))
+                    + ("؛ النِصاب مُعلَن من طقس واحد؛ الاستقلال "
+                       "غير مُثبت"
+                       if record.get("approval_independence")
+                       == "quorum_declared" else "")),
+            })
             return 0
 
         if args.command == "principal" and \
@@ -831,7 +1014,8 @@ def main(argv: list[str] | None = None) -> int:
                 "principal_id": args.principal_id, "kind": args.kind,
                 "controller": args.controller,
                 "key_fingerprint": _digest({"key": key_bytes.hex()}),
-                "roles": sorted(roles), "os_uid": args.os_uid}
+                "roles": sorted(roles), "os_uid": args.os_uid,
+                "no_peercred": bool(args.no_peercred)}
             envelope = _sign_envelope(
                 Identity(id=args.by, kind=args.by_kind), admin_key,
                 "principal_enroll", enroll_payload)
@@ -852,7 +1036,8 @@ def main(argv: list[str] | None = None) -> int:
                     "principal_id": args.principal_id, "kind": args.kind,
                     "controller": args.controller,
                     "key_hex": key_bytes.hex(),
-                    "roles": roles, "os_uid": args.os_uid})
+                    "roles": roles, "os_uid": args.os_uid,
+                    "no_peercred": bool(args.no_peercred)})
             finally:
                 kernel_process.close()
             _print({
@@ -863,11 +1048,18 @@ def main(argv: list[str] | None = None) -> int:
                 "deployment_mode": record.get("deployment_mode"),
                 "approval_independence":
                     record.get("approval_independence"),
-                "message_ar": "سُجّل الفاعل بظرف مدير موقّع عبر النواة",
+                "os_uid": record.get("os_uid"),
+                "no_peercred": record.get("no_peercred"),
+                "message_ar": (
+                    "سُجّل الغلاف باستثناء --no-peercred معلَن؛ "
+                    "سيظهر في status.wrappers_without_peercred "
+                    "وبند gate أصفر"
+                    if record.get("no_peercred") else
+                    "سُجّل الفاعل بظرف مدير موقّع عبر النواة"),
             })
             return 0
 
-        if args.command == "actor":
+        if args.command == "actor" and args.actor_command == "bind":
             from .kernel.client import sign_actor_bind_envelope
             signer = Identity(id=args.by, kind=args.by_kind)
             envelope = sign_actor_bind_envelope(
@@ -875,7 +1067,8 @@ def main(argv: list[str] | None = None) -> int:
                 signer_key_bytes=_read_identity_key_file(args.by_key),
                 actor_id=args.actor_id, kind=args.kind,
                 bound_runtime_principal=args.runtime,
-                org_id=args.org, expires_at=args.expires_at)
+                org_id=args.org, expires_at=args.expires_at,
+                human_binding_max_hours=args.human_binding_max_hours)
             kernel_process = _kernel_for(
                 args.state, "bare", principal_id=args.by,
                 principal_kind=args.by_kind, key_file=args.by_key)
@@ -884,11 +1077,73 @@ def main(argv: list[str] | None = None) -> int:
                     "envelope": envelope, "actor_id": args.actor_id,
                     "kind": args.kind,
                     "bound_runtime_principal": args.runtime,
-                    "org_id": args.org, "expires_at": args.expires_at})
+                    "org_id": args.org, "expires_at": args.expires_at,
+                    "human_binding_max_hours":
+                        args.human_binding_max_hours})
             finally:
                 kernel_process.close()
             _print({"valid": True, **result, "kernel_mode": "process",
-                    "message_ar": "رُبط الفاعل بمبدأ التشغيل بظرف مالك موقّع"})
+                    "message_ar": (
+                        "رُبط الإنسان بمبدأ التشغيل بظرفه هو وبانتهاء "
+                        "إلزامي؛ لا يُمثَّل إنسان إلا بإذنه"
+                        if args.kind in {"human", "user"} else
+                        "رُبط الفاعل الآلي بمبدأ التشغيل بظرف مالك موقّع")})
+            return 0
+
+        if args.command == "actor" and args.actor_command == "revoke":
+            from .kernel.client import sign_actor_binding_revoke_envelope
+            signer = Identity(id=args.by, kind=args.by_kind)
+            envelope = sign_actor_binding_revoke_envelope(
+                signer=signer,
+                signer_key_bytes=_read_identity_key_file(args.by_key),
+                actor_id=args.actor_id,
+                bound_runtime_principal=args.runtime)
+            kernel_process = _kernel_for(
+                args.state, "bare", principal_id=args.by,
+                principal_kind=args.by_kind, key_file=args.by_key)
+            try:
+                result = kernel_process.client.call(
+                    "actor_binding_revoke", {
+                        "envelope": envelope,
+                        "actor_id": args.actor_id,
+                        "bound_runtime_principal": args.runtime})
+            finally:
+                kernel_process.close()
+            _print({"valid": True, **result, "kernel_mode": "process",
+                    "message_ar": "أُبطل ربط الفاعل بظرف موقّع"})
+            return 0
+
+        if args.command == "actor" \
+                and args.actor_command == "resolve-conflict":
+            from .kernel.client import (
+                sign_identity_conflict_resolve_envelope)
+            owner_envelope = sign_identity_conflict_resolve_envelope(
+                signer=Identity(id=args.by, kind=args.by_kind),
+                signer_key_bytes=_read_identity_key_file(args.by_key),
+                identity_id=args.identity_id, kind=args.kind)
+            human_envelope = None
+            if args.human_key:
+                human_envelope = sign_identity_conflict_resolve_envelope(
+                    signer=Identity(
+                        id=args.identity_id, kind=args.human_kind),
+                    signer_key_bytes=_read_identity_key_file(
+                        args.human_key),
+                    identity_id=args.identity_id, kind=args.kind)
+            kernel_process = _kernel_for(
+                args.state, "bare", principal_id=args.by,
+                principal_kind=args.by_kind, key_file=args.by_key)
+            try:
+                result = kernel_process.client.call(
+                    "identity_conflict_resolve", {
+                        "identity_id": args.identity_id,
+                        "kind": args.kind,
+                        "owner_envelope": owner_envelope,
+                        "human_envelope": human_envelope})
+            finally:
+                kernel_process.close()
+            _print({"valid": True, **result, "kernel_mode": "process",
+                    "message_ar": "حُلّ تصادم الهوية بظرف المالك "
+                                  "وظرف الإنسان المعني"})
             return 0
 
         if args.command == "context":
@@ -1139,7 +1394,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if report["final_status"] == "succeeded" else 1
 
         if args.command == "plan-status":
-            with SQLiteStore(args.state, read_only=True) as store:
+            # U3: orchestration records are kernel-MAC'd; loading
+            # verifies and fails closed without the kernel key.
+            with SQLiteStore(
+                    args.state, read_only=True,
+                    kernel_key_file=args.kernel_key_file) as store:
                 record = store.load_record("orchestration_plans", args.plan_id)
                 tasks = [
                     item for item in store.load_records("orchestration_tasks")

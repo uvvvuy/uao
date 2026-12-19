@@ -217,124 +217,228 @@
    "why_ar": "إعادة export_key_bytes العامة تصدّر مفتاح الإنسان من النواة S5/S7/T6"
   },
   {
-   "id": "actor-binding-off",
    "file": "src/uao/kernel/actor_bindings.py",
+   "id": "actor-binding-off",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a1_actor_not_bound_to_signer_refused",
-   "original": "        binding = self.get(actor_id, signer_principal_id)\n        if binding is None or binding.is_expired():\n            raise IdentityError(",
-   "mutant": "        binding = self.get(actor_id, signer_principal_id)\n        if binding is None or binding.is_expired():\n            return Identity(id=actor_id, kind=\"agent\")\n            raise IdentityError(",
+   "mutant": "        binding = self.get(actor_id, signer_principal_id)\n        if binding is None:\n            return Identity(id=actor_id, kind=\"agent\")\n            raise IdentityError(",
+   "original": "        binding = self.get(actor_id, signer_principal_id)\n        if binding is None:\n            raise IdentityError(",
    "why_ar": "تعطيل ربط الفاعل بالموقّع يعيد هوية مخترعة من الحمولة (T2/A1)"
   },
   {
-   "id": "issuer-signature-off",
    "file": "src/uao/kernel_host.py",
+   "id": "issuer-signature-off",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a3_grant_issue_root_without_issuer_signature_refused",
-   "original": "        if issuer_record is None:\n            if not kernel.simulated:",
    "mutant": "        if issuer_record is None:\n            if False:",
+   "original": "        if issuer_record is None:\n            if not kernel.simulated:",
    "why_ar": "قبول منحة جذرية بلا ظرف مُصدِر في غير المحاكى (T4/A3)"
   },
   {
-   "id": "issuer-kind-system-allowed",
    "file": "src/uao/security.py",
+   "id": "issuer-kind-system-allowed",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a3_grant_issue_root_without_issuer_signature_refused",
-   "original": "issuer.kind not in {\"user\", \"human\"}",
    "mutant": "issuer.kind not in {\"user\", \"human\", \"system\"}",
+   "original": "issuer.kind not in {\"user\", \"human\"}",
    "why_ar": "السماح لمبدأ system بإصدار منحة جذرية (T4/A3)"
   },
   {
-   "id": "rpc-role-off",
    "file": "src/uao/kernel_host.py",
+   "id": "rpc-role-off",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a4_runtime_principal_cannot_issue_root_grant",
-   "original": "    if not (allowed & set(record.roles)):",
    "mutant": "    if False:",
+   "original": "    if not (allowed & set(record.roles)):",
    "why_ar": "تعطيل فحص دور RPC يسمح للنقل runtime بإصدار منحة جذرية (T1/A4)"
   },
   {
-   "id": "audit-external-prefix-off",
    "file": "src/uao/kernel_host.py",
+   "id": "audit-external-prefix-off",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a5_audit_append_forged_event_refused",
-   "original": "        if not event_type.startswith(\"external.\"):",
    "mutant": "        if False:",
+   "original": "        if not event_type.startswith(\"external.\"):",
    "why_ar": "قبول audit_note بنوع حدث نواة مزوّر (T5/A5)"
   },
   {
-   "id": "requested-by-from-payload",
    "file": "src/uao/kernel_host.py",
+   "id": "requested-by-from-payload",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a6_approval_request_spoofed_requester_refused",
-   "original": "    \"approval_request\": frozenset({\n        \"action_digest\", \"summary\", \"actor\", \"actor_id\"}),",
-   "mutant": "    \"approval_request\": frozenset({\n        \"action_digest\", \"summary\", \"actor\", \"actor_id\",\n        \"requested_by\"}),",
+   "mutant": "    \"approval_request\": frozenset({\n        \"action_digest\", \"summary\", \"actor\", \"actor_id\",\n        \"context_id\", \"grant_id\", \"session_id\", \"session_mac\",\n        \"requested_by\"}),",
+   "original": "    \"approval_request\": frozenset({\n        \"action_digest\", \"summary\", \"actor\", \"actor_id\",\n        \"context_id\", \"grant_id\", \"session_id\", \"session_mac\"}),",
    "why_ar": "إعادة حقل requested_by إلى جدول الإرسال بدل حسابه في النواة ورفض إرساله (T2/A6)"
   },
   {
-   "id": "inline-context-accepted",
    "file": "src/uao/kernel_host.py",
+   "id": "inline-context-accepted",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a2_inline_context_refused",
-   "original": "    if payload.get(\"context\") is not None:\n        raise ValidationError(\n            \"inline context refused: execute accepts a registered \"\n            \"context_id only; an owner must register the pack with \"\n            \"context_register and the caller sends context_id\")",
    "mutant": "    if payload.get(\"context\") is not None:\n        _inline = payload[\"context\"]\n        return ContextPack(\n            id=str(_inline[\"id\"]), goal=str(_inline.get(\"goal\", \"\")),\n            allowed_operations=frozenset(\n                _inline.get(\"allowed_operations\", ())),\n            allowed_resources=tuple(\n                _inline.get(\"allowed_resources\", (\"*\",))),\n            policy_profile=str(\n                _inline.get(\"policy_profile\", \"read_only\")),\n            risk_level=str(_inline.get(\"risk_level\", \"low\")))",
+   "original": "    if payload.get(\"context\") is not None:\n        raise ValidationError(\n            \"inline context refused: execute accepts a registered \"\n            \"context_id only; an owner must register the pack with \"\n            \"context_register and the caller sends context_id\")",
    "why_ar": "قبول سياق مضمّن من الحمولة يعيد سياق المهاجم بـ * (T3/A2)"
   },
   {
-   "id": "quorum-off",
    "file": "src/uao/kernel/principals.py",
+   "id": "quorum-off",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_t8_quorum_enrollment_and_single_operator_labelling",
-   "original": "            if len(independent) < self.quorum_k:",
    "mutant": "            if len(independent) < 1:",
+   "original": "            if len(independent) < self.quorum_k:",
    "why_ar": "خفض نصاب تسجيل الأدوار الحساسة إلى مدير واحد بصمت يعيد S6 (T8/A9؛ القاتل المباشر اختبار النصاب لأن فحص الجذر في inbox يحجب A9 وحده)"
   },
   {
-   "id": "sod-compare-controller",
    "file": "src/uao/kernel/principals.py",
+   "id": "sod-compare-controller",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_t8_sod_by_enrollment_root_not_controller",
-   "original": "        if len(root_a) == 1 and len(root_b) == 1 \\\n                and root_a == root_b:\n            # The same sole admin enrolled both (founding admin\n            # versus a person they sole-enrolled included: the\n            # founding root is itself).\n            return False",
    "mutant": "        if len(root_a) == 1 and len(root_b) == 1 \\\n                and root_a == root_b:\n            return a.controller != b.controller",
+   "original": "        if len(root_a) == 1 and len(root_b) == 1 \\\n                and root_a == root_b:\n            # The same sole admin enrolled both (founding admin\n            # versus a person they sole-enrolled included: the\n            # founding root is itself).\n            return False",
    "why_ar": "مقارنة controller بدل جذر التسجيل تجعل أسماء متحكمين مختلفة استقلالًا مزعومًا (T8)"
   },
   {
-   "id": "peercred-check-off",
    "file": "src/uao/kernel/server.py",
+   "id": "peercred-check-off",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_t7_peercred_uid_mismatch_refused",
-   "original": "    if peer_uid != registered:",
    "mutant": "    if False:",
+   "original": "    if peer_uid != registered:",
    "why_ar": "تخطي مقارنة SO_PEERCRED uid بالمبدأ المسجل يلغي الطبقة الثانية فوق HMAC (T7)"
   },
   {
-   "id": "dispatch-table-shared",
    "file": "src/uao/kernel_host.py",
+   "id": "dispatch-table-shared",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a10_approve_approver_dict_unknown_field",
-   "original": "DISPATCH_TABLES: dict[str, dict[str, frozenset[str]]] = {\n    profile: _dispatch_table(profile) for profile in PROFILES\n}",
    "mutant": "DISPATCH_TABLES: dict[str, dict[str, frozenset[str]]] = {\n    profile: _dispatch_table(\"demo\") for profile in PROFILES\n}",
+   "original": "DISPATCH_TABLES: dict[str, dict[str, frozenset[str]]] = {\n    profile: _dispatch_table(profile) for profile in PROFILES\n}",
    "why_ar": "جدول إرسال واحد مشترك يعيد فرع approver القاموسي إلى الملف غير المحاكى (T9/A10)"
   },
   {
-   "id": "inprocess-prod-allowed",
    "file": "src/uao/kernel_host.py",
+   "id": "inprocess-prod-allowed",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a11_build_universal_service_in_process_refused",
-   "original": "    if profile in NON_SIMULATED_PROFILES and not in_kernel_process():",
    "mutant": "    if False:",
+   "original": "    if profile in NON_SIMULATED_PROFILES and not in_kernel_process():",
    "why_ar": "إزالة علامة عملية النواة تسمح ببناء الملف غير المحاكى داخل عملية المستدعي (T9/A11)"
   },
   {
-   "id": "resource-none-allowed",
    "file": "src/uao/gateway.py",
+   "id": "resource-none-allowed",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_t10_gateway_none_resource_refused",
-   "original": "            if resource is not None:\n                self.audit.append(",
    "mutant": "            if False:\n                self.audit.append(",
+   "original": "            if resource is not None:\n                self.audit.append(",
    "why_ar": "قبول resource مرسل لعملية none بدل رفضه (T10/A12)"
   },
   {
-   "id": "kernel-key-location-off",
    "file": "src/uao/kernel/server.py",
+   "id": "kernel-key-location-off",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_a13_kernel_key_in_state_directory_refused",
-   "original": "    if key_path.parent == state_dir or state_dir in key_path.parents:",
-   "mutant": "    if False:",
+   "mutant": "    if False:\n        raise IdentityError(\n            f\"kernel key {key_path} is inside the state directory \"",
+   "original": "    if key_path.parent == state_dir or state_dir in key_path.parents:\n        raise IdentityError(\n            f\"kernel key {key_path} is inside the state directory \"",
    "why_ar": "قبول مفتاح نواة داخل مجلد الحالة في غير المحاكى (T7/A13)"
   },
   {
-   "id": "os-uid-binding-off",
    "file": "src/uao/kernel/principals.py",
+   "id": "os-uid-binding-off",
    "killer_test": "tests.adversarial.test_round3.Round3Tests.test_t7_os_uid_bound_by_enrollment_envelope",
-   "original": "            if payload.get(\"os_uid\") != os_uid:",
    "mutant": "            if False:",
+   "original": "            if payload.get(\"os_uid\") != os_uid:",
    "why_ar": "قبول os_uid غير مربوط بظرف التسجيل الموقّع (T7)"
+  },
+  {
+   "file": "src/uao/kernel_host.py",
+   "id": "record-rpc-exposed",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d4_record_rpc_absent_on_universal_service",
+   "mutant": "    if True:\n        table.update(_SIMULATED_MESSAGE_FIELDS)",
+   "original": "    if profile in SIMULATED_PROFILES:\n        table.update(_SIMULATED_MESSAGE_FIELDS)",
+   "why_ar": "إعادة records_load/record_save إلى جدول الملف غير المحاكى تعيد باب كتابة سجلات المهام المزوّرة V3/U3"
+  },
+  {
+   "file": "src/uao/kernel_host.py",
+   "id": "task-succeeded-without-attempt",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d5_forged_task_state_refused_on_resume",
+   "mutant": "    if False:",
+   "original": "    if status in {\"succeeded\", \"compensated\"}:",
+   "why_ar": "قبول انتقال succeeded/compensated بلا محاولة ناجحة مطابقة في دفتر النواة يعيد تزوير نتيجة المهمة U3"
+  },
+  {
+   "file": "src/uao/storage.py",
+   "id": "orchestration-mac-off",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d5_forged_task_state_refused_on_resume",
+   "mutant": "                if False:\n                    self._verify_mac(table, mac_row, row[-1])",
+   "original": "                if table in _MAC_RECORD_TABLES:\n                    self._verify_mac(table, mac_row, row[-1])",
+   "why_ar": "تخطي MAC سجلات المنسّق عند التحميل يقبل سجل مهمة محقونًا في SQLite U3"
+  },
+  {
+   "file": "src/uao/orchestrator.py",
+   "id": "resume-trusts-mirror",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d5_forged_task_state_refused_on_resume",
+   "mutant": "        result = dict(state.result or {})",
+   "original": "        result = dict(response[\"result\"])",
+   "why_ar": "استعمال مرآة state.result المحفوظة بدل إعادة قراءة النتيجة من دفتر النواة عبر attempt_id عند الاستئناف U3"
+  },
+  {
+   "file": "src/uao/kernel/actor_bindings.py",
+   "id": "owner-binds-human",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d1_owner_cannot_bind_registered_human",
+   "mutant": "        if kind in HUMAN_KINDS and not (is_self or is_owner):",
+   "original": "        if kind in HUMAN_KINDS and not is_self:",
+   "why_ar": "قبول is_owner لربط إنسان يعيد V1: المالك يمثّل إنسانًا آخر دون ظرفه U1"
+  },
+  {
+   "file": "src/uao/kernel/identities.py",
+   "id": "identity-namespace-off",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d3_identity_id_kind_collision_refused",
+   "mutant": "        if False:",
+   "original": "        if record is not None and record[\"kind\"] != kind:",
+   "why_ar": "تخطي فهرس الهويات يعيد V2: الاسم الواحد إنسان هنا ووكيل هناك U2"
+  },
+  {
+   "file": "src/uao/kernel_host.py",
+   "id": "session-actor-mismatch-allowed",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d10_session_of_other_actor_refused",
+   "mutant": "    if False:  # mutated: session mismatch allowed\n        raise AuthorizationError(\n            \"actor session does not match actor: \"",
+   "original": "    if mismatch:\n        raise AuthorizationError(\n            \"actor session does not match actor: \"",
+   "why_ar": "تجاهل تطابق جلسة الفاعل يعيد V6: الغلاف يتكلم باسم فاعل آخر بجلسة فاعل أول U6"
+  },
+  {
+   "file": "src/uao/kernel_host.py",
+   "id": "session-optional",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d11_execute_without_session_refused",
+   "mutant": "    if not session_id or not session_mac_value:\n        return None  # mutated: session optional",
+   "original": "    if not session_id or not session_mac_value:\n        raise AuthorizationError(\n            \"actor session required: speaking as actor \"\n            f\"{actor_id!r} requires session_id and session_mac from \"\n            \"actor_session_open (proof from above); the runtime \"\n            \"wrapper alone cannot speak for an actor\")",
+   "why_ar": "قبول execute بلا جلسة فاعل يعيد V6: حامل مفتاح الغلاف يتكلم باسم كل المربوطين به U6"
+  },
+  {
+   "file": "src/uao/kernel_host.py",
+   "id": "session-minted-by-runtime",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d12_runtime_cannot_mint_actor_session",
+   "mutant": "    if envelope is None and not simulated_proof and not parent_session_id:\n        proof_type = \"mutated-runtime-minted\"\n        proof_digest = digest({\"mutated\": expected_digest})\n    elif simulated_proof:",
+   "original": "    if envelope is None and not simulated_proof and not parent_session_id:\n        raise AuthorizationError(\n            \"actor session requires an envelope proof from above: \"\n            \"the human's own envelope for a human actor, or the \"\n            \"owner's plan envelope for a machine actor; the runtime \"\n            \"wrapper cannot mint an actor session\")\n    if simulated_proof:",
+   "why_ar": "فتح جلسة بلا إثبات من الأعلى يجعل الغلاف يصنع جلسة الفاعل بنفسه U6"
+  },
+  {
+   "file": "src/uao/kernel/principals.py",
+   "id": "wrapper-os-uid-optional",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d8_wrapper_without_os_uid_refused_unless_declared",
+   "mutant": "        if False:",
+   "original": "        if trust != \"simulated\" and not self.simulated \\\n                and is_wrapper_principal(principal_id) \\\n                and os_uid is None and not no_peercred:",
+   "why_ar": "قبول تسجيل غلاف runtime:*/cli:* بلا os_uid وبلا --no-peercred معلَن يسقط طبقة SO_PEERCRED بصمت V5/U5"
+  },
+  {
+   "file": "src/uao/kernel/client.py",
+   "id": "wrapper-key-in-state-dir",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d9_wrapper_key_in_state_directory_refused",
+   "mutant": "    if key_dir:\n        return Path(str(state_path) + f\".{slug}.key\")",
+   "original": "    if key_dir:\n        return Path(key_dir).expanduser() / (\n            f\"{state.parent.name}-{state.stem}.{slug}.key\")",
+   "why_ar": "تجاهل UAO_WRAPPER_KEY_DIR/الخيار الصريح وإعادة مفتاح الغلاف داخل مجلد الحالة يعيد V5/U5؛ ورفض البدء نفسه مزدوج الطبقة في العميل والخادم فيقتله D9 عند تأكيد حلّ المسار"
+  },
+  {
+   "file": "src/uao/kernel/principals.py",
+   "id": "independence-label-collapse",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d6_one_command_quorum_is_declared_not_proven",
+   "mutant": "        return \"quorum\"",
+   "original": "        return (\"quorum_os_separated\" if self._quorum_os_separated()\n                else \"quorum_declared\")",
+   "why_ar": "إعادة تسمية quorum المجرّدة تنهار بدرجات الاستقلال وتدّعي استقلالًا لم يُثبت V4/U4"
+  },
+  {
+   "file": "src/uao/kernel/server.py",
+   "id": "join-peercred-off",
+   "killer_test": "tests.adversarial.test_round4.Round4Tests.test_d7_admin_join_same_uid_stays_declared",
+   "mutant": "                message, payload, peer_uid=(peer_uid + 100000 if peer_uid is not None else None))",
+   "original": "                message, payload, peer_uid=peer_uid)",
+   "why_ar": "منح quorum_os_separated دون مقارنة uid الحقيقي من SO_PEERCRED (هنا بتبديله) يجعل انضمام المؤسس الثاني من uid المؤسس الأول نفسه يبدو مفصولًا V4/U4"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
@@ -342,18 +446,20 @@
  "security_raise_baseline": {
   "src/uao/connectors.py": 4,
   "src/uao/gateway.py": 17,
+  "src/uao/kernel/actor_bindings.py": 27,
   "src/uao/kernel/bootstrap.py": 15,
-  "src/uao/kernel/client.py": 10,
-  "src/uao/kernel/principals.py": 33,
-  "src/uao/kernel/server.py": 8,
+  "src/uao/kernel/client.py": 12,
+  "src/uao/kernel/contexts.py": 5,
+  "src/uao/kernel/principals.py": 47,
+  "src/uao/kernel/server.py": 12,
   "src/uao/kernel_host.py": 9,
   "src/uao/ops.py": 11,
   "src/uao/orchestrator.py": 2,
   "src/uao/security.py": 24,
-  "src/uao/storage.py": 81,
+  "src/uao/storage.py": 84,
   "src/uao/vault.py": 21,
-  "src/uao/kernel/actor_bindings.py": 12,
-  "src/uao/kernel/contexts.py": 5
+  "src/uao/kernel/core.py": 8,
+  "src/uao/kernel/identities.py": 5
  },
  "security_raise_exceptions": [],
  "security_raise_rule_ar": "قاعدة دائمة (Q7): كل رفع PolicyDenied/ApprovalError/IdentityError/StorageError في src/uao محسوب في security_raise_baseline؛ أي زيادة عن خط الأساس تُفشل release-check حتى تُضاف طفرة تحرس الفحص الجديد ويُرفع خط الأساس في التغيير نفسه، أو يُضاف استثناء صريح في security_raise_exceptions بصيغة {file, max_raises, reason_ar} مبرر ومراجَع. لا استثناءات حاليًا."

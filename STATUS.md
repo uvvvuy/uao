@@ -25,8 +25,13 @@
   أسفل — النواة موثوقة بالكامل وتحفظ سرّ كل إنسان، واختراقها
   كلي؛ الحماية عزل نظام التشغيل (مفتاح نواة خارج مجلد الحالة،
   مستخدم نظام مستقل، `SO_PEERCRED` على Linux) لا تشفير غير
-  متماثل. `approval_independence` لكل تثبيت: quorum افتراضيًا
-  أو `single_operator` معلن بأصفر `sod_independence`.
+  متماثل. `approval_independence` لكل تثبيت بدرجته الفعلية:
+  `simulated` أو `single_operator` أو `quorum_declared`
+  (نِصاب من طقس واحد، أصفر `sod_independence` مع التحذير
+  العربي) أو `quorum_os_separated` (فصل مستخدمي نظام مثبت
+  بـ`SO_PEERCRED`)؛ لا تسمية `quorum` مجرّدة. الأغلفة بلا
+  `os_uid` معلنة في `wrappers_without_peercred` وبند gate
+  أصفر.
 - المنسق العنقودي كاتب واحد بلا إجماع ولا قاعدة موزعة؛ مصب
   الأثر ملف محلي وسياج fencing بقوة المصب نفسه.
 - الشجرة المحلية بلا commits والدفع قرار مالك لاحق؛ لا ادعاء
@@ -42,13 +47,14 @@
 <!-- GENERATED:BEGIN -->
 ## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)
 
-- إصدار الحزمة: 0.6.0
+- إصدار الحزمة: 0.7.0
 - نتيجة release-check: pass (ok=true)
-- توليد التقرير: 2026-12-19T05:06:08.443578+00:00
-- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 476
-- بوابة الطفرات: mutations=42, survived=0
+- توليد التقرير: 2026-12-19T08:10:02.364814+00:00
+- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 528
+- بوابة الطفرات: mutations=55, survived=0
 - نطاق الفحص: local-single-host
 - trust_model: kernel_fully_trusted_hmac
-- approval_independence: quorum
+- approval_independence: simulated
+- wrappers_without_peercred: none
 - بصمة HEAD: غير متاحة — الشجرة المحلية بلا commits والدفع قرار مالك لاحق؛ هذا حد صريح، ولا ادعاء HEAD نظيف أو commit منشور.
 <!-- GENERATED:END -->

@@ -93,27 +93,61 @@ def enroll_approver(state_path: str) -> None:
                 payload={"principal_id": _pid, "kind": "system",
                          "controller": "wrapper",
                          "key_fingerprint": digest(
-                             {"key": _key.hex()})})
+                             {"key": _key.hex()}),
+                         # U5: wrapper os_uid for SO_PEERCRED.
+                         "os_uid": _os.getuid()})
             kernel.enroll_principal(
                 envelope=_env, principal_id=_pid, kind="system",
                 controller="wrapper", key_bytes=_key,
-                roles=frozenset({"runtime"}))
+                roles=frozenset({"runtime"}), os_uid=_os.getuid())
             _target = principal_key_file(state_path, _pid)
+            _target.parent.mkdir(parents=True, exist_ok=True)
             _fd = _os.open(_target, _os.O_CREAT | _os.O_EXCL
                            | _os.O_WRONLY, 0o600)
             try:
                 _os.write(_fd, _key)
             finally:
                 _os.close(_fd)
+        # U1: machine actors are bound by the owner envelope; a
+        # human actor is enrolled as a principal and binds
+        # themselves with their own envelope + mandatory expiry --
+        # the owner cannot represent a human.
+        from datetime import datetime, timedelta, timezone
+        _human_expires = (
+            datetime.now(timezone.utc) + timedelta(hours=23)).isoformat()
         for _actor, _kind, _runtime in [('uao.orchestrator', 'agent', 'runtime:service'), ('uao.orchestrator', 'agent', 'runtime:worker-worker-a'), ('company.example-ops', 'company', 'runtime:service'), ('company.example-ops', 'company', 'runtime:worker-worker-a'), ('operator-1', 'human', 'runtime:service')]:
-            kernel.bind_actor(
-                envelope=sign_actor_bind_envelope(
-                    signer=Identity(id="admin-1", kind="human"),
-                    signer_key_bytes=ADMIN_PRINCIPAL_KEY,
+            if _kind == "human":
+                _human_key = f"{_actor}-principal-key-0123456789abcdef".encode()
+                if kernel.principals.get(_actor) is None:
+                    _env = signer.sign(
+                        "admin-1", purpose="principal_enroll",
+                        payload={"principal_id": _actor, "kind": "human",
+                                 "controller": _actor,
+                                 "key_fingerprint": digest(
+                                     {"key": _human_key.hex()})})
+                    kernel.enroll_principal(
+                        envelope=_env, principal_id=_actor, kind="human",
+                        controller=_actor, key_bytes=_human_key,
+                        roles=frozenset())
+                kernel.bind_actor(
+                    envelope=sign_actor_bind_envelope(
+                        signer=Identity(id=_actor, kind="human"),
+                        signer_key_bytes=_human_key,
+                        actor_id=_actor, kind=_kind,
+                        bound_runtime_principal=_runtime,
+                        expires_at=_human_expires),
                     actor_id=_actor, kind=_kind,
-                    bound_runtime_principal=_runtime),
-                actor_id=_actor, kind=_kind,
-                bound_runtime_principal=_runtime)
+                    bound_runtime_principal=_runtime,
+                    expires_at=_human_expires)
+            else:
+                kernel.bind_actor(
+                    envelope=sign_actor_bind_envelope(
+                        signer=Identity(id="admin-1", kind="human"),
+                        signer_key_bytes=ADMIN_PRINCIPAL_KEY,
+                        actor_id=_actor, kind=_kind,
+                        bound_runtime_principal=_runtime),
+                    actor_id=_actor, kind=_kind,
+                    bound_runtime_principal=_runtime)
         _owner_key_path = str(state_path) + ".owner.key"
         _fd = _os.open(_owner_key_path, _os.O_CREAT | _os.O_EXCL
                        | _os.O_WRONLY, 0o600)

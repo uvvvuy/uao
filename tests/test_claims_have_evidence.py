@@ -91,7 +91,8 @@ class GenStatusTests(unittest.TestCase):
             "generated_at": "2026-12-19T00:00:00+00:00",
             "scope": "local-single-host",
             "trust_model": "kernel_fully_trusted_hmac",
-            "approval_independence": "quorum",
+            "approval_independence": "quorum_declared",
+            "wrappers_without_peercred": [],
             "stages": [
                 {"name": "unit_tests", "ok": True,
                  "report": {"ok": True, "tests_run": 4242}},
@@ -147,7 +148,9 @@ class GenStatusTests(unittest.TestCase):
             self.assertIn("mutations=25, survived=0", text)
             self.assertIn(
                 "trust_model: kernel_fully_trusted_hmac", text)
-            self.assertIn("approval_independence: quorum", text)
+            self.assertIn(
+                "approval_independence: quorum_declared", text)
+            self.assertIn("wrappers_without_peercred: none", text)
             current = self.run_gen("--check", "--status", str(status),
                                    "--release", str(release))
             self.assertEqual(current.returncode, 0,

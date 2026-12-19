@@ -332,20 +332,25 @@ def run_release_check(
         if stage.get("name") == "gate_report":
             sod_independence = (
                 stage.get("report") or {}).get("sod_independence")
-    # T7/T10 declared trust facts (generated into STATUS.md):
+    # T7/T10/U4 declared trust facts (generated into STATUS.md):
     # option (b) — the kernel is fully trusted under HMAC; no
     # public-key verifier is activated.  Approval independence is
-    # per installation: quorum k=2 by default, or single_operator
-    # declared at init (yellow sod_independence).  The acceptance
-    # state in this check is simulated, so the value below is the
-    # declared default/deployment label, not a claim about any
-    # real installation.
-    if (sod_independence or {}).get("status") == "warn":
-        approval_independence = "single_operator"
-    elif (sod_independence or {}).get("status") == "pass":
-        approval_independence = "quorum"
-    else:
-        approval_independence = "not_run"
+    # graded per installation (simulated | single_operator |
+    # quorum_declared | quorum_os_separated; never a bare quorum
+    # label).  The value below is the actual grade of the
+    # acceptance state this check ran, read from the gate
+    # report's state summary -- not a claim about any real
+    # installation, whose grade its own status/gate report.
+    gate_state = {}
+    for stage in stages:
+        if stage.get("name") == "gate_report":
+            gate_state = (
+                (stage.get("report") or {}).get("health") or {}
+            ).get("state") or {}
+    approval_independence = (
+        gate_state.get("approval_independence") or "not_run")
+    wrappers_without_peercred = list(
+        gate_state.get("wrappers_without_peercred") or [])
     from datetime import datetime, timezone
 
     return {
@@ -364,9 +369,12 @@ def run_release_check(
             "No public-key verifier is activated (option b)."),
         "approval_independence": approval_independence,
         "approval_independence_detail": (
-            "per installation: quorum k=2 by default, or "
-            "single_operator declared at init with yellow "
-            "sod_independence; acceptance state here is simulated"),
+            "actual grade of the acceptance state in this check; "
+            "per installation the grade is simulated, "
+            "single_operator, quorum_declared (one-ritual quorum, "
+            "yellow sod_independence), or quorum_os_separated "
+            "(founding OS uids proven distinct)"),
+        "wrappers_without_peercred": wrappers_without_peercred,
         "scope": "local-single-host",
         "scope_ar": (
             "فحص إصدار محلي على مضيف واحد: اختبارات وتقييم وحجم وفوضى وعنقود "
@@ -563,12 +571,19 @@ def format_release_ar(report: dict[str, Any]) -> str:
         lines.append(
             "- approval_independence: "
             f"{report['approval_independence']} "
-            "(لكل تثبيت: quorum افتراضيًا أو single_operator معلن)")
+            "(درجة حالة القبول في هذا الفحص؛ لكل تثبيت درجته: "
+            "simulated أو single_operator أو quorum_declared أو "
+            "quorum_os_separated)")
+    if report.get("wrappers_without_peercred"):
+        lines.append(
+            "- أصفر wrappers_without_peercred: "
+            + ", ".join(report["wrappers_without_peercred"])
+            + " (بلا طبقة SO_PEERCRED)")
     sod = report.get("sod_independence") or {}
     if sod.get("status") == "warn":
         lines.append(
-            "- أصفر sod_independence: هذا التثبيت يديره شخص واحد؛ "
-            "فصل الواجبات غير محقق (single_operator معلن)")
+            "- أصفر sod_independence: "
+            + str(sod.get("detail", "")))
     elif sod:
         lines.append(
             f"- sod_independence: {sod.get('status')} "

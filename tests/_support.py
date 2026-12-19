@@ -128,6 +128,9 @@ def enroll_test_owner_and_approver(state_path) -> dict:
         for principal_id, roles in (
                 ("runtime:service", frozenset({"runtime"})),
                 ("cli:local", frozenset({"admin"}))):
+            # U5: wrappers enroll with this process's os_uid
+            # (SO_PEERCRED) and their keys live outside the
+            # state directory.
             envelope = keyring.sign(
                 signer=Identity(id="test-owner", kind="human"),
                 purpose="principal_enroll",
@@ -135,12 +138,15 @@ def enroll_test_owner_and_approver(state_path) -> dict:
                     "principal_id": principal_id, "kind": "system",
                     "controller": "test-wrapper",
                     "key_fingerprint": digest(
-                        {"key": keys[principal_id].hex()})})
+                        {"key": keys[principal_id].hex()}),
+                    "os_uid": _os.getuid()})
             kernel.enroll_principal(
                 envelope=envelope, principal_id=principal_id,
                 kind="system", controller="test-wrapper",
-                key_bytes=keys[principal_id], roles=roles)
+                key_bytes=keys[principal_id], roles=roles,
+                os_uid=_os.getuid())
             key_path = principal_key_file(state_path, principal_id)
+            key_path.parent.mkdir(parents=True, exist_ok=True)
             fd = _os.open(key_path, _os.O_CREAT | _os.O_EXCL
                           | _os.O_WRONLY, 0o600)
             try:

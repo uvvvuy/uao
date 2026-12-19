@@ -274,25 +274,57 @@ def gate_report(
 
     add("audit_chain", bool(health["state"].get("audit_chain_valid", True))
         if state_path else None, "SQLite audit hash chain")
-    # T8: separation-of-duties independence is a named check.  A
-    # declared single_operator deployment is yellow (warn) with the
-    # Arabic reason -- never a silent pass.
+    # T8/U4: separation-of-duties independence is a named check
+    # carrying the actual grade.  single_operator and
+    # quorum_declared are yellow (warn) with the Arabic reason --
+    # never a silent pass and never a bare quorum label.  Only
+    # quorum_os_separated (founding OS uids proven distinct) and
+    # a labelled simulated state pass.
     deployment_mode = health["state"].get("deployment_mode")
-    if state_path and deployment_mode == "single_operator":
+    independence = health["state"].get("approval_independence")
+    if state_path and independence == "single_operator":
         checks.append({
             "name": "sod_independence", "status": "warn",
             "color": "yellow",
             "detail": "single_operator: هذا التثبيت يديره شخص واحد؛ "
                       "فصل الواجبات غير محقق"})
+    elif state_path and independence == "quorum_declared":
+        checks.append({
+            "name": "sod_independence", "status": "warn",
+            "color": "yellow",
+            "detail": "quorum_declared: النِصاب مُعلَن من طقس "
+                      "واحد؛ الاستقلال غير مُثبت"})
     elif state_path:
         checks.append({
             "name": "sod_independence", "status": "pass",
-            "detail": f"deployment_mode={deployment_mode or 'quorum'}; "
+            "detail": f"approval_independence={independence}; "
+                      f"deployment_mode={deployment_mode}; "
                       "sensitive roles require a quorum of "
                       "independent admins"})
     else:
         checks.append({
             "name": "sod_independence", "status": "not_run",
+            "detail": "no state supplied"})
+    # U5: wrappers without the SO_PEERCRED layer are a named
+    # yellow check, whether declared --no-peercred or legacy.
+    wrappers_without = health["state"].get(
+        "wrappers_without_peercred") or []
+    if state_path and wrappers_without:
+        checks.append({
+            "name": "wrapper_peercred", "status": "warn",
+            "color": "yellow",
+            "detail": "wrappers_without_peercred (no-peercred, "
+                      "SO_PEERCRED layer absent): "
+                      + ", ".join(str(item)
+                                  for item in wrappers_without)})
+    elif state_path:
+        checks.append({
+            "name": "wrapper_peercred", "status": "pass",
+            "detail": "every enrolled wrapper principal has a "
+                      "registered os_uid for SO_PEERCRED"})
+    else:
+        checks.append({
+            "name": "wrapper_peercred", "status": "not_run",
             "detail": "no state supplied"})
     valid_count = (
         isinstance(test_count, int) and not isinstance(test_count, bool)
@@ -364,12 +396,19 @@ def gate_report(
             "ولا تثبت حجمًا موزعًا"
         ),
     }
+    # Yellow (warn) checks are declared limits, not failures:
+    # the verdict names them pass_with_warnings instead of
+    # hiding them or failing a honestly-labelled installation.
     report["ok"] = all(
-        c["status"] == "pass"
-        or (c["name"] == "sod_independence" and c["status"] == "warn")
-        for c in checks)
+        c["status"] in {"pass", "warn"} for c in checks)
     report["sod_independence"] = next(
         (c for c in checks if c["name"] == "sod_independence"), None)
+    report["wrapper_peercred"] = next(
+        (c for c in checks if c["name"] == "wrapper_peercred"), None)
+    report["approval_independence"] = (
+        health["state"].get("approval_independence")
+        if state_path else None)
+    report["wrappers_without_peercred"] = list(wrappers_without)
     report["verdict"] = (
         "pass_with_warnings" if report["ok"] and any(
             c["status"] == "warn" for c in checks)

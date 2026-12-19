@@ -1936,7 +1936,9 @@ def gateway_read_handler(state_path: str | Path | None = None,
     grant reference + idempotency key.
     """
     import tempfile
-    from .kernel.client import connect_or_launch_kernel
+    from .kernel.client import (
+        connect_or_launch_kernel, open_actor_session,
+        with_actor_session)
 
     tmp: tempfile.TemporaryDirectory | None = None
     if state_path is None:
@@ -1947,22 +1949,35 @@ def gateway_read_handler(state_path: str | Path | None = None,
         principal_id=f"runtime:cluster-{node_id}")
     client = kernel_process.client
     info = client.call("demo_info", {})
+    # U6: labelled simulated actor session for the demo agent,
+    # reused within its short life and reopened after expiry.
+    session_box: dict[str, Any] = {}
 
     def handle(task: dict[str, Any]) -> dict[str, Any]:
         payload = task.get("payload") or {}
         note_id = str(payload.get("note_id", "welcome"))
-        result = client.execute({
-            "actor_id": info["agent"]["id"],
-            "context_id": info["read_context"]["id"],
-            "grant_id": info["read_grant_id"],
-            "component_id": "uao.notes-reader",
-            "operation_id": "read_note",
-            "arguments": {"note_id": note_id},
-            "resource": f"notes/{note_id}",
-            "idempotency_key": "cluster:" + digest(
-                [task.get("tenant_id"), task.get("deployment_id"),
-                 task["idempotency_key"]]),
-        })
+        if "session" not in session_box:
+            session_box["session"] = open_actor_session(
+                client, actor_id=info["agent"]["id"],
+                bound_runtime_principal=client.principal_id,
+                context_id=info["read_context"]["id"],
+                grant_id=info["read_grant_id"], simulated=True)
+        try:
+            result = client.execute(with_actor_session({
+                "actor_id": info["agent"]["id"],
+                "context_id": info["read_context"]["id"],
+                "grant_id": info["read_grant_id"],
+                "component_id": "uao.notes-reader",
+                "operation_id": "read_note",
+                "arguments": {"note_id": note_id},
+                "resource": f"notes/{note_id}",
+                "idempotency_key": "cluster:" + digest(
+                    [task.get("tenant_id"), task.get("deployment_id"),
+                     task["idempotency_key"]]),
+            }, session_box["session"]))
+        except Exception:
+            session_box.pop("session", None)
+            raise
         return {
             "result": result["result"],
             "evidence": {

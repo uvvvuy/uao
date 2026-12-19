@@ -568,10 +568,13 @@ class Approval:
     approver: str | None = None
     approvers: tuple[str, ...] = ()
     required_approvals: int = 1
-    # T8: declared independence of this approval -- "quorum",
-    # "single_operator" (one operator; SoD not achieved), or
-    # "simulated".  Never silently upgraded.
-    approval_independence: str = "quorum"
+    # T8/U4: independence grade of this approval at approval
+    # time -- "simulated", "single_operator" (one operator; SoD
+    # not achieved), "quorum_declared" (quorum declared from one
+    # ritual, separation unproven), or "quorum_os_separated"
+    # (founding OS uids proven distinct).  Never a bare quorum
+    # label, never silently upgraded.
+    approval_independence: str = "quorum_declared"
     status: str = "pending"  # pending | approved | consumed | rejected
     created_at: datetime = field(default_factory=utcnow)
     consumed_at: datetime | None = None
@@ -661,7 +664,8 @@ class ApprovalStore:
             # whatever controller names were written.  A declared
             # single_operator deployment labels the approval
             # instead of pretending independence.
-            if self._independence() == "quorum":
+            if self._independence() in {
+                    "quorum_declared", "quorum_os_separated"}:
                 for other_id in existing:
                     if not self._roots_independent(approver_id, other_id):
                         raise ApprovalError(
@@ -674,7 +678,12 @@ class ApprovalStore:
                     raise ApprovalError(
                         "separation of duties: approver shares an "
                         "enrollment root with the requester")
-            snapshot = (approval.approver, approval.approvers, approval.status)
+            snapshot = (approval.approver, approval.approvers,
+                        approval.status,
+                        approval.approval_independence)
+            # U4: the record carries the actual grade at approval
+            # time, not only at request time.
+            approval.approval_independence = self._independence()
             approval.approvers = (*existing, approver_id)
             approval.approver = approver_id
             if len(set(approval.approvers)) >= max(1, approval.required_approvals):
@@ -686,7 +695,9 @@ class ApprovalStore:
                 self.store.save_approval(approval)
             except Exception:
                 with self._lock:
-                    approval.approver, approval.approvers, approval.status = snapshot
+                    (approval.approver, approval.approvers,
+                     approval.status,
+                     approval.approval_independence) = snapshot
                 raise
         return approval
 
@@ -696,7 +707,9 @@ class ApprovalStore:
         if self.principals is not None and hasattr(
                 self.principals, "approval_independence"):
             return str(self.principals.approval_independence())
-        return "quorum"
+        # No kernel registry bound: separation is unproven, so
+        # the lowest quorum grade -- never a bare quorum label.
+        return "quorum_declared"
 
     def _is_registered(self, principal_id: str) -> bool:
         return bool(
@@ -790,7 +803,8 @@ class ApprovalStore:
             # Independent roots, rechecked at consumption time: two
             # approver ids one sole admin enrolled never satisfy
             # dual approval in a quorum deployment (T8).
-            if self._independence() == "quorum":
+            if self._independence() in {
+                    "quorum_declared", "quorum_os_separated"}:
                 approver_list = sorted(approvers)
                 for index, a_id in enumerate(approver_list):
                     for b_id in approver_list[index + 1:]:

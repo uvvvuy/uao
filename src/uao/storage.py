@@ -9,7 +9,13 @@ fail closed by treating it as an unknown outcome instead of re-dispatching.
 Schema version 4 (Q3) MACs every authority row (grants, grant_state,
 principals, approvals, component lifecycle, reconciliation cases, and
 -- T2/T3/T8, additive on v4 -- actor_bindings, context_packs,
-kernel_config) with
+kernel_config; -- U2, additive on v4 -- identities (one id, one
+fixed kind; pre-U2 collisions are marked identity_conflict by the
+kernel index, never silently resolved); -- U3, additive on v4 --
+orchestration_plans,
+orchestration_tasks, attempts, human_tasks: task state is kernel
+evidence only under the kernel MAC, and pre-U3 unsigned rows in those
+tables fail closed on load/open rather than being silently signed) with
 a kernel key held outside the database (``UAO_KERNEL_KEY_FILE`` or
 an explicit key/key-file argument; the sibling
 ``<state>.kernel.key`` default is refused when a non-simulated
@@ -138,6 +144,11 @@ CREATE TABLE IF NOT EXISTS actor_bindings (
     payload_json TEXT NOT NULL,
     mac TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS identities (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS context_packs (
     id TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
@@ -153,7 +164,8 @@ CREATE TABLE IF NOT EXISTS attempts (
     scoped_idempotency_key TEXT NOT NULL UNIQUE,
     action_digest TEXT NOT NULL,
     status TEXT NOT NULL,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS reconciliation_cases (
     id TEXT PRIMARY KEY,
@@ -174,19 +186,22 @@ CREATE TABLE IF NOT EXISTS demo_notes (
 CREATE TABLE IF NOT EXISTS orchestration_plans (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS orchestration_tasks (
     id TEXT PRIMARY KEY,
     plan_id TEXT NOT NULL,
     status TEXT NOT NULL,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS human_tasks (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL,
     assignee TEXT NOT NULL,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS capability_health (
     id TEXT PRIMARY KEY,
@@ -236,6 +251,13 @@ _TABLES = {
     "ops_events",
 }
 
+
+# U3: record tables whose rows are kernel evidence and therefore
+# MAC-signed with the kernel key.  Loading one of these tables
+# verifies every row and fails closed on SQLite tampering (or on a
+# pre-U3 unsigned row: empty MAC is never laundered into trust).
+_MAC_RECORD_TABLES = frozenset({
+    "orchestration_plans", "orchestration_tasks", "human_tasks"})
 
 # -- default audit anchor (M3) ------------------------------------------
 ANCHOR_KIND = "uao-default-audit-anchor"
@@ -438,11 +460,32 @@ class SQLiteStore:
                 # closed until an owner registers one) and the
                 # default quorum deployment mode (never a silent
                 # single-operator downgrade).
-                for _table in ("context_packs", "kernel_config"):
+                # U2 additive table on schema v4: existing states
+                # gain an empty identities index; the kernel index
+                # then observes existing principals/bindings into it
+                # (MAC rows) and marks any pre-U2 kind collision
+                # identity_conflict instead of resolving it silently.
+                for _table in ("context_packs", "kernel_config",
+                               "identities"):
                     self._conn.execute(
                         f"CREATE TABLE IF NOT EXISTS {_table} ("
                         "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
                         "mac TEXT NOT NULL DEFAULT '')")
+                # U3 additive MAC columns on schema v4: existing
+                # states gain the column empty; unsigned pre-U3
+                # orchestration/attempt/human rows then fail MAC
+                # verification below (fail closed, never silently
+                # signed -- signing rows nobody vouched for would
+                # launder a forged task state into kernel evidence).
+                for _table in ("orchestration_plans",
+                               "orchestration_tasks", "attempts",
+                               "human_tasks"):
+                    _columns = {row[1] for row in self._conn.execute(
+                        f"PRAGMA table_info({_table})")}
+                    if _columns and "mac" not in _columns:
+                        self._conn.execute(
+                            f"ALTER TABLE {_table} ADD COLUMN mac TEXT "
+                            "NOT NULL DEFAULT ''")
                 # Authority rows are MAC-verified on writable open:
                 # tampering with grants/approvals/principals/lifecycle
                 # refuses the open, not just the next load (R6).
@@ -540,11 +583,13 @@ class SQLiteStore:
                     mac: str | None) -> None:
         if self._kernel_key is None:
             raise StorageError(
-                "kernel key unavailable; authority row cannot be "
-                f"verified ({table})")
+                "kernel key unavailable; MAC verification impossible "
+                f"for authority row ({table}); failing closed")
         expected = self._mac(table, row)
         if not hmac.compare_digest(expected, mac or ""):
-            raise StorageError(f"authority row tampered: {table}")
+            raise StorageError(
+                f"authority row MAC verification failed (tampered "
+                f"or unsigned): {table}")
 
     def _verify_authority_macs(self) -> None:
         queries = {
@@ -588,9 +633,37 @@ class SQLiteStore:
                 self._verify_mac(
                     "actor_bindings",
                     {"id": row[0], "payload_json": row[1]}, row[2])
-        # T3/T8: context packs and deployment config are authority
-        # rows too (MAC); tampering refuses the writable open.
-        for _table in ("context_packs", "kernel_config"):
+        # U3: orchestration plans/tasks, the attempt ledger, and
+        # human tasks are kernel evidence (task_transition and
+        # resume trust them only under MAC); tampering -- or a
+        # pre-U3 unsigned row -- refuses the writable open.
+        _u3_queries = {
+            "orchestration_plans": (
+                "SELECT id, status, payload_json, mac "
+                "FROM orchestration_plans",
+                ("id", "status", "payload_json")),
+            "orchestration_tasks": (
+                "SELECT id, plan_id, status, payload_json, mac "
+                "FROM orchestration_tasks",
+                ("id", "plan_id", "status", "payload_json")),
+            "attempts": (
+                "SELECT id, scoped_idempotency_key, action_digest, "
+                "status, payload_json, mac FROM attempts",
+                ("id", "scoped_idempotency_key", "action_digest",
+                 "status", "payload_json")),
+            "human_tasks": (
+                "SELECT id, status, assignee, payload_json, mac "
+                "FROM human_tasks",
+                ("id", "status", "assignee", "payload_json")),
+        }
+        for _table, (_sql, _fields) in _u3_queries.items():
+            for _row in self._conn.execute(_sql).fetchall():
+                self._verify_mac(
+                    _table, dict(zip(_fields, _row)), _row[-1])
+        # T3/T8/U2: context packs, deployment config, and the
+        # identity namespace index are authority rows too (MAC);
+        # tampering refuses the writable open.
+        for _table in ("context_packs", "kernel_config", "identities"):
             if _table in tables:
                 for row in self._conn.execute(
                         f"SELECT id, payload_json, mac FROM {_table}"
@@ -1668,6 +1741,46 @@ class SQLiteStore:
             out.append(data)
         return out
 
+    def delete_actor_binding(self, binding_id: str) -> None:
+        """Remove a binding row (human revocation / principal revoke /
+        identity-conflict resolution).  The identity index row stays:
+        the name's kind is claimed forever."""
+        with self.transaction():
+            self._execute(
+                "DELETE FROM actor_bindings WHERE id = ?", (binding_id,))
+
+    # -- identity namespace index (U2: one id, one kind, MAC rows) -----
+    def save_identity(self, record: dict[str, Any]) -> None:
+        payload = canonical_json(record)
+        row = {"id": str(record["id"]), "payload_json": payload}
+        with self.transaction():
+            self._execute(
+                "INSERT INTO identities(id, payload_json, mac) "
+                "VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (row["id"], payload, self._mac("identities", row)))
+
+    def load_identities(self) -> list[dict[str, Any]]:
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "identities" not in tables:
+            # Pre-U2 state opened read-only: the kernel index
+            # observes principals/bindings in memory instead, so
+            # collisions still surface as identity_conflict.
+            return []
+        out = []
+        for identity_id, payload_json, mac in self._execute(
+                "SELECT id, payload_json, mac FROM identities "
+                "ORDER BY id").fetchall():
+            self._verify_mac("identities", {
+                "id": identity_id, "payload_json": payload_json}, mac)
+            data = _loads(payload_json, what="identity")
+            if data.get("id") != identity_id:
+                raise StorageError(
+                    "corrupt identity payload: id column mismatch")
+            out.append(data)
+        return out
+
     # -- context packs (T3) + deployment config (T8): MAC rows ---------
     def _save_mac_row(self, table: str, record: dict[str, Any]) -> None:
         payload = canonical_json(record)
@@ -1787,9 +1900,20 @@ class SQLiteStore:
                     approver=approver,
                     approvers=tuple(_str_list(data, "approvers", "approval")),
                     required_approvals=required,
-                    approval_independence=_opt_str(
-                        data, "approval_independence", "approval",
-                        "quorum"),
+                    # U4: a pre-U4 stored bare-quorum label loads
+                    # as quorum_declared (the unproven grade),
+                    # never as proven separation.
+                    approval_independence=(
+                        "quorum_declared"
+                        if _opt_str(
+                            data, "approval_independence",
+                            "approval", "quorum_declared")
+                        not in {"simulated", "single_operator",
+                                "quorum_declared",
+                                "quorum_os_separated"}
+                        else _opt_str(
+                            data, "approval_independence",
+                            "approval", "quorum_declared")),
                     status=status,
                     created_at=created,
                     consumed_at=_parse_datetime_strict(
@@ -1803,44 +1927,59 @@ class SQLiteStore:
         return approvals
 
     # -- attempts / reconciliation -------------------------------------
+    def _attempt_row(self, attempt: Any, scoped_key: str) -> dict[str, Any]:
+        # U3: the attempt ledger is kernel evidence for
+        # task_transition/resume, so every row is MAC-signed.
+        return {
+            "id": attempt.id,
+            "scoped_idempotency_key": scoped_key,
+            "action_digest": attempt.action_digest,
+            "status": attempt.status,
+            "payload_json": _dumps(attempt),
+        }
+
     def insert_attempt(self, attempt: Any, scoped_key: str) -> None:
+        row = self._attempt_row(attempt, scoped_key)
         with self.transaction():
             self._execute(
-                "INSERT INTO attempts(id, scoped_idempotency_key, action_digest, status, payload_json) "
-                "VALUES(?, ?, ?, ?, ?)",
-                (
-                    attempt.id,
-                    scoped_key,
-                    attempt.action_digest,
-                    attempt.status,
-                    _dumps(attempt),
-                ),
+                "INSERT INTO attempts(id, scoped_idempotency_key, "
+                "action_digest, status, payload_json, mac) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                (*row.values(), self._mac("attempts", row)),
             )
 
     def save_attempt(self, attempt: Any, scoped_key: str) -> None:
+        row = self._attempt_row(attempt, scoped_key)
         with self.transaction():
             self._execute(
-                "INSERT INTO attempts(id, scoped_idempotency_key, action_digest, status, payload_json) "
-                "VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
-                "status=excluded.status, payload_json=excluded.payload_json",
-                (
-                    attempt.id,
-                    scoped_key,
-                    attempt.action_digest,
-                    attempt.status,
-                    _dumps(attempt),
-                ),
+                "INSERT INTO attempts(id, scoped_idempotency_key, "
+                "action_digest, status, payload_json, mac) "
+                "VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "status=excluded.status, payload_json=excluded.payload_json, "
+                "mac=excluded.mac",
+                (*row.values(), self._mac("attempts", row)),
             )
 
     def load_attempts(self) -> list[tuple[str, Any]]:
         from .gateway import ToolCallAttempt
 
         out: list[tuple[str, Any]] = []
+        columns = {row[1] for row in self._execute(
+            "PRAGMA table_info(attempts)").fetchall()}
+        if "mac" not in columns:
+            raise StorageError(
+                "attempts table has no MAC column (pre-U3 state); "
+                "the attempt ledger cannot be verified, failing closed")
         rows = self._execute(
-            "SELECT id, scoped_idempotency_key, action_digest, status, payload_json "
-            "FROM attempts ORDER BY id"
+            "SELECT id, scoped_idempotency_key, action_digest, status, "
+            "payload_json, mac FROM attempts ORDER BY id"
         ).fetchall()
-        for row_id, scoped_key, row_digest, row_status, payload_json in rows:
+        for (row_id, scoped_key, row_digest, row_status,
+             payload_json, row_mac) in rows:
+            self._verify_mac("attempts", {
+                "id": row_id, "scoped_idempotency_key": scoped_key,
+                "action_digest": row_digest, "status": row_status,
+                "payload_json": payload_json}, row_mac)
             data = _loads(payload_json, what="attempt")
             try:
                 if (data.get("id"), data.get("action_digest"), data.get("status")) != (
@@ -2060,101 +2199,117 @@ class SQLiteStore:
             return cursor.rowcount == 1
 
     # -- orchestration / human tasks / health (schema v2) ----------------
+    _RECORD_TABLES = frozenset({
+        "orchestration_plans", "orchestration_tasks",
+        "human_tasks", "capability_health",
+        "signed_nonces", "webhook_events", "ops_events",
+    })
+    _RECORD_EXTRA_COLUMNS = {
+        "orchestration_tasks": ("plan_id", "status"),
+        "human_tasks": ("status", "assignee"),
+        "orchestration_plans": ("status",),
+    }
+
+    def _record_row(self, table: str,
+                    record: dict[str, Any]) -> dict[str, Any]:
+        """Column row for one record; MAC tables sign exactly this."""
+        row: dict[str, Any] = {"id": record["id"]}
+        for column in self._RECORD_EXTRA_COLUMNS.get(table, ()):
+            row[column] = _req_str(record, column, table)
+        row["payload_json"] = _dumps(record)
+        return row
+
     def save_record(self, table: str, record: dict[str, Any]) -> None:
-        """Persist a JSON record in one of the v2 record tables."""
-        if table not in {
-            "orchestration_plans", "orchestration_tasks",
-            "human_tasks", "capability_health",
-            "signed_nonces", "webhook_events", "ops_events",
-        }:
+        """Persist a JSON record in one of the v2 record tables.
+
+        U3: orchestration/human rows are written with the kernel
+        MAC; a writer without the kernel key cannot sign them, so
+        a client process opening the state file directly cannot
+        forge a task state that load will accept.
+        """
+        if table not in self._RECORD_TABLES:
             raise StorageError(f"unknown record table: {table}")
         if not isinstance(record, dict) or not isinstance(record.get("id"), str) \
                 or not record["id"]:
             raise StorageError("record id must be a non-empty string")
-        record_id = record["id"]
+        row = self._record_row(table, record)
+        columns = tuple(row)
+        if table in _MAC_RECORD_TABLES:
+            values = (*row.values(), self._mac(table, row))
+            assignments = ", ".join(
+                f"{column}=excluded.{column}"
+                for column in (*columns[1:], "mac"))
+            sql = (f"INSERT INTO {table}({', '.join(columns)}, mac) "
+                   f"VALUES({', '.join('?' for _ in values)}) "
+                   f"ON CONFLICT(id) DO UPDATE SET {assignments}")
+        else:
+            # signed_nonces/webhook_events/ops_events/capability_health
+            # share the (id, payload_json) shape; write to the named
+            # table (previously nonces landed in capability_health
+            # and replay protection vanished across restarts).
+            values = tuple(row.values())
+            sql = (f"INSERT INTO {table}({', '.join(columns)}) "
+                   f"VALUES({', '.join('?' for _ in values)}) "
+                   "ON CONFLICT(id) DO UPDATE SET "
+                   "payload_json=excluded.payload_json")
         with self.transaction():
-            if table == "orchestration_tasks":
-                self._execute(
-                    "INSERT INTO orchestration_tasks(id, plan_id, status, payload_json) "
-                    "VALUES(?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
-                    "plan_id=excluded.plan_id, status=excluded.status, "
-                    "payload_json=excluded.payload_json",
-                    (record_id, _req_str(record, "plan_id", table), _req_str(record, "status", table), _dumps(record)),
-                )
-            elif table == "human_tasks":
-                self._execute(
-                    "INSERT INTO human_tasks(id, status, assignee, payload_json) "
-                    "VALUES(?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
-                    "status=excluded.status, assignee=excluded.assignee, "
-                    "payload_json=excluded.payload_json",
-                    (record_id, _req_str(record, "status", table), _req_str(record, "assignee", table), _dumps(record)),
-                )
-            elif table == "orchestration_plans":
-                self._execute(
-                    "INSERT INTO orchestration_plans(id, status, payload_json) "
-                    "VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
-                    "status=excluded.status, payload_json=excluded.payload_json",
-                    (record_id, _req_str(record, "status", table), _dumps(record)),
-                )
-            else:
-                # signed_nonces/webhook_events/ops_events/capability_health
-                # share the (id, payload_json) shape; write to the named
-                # table (previously nonces landed in capability_health
-                # and replay protection vanished across restarts).
-                self._execute(
-                    f"INSERT INTO {table}(id, payload_json) VALUES(?, ?) "
-                    "ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json",
-                    (record_id, _dumps(record)),
-                )
+            self._execute(sql, values)
 
     def insert_record(self, table: str, record: dict[str, Any]) -> None:
         """Insert-only variant (e.g. signed nonces must never overwrite)."""
-        if table not in {
-            "orchestration_plans", "orchestration_tasks",
-            "human_tasks", "capability_health",
-            "signed_nonces", "webhook_events", "ops_events",
-        }:
+        if table not in self._RECORD_TABLES:
             raise StorageError(f"unknown record table: {table}")
         if not isinstance(record, dict) or not isinstance(record.get("id"), str):
             raise StorageError("record id must be a string")
-        columns = {
-            "orchestration_tasks": ("id", "plan_id", "status", "payload_json"),
-            "human_tasks": ("id", "status", "assignee", "payload_json"),
-            "orchestration_plans": ("id", "status", "payload_json"),
-        }.get(table, ("id", "payload_json"))
-        values: list[Any] = [record["id"]]
-        for column in columns[1:-1]:
-            values.append(_req_str(record, column, table))
-        values.append(_dumps(record))
+        row = self._record_row(table, record)
+        columns = tuple(row)
+        values: tuple[Any, ...] = tuple(row.values())
+        if table in _MAC_RECORD_TABLES:
+            columns = (*columns, "mac")
+            values = (*values, self._mac(table, row))
         placeholders = ", ".join("?" for _ in columns)
         with self.transaction():
             try:
                 self._execute(
                     f"INSERT INTO {table}({', '.join(columns)}) VALUES({placeholders})",
-                    tuple(values),
+                    values,
                 )
             except sqlite3.IntegrityError as exc:
                 raise StorageError(f"{table} record already exists: {record['id']}") from exc
 
-    def load_records(self, table: str) -> list[dict[str, Any]]:
-        if table not in {
-            "orchestration_plans", "orchestration_tasks",
-            "human_tasks", "capability_health",
-            "signed_nonces", "webhook_events", "ops_events",
-        }:
+    def _load_record_rows(self, table: str,
+                          record_id: str | None = None,
+                          ) -> list[dict[str, Any]]:
+        if table not in self._RECORD_TABLES:
             raise StorageError(f"unknown record table: {table}")
-        extra = {
-            "orchestration_tasks": ("plan_id", "status"),
-            "human_tasks": ("status", "assignee"),
-            "orchestration_plans": ("status",),
-        }.get(table, ())
-        columns = ("id", *extra, "payload_json")
-        rows = self._execute(
-            f"SELECT {', '.join(columns)} FROM {table} ORDER BY id"
-        ).fetchall()
+        extra = self._RECORD_EXTRA_COLUMNS.get(table, ())
+        mac_table = table in _MAC_RECORD_TABLES
+        if mac_table:
+            columns_present = {row[1] for row in self._execute(
+                f"PRAGMA table_info({table})").fetchall()}
+            if "mac" not in columns_present:
+                raise StorageError(
+                    f"{table} has no MAC column (pre-U3 state); "
+                    "kernel evidence cannot be verified, failing closed")
+        columns = ("id", *extra, "payload_json",
+                   *(("mac",) if mac_table else ()))
+        sql = f"SELECT {', '.join(columns)} FROM {table}"
+        params: tuple[Any, ...] = ()
+        if record_id is not None:
+            sql += " WHERE id = ?"
+            params = (record_id,)
+        sql += " ORDER BY id"
+        rows = self._execute(sql, params).fetchall()
         out = []
         for row in rows:
-            data = _loads(row[-1], what=table)
+            if mac_table:
+                # U3: verify before parsing/trusting the payload;
+                # SQLite tampering (or an unsigned pre-U3 row)
+                # fails closed here, at load.
+                mac_row = dict(zip(columns[:-1], row[:-1]))
+                if table in _MAC_RECORD_TABLES:
+                    self._verify_mac(table, mac_row, row[-1])
+            data = _loads(row[len(extra) + 1], what=table)
             if data.get("id") != row[0] or any(
                 data.get(column) != row[1 + i] for i, column in enumerate(extra)
             ):
@@ -2164,8 +2319,11 @@ class SQLiteStore:
             out.append(data)
         return out
 
+    def load_records(self, table: str) -> list[dict[str, Any]]:
+        return self._load_record_rows(table)
+
     def load_record(self, table: str, record_id: str) -> dict[str, Any] | None:
-        records = [r for r in self.load_records(table) if r.get("id") == record_id]
+        records = self._load_record_rows(table, record_id)
         return records[0] if records else None
 
     # -- summary --------------------------------------------------------
@@ -2270,12 +2428,15 @@ class SQLiteStore:
         # Trust label (T6): derived from principal rows; a simulated
         # bootstrap pair on any state is legacy until revoked.
         legacy_principals = []
+        principal_rows = []
         for (payload_json,) in self._execute(
                 "SELECT payload_json FROM principals").fetchall():
             try:
                 row = json.loads(payload_json)
             except Exception:
                 continue
+            if isinstance(row, dict):
+                principal_rows.append(row)
             simulated_pair = (
                 (row.get("id"), row.get("controller")) in {
                     ("bootstrap-owner", "simulated-bootstrap-owner"),
@@ -2285,6 +2446,7 @@ class SQLiteStore:
                     or (simulated_pair and "trust" not in row)):
                 legacy_principals.append(str(row.get("id")))
         deployment_mode = "quorum"
+        quorum_k = 2
         if "kernel_config" in tables:
             for (payload_json,) in self._execute(
                     "SELECT payload_json FROM kernel_config "
@@ -2295,6 +2457,68 @@ class SQLiteStore:
                     continue
                 if row.get("mode") in {"quorum", "single_operator"}:
                     deployment_mode = str(row["mode"])
+                if isinstance(row.get("quorum_k"), int) \
+                        and not isinstance(row.get("quorum_k"), bool) \
+                        and row["quorum_k"] >= 2:
+                    quorum_k = int(row["quorum_k"])
+        # U4/U5 summary mirror of the kernel registry grades
+        # (read-only status/gate path): independence is graded,
+        # never a bare quorum label, and wrappers without a
+        # registered os_uid are named.  A state whose only
+        # humans are the simulated bootstrap pair is simulated.
+        active_rows = [
+            row for row in principal_rows
+            if row.get("status", "active") == "active"]
+        has_enrolled_owner = any(
+            row.get("kind") in {"human", "user"}
+            and row.get("trust", "enrolled") == "enrolled"
+            and {"admin", "owner"} & set(row.get("roles") or ())
+            for row in active_rows)
+        simulated_state = not has_enrolled_owner and any(
+            row.get("trust") == "simulated" for row in active_rows)
+        founding_rows = [
+            row for row in active_rows
+            if row.get("kind") in {"human", "user"}
+            and row.get("trust", "enrolled") == "enrolled"
+            and "admin" in set(row.get("roles") or ())
+            and list(row.get("enrollment_root") or ())
+            == [row.get("id")]]
+        proven_uids = set()
+        os_separated = len(founding_rows) >= quorum_k
+        for row in founding_rows:
+            if row.get("founding_via") not in {"init", "admin_join"} \
+                    or not isinstance(row.get("os_uid"), int) \
+                    or isinstance(row.get("os_uid"), bool) \
+                    or row.get("os_uid_source") not in {
+                        "peercred", "init_process"}:
+                os_separated = False
+            else:
+                proven_uids.add(int(row["os_uid"]))
+        os_separated = os_separated and len(proven_uids) >= quorum_k
+        if simulated_state:
+            approval_independence = "simulated"
+        elif deployment_mode == "single_operator":
+            approval_independence = "single_operator"
+        elif os_separated:
+            approval_independence = "quorum_os_separated"
+        else:
+            approval_independence = "quorum_declared"
+        wrappers_without_peercred = sorted(
+            str(row.get("id")) for row in active_rows
+            if str(row.get("id", "")).startswith(("runtime:", "cli:"))
+            and row.get("trust", "enrolled") == "enrolled"
+            and row.get("os_uid") is None)
+        identity_conflicts: list[str] = []
+        if "identities" in tables:
+            for (payload_json,) in self._execute(
+                    "SELECT payload_json FROM identities").fetchall():
+                try:
+                    row = json.loads(payload_json)
+                except Exception:
+                    continue
+                if isinstance(row, dict) \
+                        and row.get("status") == "identity_conflict":
+                    identity_conflicts.append(str(row.get("id", "")))
         return {
             "path": str(self.path),
             "schema_version": SCHEMA_VERSION,
@@ -2317,10 +2541,19 @@ class SQLiteStore:
             "context_packs": (
                 count("context_packs")
                 if "context_packs" in tables else 0),
-            # T8: declared deployment mode, never silent.  A
-            # single-operator install says so in every status.
+            # U2: identity namespace size + unresolved collisions,
+            # named rather than hidden (execution under a conflicted
+            # name refuses until owner+human resolution).
+            "identities": (
+                count("identities") if "identities" in tables else 0),
+            "identity_conflicts": sorted(identity_conflicts),
+            # T8/U4: deployment mode + graded independence,
+            # never silent and never a bare quorum label.
             "deployment_mode": deployment_mode,
-            "approval_independence": deployment_mode,
+            "quorum_k": quorum_k,
+            "approval_independence": approval_independence,
+            # U5: wrappers lacking SO_PEERCRED, named.
+            "wrappers_without_peercred": wrappers_without_peercred,
             # T7 declared trust model (option b): symmetric HMAC,
             # kernel fully trusted; see SECURITY.md.
             "trust_model": "kernel_fully_trusted_hmac",
@@ -2333,7 +2566,10 @@ class SQLiteStore:
                 else "outside_state_directory"),
             "sod_warning_ar": (
                 "هذا التثبيت يديره شخص واحد؛ فصل الواجبات غير محقق"
-                if deployment_mode == "single_operator" else None),
+                if approval_independence == "single_operator" else
+                "النِصاب مُعلَن من طقس واحد؛ الاستقلال غير مُثبت"
+                if approval_independence == "quorum_declared"
+                else None),
             # R16: a truncated tail is not a valid chain, even though
             # the remaining prefix hashes correctly.
             "audit_chain_valid": bool(

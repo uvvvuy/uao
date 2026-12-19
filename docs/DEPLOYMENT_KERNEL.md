@@ -99,3 +99,56 @@ HMAC متماثل: النواة تحفظ سرّ كل إنسان ملفوفًا �
 - من يملك root على المضيف يملك النواة ومفتاحها؛ العزل هنا ضد
   عمليات المستخدمين الآخرين والأغلفة، لا ضد مالك الجهاز.
 - الاكتمال محلي على مضيف واحد ضمن النطاق المختبر فقط.
+
+## مفاتيح الأغلفة ودرجات الاستقلال (U5/U4)
+
+- تسجيل غلاف `runtime:*` أو `cli:*` على ملف غير محاكى يتطلب
+  `--os-uid` لمستخدم الغلاف، أو `--no-peercred` معلَنًا مربوطًا
+  بظرف التسجيل يظهر في `status.wrappers_without_peercred`
+  ويجعل بند gate أصفر. بلا أحدهما يُرفض التسجيل؛ طبقة
+  `SO_PEERCRED` لا تسقط بصمت.
+- ملف مفتاح الغلاف خارج مجلد الحالة إلزاميًا: المسار من
+  `UAO_WRAPPER_KEY_DIR` أو خيار صريح (`--principal-key`)،
+  وافتراضيًا مجلد `wrapper-keys` بجوار مجلد الحالة لا داخله.
+  البدء بمفتاح غلاف داخل مجلد الحالة مرفوض قبل إنشاء أي
+  عملية نواة.
+- درجات `approval_independence`: ‏`simulated` أو
+  `single_operator` أو `quorum_declared` أو
+  `quorum_os_separated`. مؤسسان في أمر `init` واحد
+  (`--founding-admin`) يعطيان `quorum_declared` حتمًا مع
+  التحذير «النِصاب مُعلَن من طقس واحد؛ الاستقلال غير مُثبت».
+
+### إعادة إنتاج `quorum_os_separated` يدويًا (مستخدم ثانٍ حقيقي)
+
+لا يُختبر هذا المسار بتزييف uid. بمستخدمي نظام حقيقيين
+`founder1` و`founder2`، والنواة خادمة بمستخدمها ومقبسها
+متاح لمجموعة تضم `founder2` أثناء نافذة التأسيس:
+
+```sh
+# المؤسس الأول بنفسه؛ --os-uid يساوي uid عملية init نفسها
+# فيُسجَّل مثبتًا (init_process)، لا مجرد ادعاء.
+sudo -u founder1 uao init \
+  --state /var/lib/uao/state/state.db \
+  --admin founder-1 --controller person-founder-1 \
+  --key-file /home/founder1/founder1.key \
+  --kernel-key-file /etc/uao/kernel.key \
+  --os-uid "$(id -u founder1)"
+
+# المؤسس الثاني بنفسه، بمفتاح ولّده، بلا --by؛ النواة
+# تسجّل os_uid من SO_PEERCRED على المقبس.
+sudo -u founder2 uao admin join \
+  --state /var/lib/uao/state/state.db \
+  --id founder-2 --controller person-founder-2 \
+  --key-file /home/founder2/founder2.key \
+  --kernel-key-file /etc/uao/kernel.key
+# المتوقع: os_uid يساوي id -u founder2 و
+# approval_independence: quorum_os_separated وsod_warning_ar: null
+
+uao gate-report --state /var/lib/uao/state/state.db
+# المتوقع: sod_independence pass بتفصيل quorum_os_separated
+```
+
+الانضمام مفتوح فقط حتى يكتمل النِصاب المؤسس؛ من يصل إلى
+مقبس النواة أثناء نافذة التأسيس يستطيع الانضمام، فالتحكم
+بأذونات المقبس أثناء النافذة جزء من الطقس. الانضمام من uid
+المؤسس الأول نفسه يبقى `quorum_declared` مع التحذير.

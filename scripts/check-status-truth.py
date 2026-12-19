@@ -113,6 +113,17 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
                 f"STATUS {field_name} "
                 f"{_field(block, field_name)!r} != release.json "
                 f"{report[field_name]!r}")
+    wrappers = report.get("wrappers_without_peercred")
+    if wrappers is None:
+        problems.append("release.json has no wrappers_without_peercred; "
+                        "rerun release-check")
+    else:
+        expected_wrappers = ", ".join(wrappers) if wrappers else "none"
+        if _field(block, "wrappers_without_peercred") != expected_wrappers:
+            problems.append(
+                "STATUS wrappers_without_peercred "
+                f"{_field(block, 'wrappers_without_peercred')!r} != "
+                f"release.json {expected_wrappers!r}")
     return problems
 
 
@@ -130,7 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("STATUS.md matches release.json "
           "(version, verdict, tests, mutations, scope, "
-          "trust_model, approval_independence)")
+          "trust_model, approval_independence, "
+          "wrappers_without_peercred)")
     return 0
 
 

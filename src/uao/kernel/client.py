@@ -18,6 +18,18 @@ wrapper is never auto-enrolled: an admin enrolls it first
 <admin key file>``).  Simulated profiles keep the labelled
 auto-enrollment of their wrapper principal.
 
+Wrapper key custody (round 4, U5): on a non-simulated profile a
+wrapper key file never lives inside the state directory.
+``principal_key_file`` resolves under ``UAO_WRAPPER_KEY_DIR``
+(or an explicit ``wrapper_key_dir`` option); with neither set it
+defaults to a ``wrapper-keys`` directory beside the state
+directory, never inside it.  ``connect_or_launch_kernel`` (and
+the connect/launch paths under it) refuse to start when the
+resolved wrapper key file is inside the state directory, naming
+the wrapper key and the state directory, before any kernel
+process is spawned -- no orphan process, no silent fallback.
+Simulated profiles keep their labelled in-state wrapper key.
+
 In-process use (tests/reference) is a separate, explicitly simulated
 arrangement (kernel_host.InProcessKernelClient); production entry
 points launch or connect to a kernel subprocess unless
@@ -44,6 +56,7 @@ from ..errors import (
     StorageError, UAOError, UnknownOutcomeBlocked, UnknownOutcomeError,
     ValidationError,
 )
+from ..canonical import digest as _canonical_digest
 from ..models import (
     Identity, context_pack_fields, context_pack_fields_digest,
     root_grant_fields, root_grant_fields_digest)
@@ -173,8 +186,15 @@ def sign_actor_bind_envelope(
     org_id: str = "", tenant_id: str = "tenant-local",
     deployment_id: str = "deployment-local",
     expires_at: str | None = None,
+    human_binding_max_hours: float | None = None,
 ) -> dict[str, Any]:
-    """Owner/self envelope binding an actor to a runtime principal (T2)."""
+    """Owner/self envelope binding an actor to a runtime principal.
+
+    T2/U1: machine actors are bound by the owner; a human/user
+    actor only by their own envelope, with a mandatory capped
+    ``expires_at`` (``human_binding_max_hours`` is the human's own
+    signed adjustment of the 24-hour default cap).
+    """
     from .actor_bindings import actor_bind_payload
 
     keyring = IdentityKeyring()
@@ -185,7 +205,36 @@ def sign_actor_bind_envelope(
             actor_id=actor_id, kind=kind,
             bound_runtime_principal=bound_runtime_principal,
             org_id=org_id, tenant_id=tenant_id,
-            deployment_id=deployment_id, expires_at=expires_at))
+            deployment_id=deployment_id, expires_at=expires_at,
+            human_binding_max_hours=human_binding_max_hours))
+
+
+def sign_actor_binding_revoke_envelope(
+    *, signer: Identity, signer_key_bytes: bytes,
+    actor_id: str, bound_runtime_principal: str,
+) -> dict[str, Any]:
+    """Revocation envelope (U1: human bindings by the human alone)."""
+    from .actor_bindings import actor_binding_revoke_payload
+
+    keyring = IdentityKeyring()
+    keyring.load_signing_key(signer, signer_key_bytes)
+    return keyring.sign(
+        signer=signer, purpose="actor_binding_revoke",
+        payload=actor_binding_revoke_payload(
+            actor_id=actor_id,
+            bound_runtime_principal=bound_runtime_principal))
+
+
+def sign_identity_conflict_resolve_envelope(
+    *, signer: Identity, signer_key_bytes: bytes,
+    identity_id: str, kind: str,
+) -> dict[str, Any]:
+    """Owner/human envelope resolving an identity_conflict (U2)."""
+    keyring = IdentityKeyring()
+    keyring.load_signing_key(signer, signer_key_bytes)
+    return keyring.sign(
+        signer=signer, purpose="identity_conflict_resolve",
+        payload={"identity_id": identity_id, "kind": kind})
 
 
 def sign_context_register_envelope(
@@ -218,29 +267,204 @@ def sign_context_register_envelope(
                  context_pack_fields_digest(canonical)})
 
 
-class KernelRecordStore:
-    """Plan/task record persistence through the kernel (signed client).
+def actor_session_fields(
+    *, actor_id: str, bound_runtime_principal: str,
+    context_id: str, grant_id: str,
+) -> dict[str, Any]:
+    """The five U6 session fields; plan_digest binds the other four."""
+    return {
+        "actor_id": actor_id,
+        "bound_runtime_principal": bound_runtime_principal,
+        "context_id": context_id,
+        "grant_id": grant_id,
+        "plan_digest": _canonical_digest({
+            "actor_id": actor_id,
+            "bound_runtime_principal": bound_runtime_principal,
+            "context_id": context_id,
+            "grant_id": grant_id})}
 
-    The kernel DB holds orchestration records; the client process
-    never opens the state file directly while a kernel owns it.
+
+def sign_actor_session_envelope(
+    *, signer: Identity, signer_key_bytes: bytes,
+    actor_id: str, bound_runtime_principal: str,
+    context_id: str, grant_id: str,
+) -> dict[str, Any]:
+    """Proof envelope opening an actor session (U6).
+
+    Signing side only: for a human actor the signer is that human;
+    for a machine actor the signer is the human owner proving the
+    plan.  The runtime wrapper transports this envelope and cannot
+    produce it from its own key.
     """
+    keyring = IdentityKeyring()
+    keyring.load_signing_key(signer, signer_key_bytes)
+    return keyring.sign(
+        signer=signer, purpose="actor_session_open",
+        payload=actor_session_fields(
+            actor_id=actor_id,
+            bound_runtime_principal=bound_runtime_principal,
+            context_id=context_id, grant_id=grant_id))
+
+
+def actor_session_mac(session_key_hex: str,
+                      payload: dict[str, Any]) -> str:
+    """Request MAC: HMAC-SHA256 hex over digest(payload w/o mac)."""
+    import hashlib
+    import hmac as _hmac
+
+    body = {name: value for name, value in payload.items()
+            if name not in {"session_mac", "message"}}
+    return _hmac.new(
+        bytes.fromhex(session_key_hex),
+        _canonical_digest(body).encode("utf-8"),
+        hashlib.sha256).hexdigest()
+
+
+def with_actor_session(payload: dict[str, Any],
+                       session: dict[str, Any]) -> dict[str, Any]:
+    """Copy of payload carrying session_id + session_mac (U6)."""
+    signed = {**payload, "session_id": session["session_id"]}
+    signed["session_mac"] = actor_session_mac(
+        str(session["session_key"]), signed)
+    return signed
+
+
+def open_actor_session(
+    client: Any, *, actor_id: str, bound_runtime_principal: str,
+    context_id: str, grant_id: str,
+    signer: Identity | None = None,
+    signer_key_bytes: bytes | None = None,
+    simulated: bool = False,
+    parent_session: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Open an actor session through a runtime client (U6).
+
+    Exactly one proof: a signer envelope (human self / owner plan),
+    a parent session narrowed to a descendant grant, or -- only on
+    a simulated kernel, labelled -- simulated=True.
+    """
+    fields = actor_session_fields(
+        actor_id=actor_id,
+        bound_runtime_principal=bound_runtime_principal,
+        context_id=context_id, grant_id=grant_id)
+    if simulated:
+        return client.call("actor_session_open", {
+            **fields, "simulated_proof": True})
+    if parent_session is not None:
+        derivation = {
+            **fields,
+            "parent_session_id": parent_session["session_id"]}
+        return client.call("actor_session_open", {
+            **derivation,
+            "parent_session_mac": actor_session_mac(
+                str(parent_session["session_key"]), derivation)})
+    if signer is None or signer_key_bytes is None:
+        raise IdentityError(
+            "actor session requires an envelope proof signer "
+            "(the human themselves or the human owner)")
+    envelope = sign_actor_session_envelope(
+        signer=signer, signer_key_bytes=signer_key_bytes,
+        actor_id=actor_id,
+        bound_runtime_principal=bound_runtime_principal,
+        context_id=context_id, grant_id=grant_id)
+    return client.call("actor_session_open", {
+        **fields, "envelope": envelope})
+
+
+def close_actor_session(client: Any,
+                        session: dict[str, Any]) -> dict[str, Any]:
+    """Explicitly close a session by its key (U6)."""
+    return client.call("actor_session_close", with_actor_session(
+        {"session_id": session["session_id"]}, session))
+
+
+class KernelOrchestrationStore:
+    """Kernel-owned plan/task state through signed messages (U3).
+
+    The client never writes orchestration rows: plans go through
+    ``plan_save``, task states through ``task_transition`` (the
+    kernel validates attempt evidence before a succeeded state
+    exists), and resume loads MAC-verified records through
+    ``orchestration_load``.  Raw ``records_load``/``record_save``
+    do not exist on non-simulated profiles.
+    """
+
+    kernel_owned = True
 
     def __init__(self, client: KernelClient) -> None:
         self.client = client
 
-    def load_records(self, table: str) -> list[dict[str, Any]]:
-        return self.client.call("records_load", {"table": table})["records"]
+    def load_orchestration(self) -> tuple[list[dict[str, Any]],
+                                          list[dict[str, Any]]]:
+        payload = self.client.call("orchestration_load", {})
+        return list(payload.get("plans", [])), list(payload.get("tasks", []))
 
-    def save_record(self, table: str, record: dict[str, Any]) -> None:
-        self.client.call("record_save", {"table": table, "record": record})
+    def save_plan(self, record: dict[str, Any]) -> dict[str, Any]:
+        return self.client.call("plan_save", {"record": record})["plan"]
+
+    def save_task_transition(
+            self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.client.call("task_transition", payload)["task"]
 
 
-def principal_key_file(state_path: str | Path, principal_id: str) -> Path:
-    """Default 0600 key file for one wrapper principal (T1)."""
+# Backwards-compatible name; the interface is the kernel-owned one
+# above (raw record load/save is gone on non-simulated profiles).
+KernelRecordStore = KernelOrchestrationStore
+
+
+def principal_key_file(state_path: str | Path, principal_id: str, *,
+                       wrapper_key_dir: str | Path | None = None,
+                       simulated: bool = False) -> Path:
+    """Default 0600 key file for one wrapper principal (T1/U5).
+
+    Resolution order: explicit ``wrapper_key_dir`` option, then
+    ``UAO_WRAPPER_KEY_DIR``, then -- non-simulated -- a
+    ``wrapper-keys`` directory beside (never inside) the state
+    directory.  Simulated profiles keep the labelled legacy
+    ``<state>.<principal>.key`` beside the state file.  The file
+    name carries the state directory/stem so several states can
+    share one wrapper key directory without colliding.
+    """
     slug = "".join(
         ch if ch.isalnum() or ch in "._-" else "-"
         for ch in principal_id)
-    return Path(str(state_path) + f".{slug}.key")
+    state = Path(state_path).expanduser()
+    key_dir = wrapper_key_dir or os.environ.get("UAO_WRAPPER_KEY_DIR")
+    if key_dir:
+        return Path(key_dir).expanduser() / (
+            f"{state.parent.name}-{state.stem}.{slug}.key")
+    if simulated:
+        return Path(str(state_path) + f".{slug}.key")
+    return state.parent.parent / "wrapper-keys" / (
+        f"{state.parent.name}-{state.stem}.{slug}.key")
+
+
+def _is_wrapper_principal(principal_id: str) -> bool:
+    return str(principal_id).startswith(("runtime:", "cli:"))
+
+
+def assert_wrapper_key_outside_state_dir(
+        state_path: str | Path, principal_id: str,
+        key_path: str | Path, *, simulated: bool = False) -> None:
+    """U5/D9: refuse a wrapper key inside the state directory.
+
+    Checked before connecting or spawning, so a refused start
+    leaves no orphan kernel process.  Human principals' own key
+    files are theirs to place; only wrapper (runtime:*/cli:*)
+    keys are guarded here.
+    """
+    if simulated or not _is_wrapper_principal(principal_id):
+        return
+    state_dir = Path(state_path).expanduser().resolve().parent
+    resolved = Path(key_path).expanduser().resolve()
+    if resolved.parent == state_dir or state_dir in resolved.parents:
+        raise IdentityError(
+            f"wrapper key {resolved} for {principal_id!r} is "
+            f"inside the state directory {state_dir}; on a "
+            "non-simulated profile the wrapper key must live "
+            "outside the state directory (set UAO_WRAPPER_KEY_DIR "
+            "or pass an explicit key file outside the state "
+            "directory, 0600) (U5/D9)")
 
 
 def _enroll_instructions(principal_id: str, key_path: Path) -> str:
@@ -258,10 +482,15 @@ def _enroll_instructions(principal_id: str, key_path: Path) -> str:
 def _load_client_key(
     state_path: str | Path, principal_id: str, *,
     key_file: str | Path | None = None, simulated: bool = False,
+    wrapper_key_dir: str | Path | None = None,
 ) -> tuple[bytes, Path]:
     """Load a wrapper key; create it only on simulated profiles (T1/A14)."""
     key_path = Path(key_file) if key_file is not None else \
-        principal_key_file(state_path, principal_id)
+        principal_key_file(state_path, principal_id,
+                           wrapper_key_dir=wrapper_key_dir,
+                           simulated=simulated)
+    assert_wrapper_key_outside_state_dir(
+        state_path, principal_id, key_path, simulated=simulated)
     if key_path.exists():
         if key_path.is_symlink():
             raise IdentityError(
@@ -329,6 +558,7 @@ def connect_kernel(
     key_file: str | Path | None = None,
     key_bytes: bytes | None = None,
     simulated: bool = False,
+    wrapper_key_dir: str | Path | None = None,
 ) -> KernelClient | None:
     """Connect to an already-running kernel for this state, if any.
 
@@ -336,14 +566,22 @@ def connect_kernel(
     with enrollment instructions instead of auto-creating one
     (T1/A14); ``None`` means only "no kernel socket is live".
     """
+    principal_id = principal_id or "cli:local"
+    # U5: refuse before touching the socket when the wrapper key
+    # would be read from inside the state directory.
+    assert_wrapper_key_outside_state_dir(
+        state_path, principal_id,
+        Path(key_file) if key_file is not None else principal_key_file(
+            state_path, principal_id,
+            wrapper_key_dir=wrapper_key_dir, simulated=simulated),
+        simulated=simulated)
     socket_path = kernel_socket_path(state_path)
     if not socket_path.exists():
         return None
-    principal_id = principal_id or "cli:local"
     if key_bytes is None:
         key_bytes, _path = _load_client_key(
             state_path, principal_id, key_file=key_file,
-            simulated=simulated)
+            simulated=simulated, wrapper_key_dir=wrapper_key_dir)
     client = KernelClient(
         socket_path=socket_path, principal_id=principal_id,
         principal_kind=principal_kind, key_bytes=key_bytes)
@@ -366,6 +604,7 @@ def launch_kernel(
     key_file: str | Path | None = None,
     key_bytes: bytes | None = None,
     kernel_key_file: str | Path | None = None,
+    wrapper_key_dir: str | Path | None = None,
 ) -> KernelProcess:
     """Launch a kernel subprocess for ``profile`` and wait until ready.
 
@@ -380,10 +619,17 @@ def launch_kernel(
         profile, "cli:local")
     simulated = profile in SIMULATED_PROFILES
     key_path = Path(key_file) if key_file is not None else \
-        principal_key_file(state, principal_id)
+        principal_key_file(state, principal_id,
+                           wrapper_key_dir=wrapper_key_dir,
+                           simulated=simulated)
+    # U5/D9: refuse before spawning; a refused start leaves no
+    # orphan kernel process behind.
+    assert_wrapper_key_outside_state_dir(
+        state, principal_id, key_path, simulated=simulated)
     if simulated and key_bytes is None:
         key_bytes, key_path = _load_client_key(
-            state, principal_id, key_file=key_file, simulated=True)
+            state, principal_id, key_file=key_file, simulated=True,
+            wrapper_key_dir=wrapper_key_dir)
     env = dict(os.environ)
     env.pop("UAO_IN_PROCESS_KERNEL", None)
     if kernel_key_file is not None:
@@ -409,7 +655,7 @@ def launch_kernel(
         try:
             key_bytes, key_path = _load_client_key(
                 state, principal_id, key_file=key_file,
-                simulated=simulated)
+                simulated=simulated, wrapper_key_dir=wrapper_key_dir)
         except IdentityError:
             try:
                 output, _ = process.communicate(timeout=10)
@@ -467,13 +713,25 @@ def connect_or_launch_kernel(
     key_file: str | Path | None = None,
     key_bytes: bytes | None = None,
     kernel_key_file: str | Path | None = None,
+    wrapper_key_dir: str | Path | None = None,
 ) -> KernelProcess:
     principal_id = principal_id or PROFILE_PRINCIPALS.get(
         profile, "cli:local")
+    # U5/D9 first, before connect or launch: a wrapper key inside
+    # the state directory refuses startup naming both, and no
+    # kernel process is spawned.
+    assert_wrapper_key_outside_state_dir(
+        state_path, principal_id,
+        Path(key_file) if key_file is not None else principal_key_file(
+            state_path, principal_id,
+            wrapper_key_dir=wrapper_key_dir,
+            simulated=profile in SIMULATED_PROFILES),
+        simulated=profile in SIMULATED_PROFILES)
     existing = connect_kernel(
         state_path, principal_id=principal_id,
         principal_kind=principal_kind, key_file=key_file,
-        key_bytes=key_bytes, simulated=profile in SIMULATED_PROFILES)
+        key_bytes=key_bytes, simulated=profile in SIMULATED_PROFILES,
+        wrapper_key_dir=wrapper_key_dir)
     if existing is not None:
         status = existing.status()
         if status.get("profile") == profile:
@@ -484,4 +742,5 @@ def connect_or_launch_kernel(
     return launch_kernel(
         state_path, profile=profile, principal_id=principal_id,
         principal_kind=principal_kind, key_file=key_file,
-        key_bytes=key_bytes, kernel_key_file=kernel_key_file)
+        key_bytes=key_bytes, kernel_key_file=kernel_key_file,
+        wrapper_key_dir=wrapper_key_dir)

@@ -11,6 +11,22 @@ waiting, and SQLite checkpoints with replay-safe resume are built in.
 Feedback from failure re-ranks selection and annotates the next context;
 it can never widen policy, delegation, or approval.
 
+Actor sessions (U6): every task execution, approval request and
+action digest speaks as the actor only under a short-lived session
+opened by proof from above (owner plan envelope, the human actor's
+own envelope, or a labelled simulated proof on simulated kernels);
+the runtime wrapper carries the proof and the session MAC, and a
+task without a session opener fails closed on a non-simulated
+kernel.  Task state is kernel-owned (U3): client orchestrators persist plans
+through ``plan_save`` and task states through ``task_transition``,
+where the kernel requires a matching succeeded attempt in its
+ledger before a task may be ``succeeded``; the stored result is a
+display mirror only, and resume/template resolution re-reads the
+result from the kernel ledger by ``attempt_id``.  Every task kind,
+model included, executes only through the kernel ``execute``
+message (``_execute_once``); there is no direct handler/model path
+in this module.
+
 Selection is explainable (P9): ``score_candidate`` is a documented,
 deterministic function of quality, observed reliability, cost, latency
 and effect risk, and every choice records its breakdown and reason in
@@ -319,9 +335,22 @@ class TaskState:
     shortlist: list[str] = field(default_factory=list)
     selection_reason: str = ""
     result_trust: str = ""  # "untrusted" for model-kind output
+    # Display mirror only (U3): decision inputs are re-read from
+    # the kernel attempt ledger by attempt_id, never from here.
     result: dict[str, Any] | None = None
     error: str = ""
     human_task_id: str = ""
+    approval_id: str = ""
+    # Kernel ledger evidence for the succeeded/compensated state.
+    attempt_id: str = ""
+    result_digest: str = ""
+    actor_id: str = ""
+    operation_key: str = ""
+    idempotency_key: str = ""
+    compensation_attempt_id: str = ""
+    compensation_result_digest: str = ""
+    compensation_operation_key: str = ""
+    compensation_idempotency_key: str = ""
     context_id: str = ""
     latency_ms: float = 0.0
     updated_at: str = field(default_factory=lambda: utcnow().isoformat())
@@ -344,6 +373,19 @@ class TaskState:
             "result": self.result,
             "error": self.error,
             "human_task_id": self.human_task_id,
+            "approval_id": self.approval_id,
+            "attempt_id": self.attempt_id,
+            "result_digest": self.result_digest,
+            "actor_id": self.actor_id,
+            "operation_key": self.operation_key,
+            "idempotency_key": self.idempotency_key,
+            "compensation_attempt_id": self.compensation_attempt_id,
+            "compensation_result_digest":
+                self.compensation_result_digest,
+            "compensation_operation_key":
+                self.compensation_operation_key,
+            "compensation_idempotency_key":
+                self.compensation_idempotency_key,
             "context_id": self.context_id,
             "latency_ms": self.latency_ms,
             "updated_at": self.updated_at,
@@ -363,6 +405,20 @@ class TaskState:
             result=data.get("result"),
             error=data.get("error", ""),
             human_task_id=data.get("human_task_id", ""),
+            approval_id=data.get("approval_id", ""),
+            attempt_id=data.get("attempt_id", ""),
+            result_digest=data.get("result_digest", ""),
+            actor_id=data.get("actor_id", ""),
+            operation_key=data.get("operation_key", ""),
+            idempotency_key=data.get("idempotency_key", ""),
+            compensation_attempt_id=data.get(
+                "compensation_attempt_id", ""),
+            compensation_result_digest=data.get(
+                "compensation_result_digest", ""),
+            compensation_operation_key=data.get(
+                "compensation_operation_key", ""),
+            compensation_idempotency_key=data.get(
+                "compensation_idempotency_key", ""),
             context_id=data.get("context_id", ""),
             latency_ms=float(data.get("latency_ms", 0.0)),
             updated_at=data.get("updated_at", utcnow().isoformat()),
@@ -428,6 +484,7 @@ class Orchestrator:
         | None = None,
         context_registrar: Callable[[dict[str, Any]], dict[str, Any]]
         | None = None,
+        session_opener: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
         # No automatic approver in production (C1): a provider is only
         # honoured in explicitly simulated reference/test systems.
@@ -476,14 +533,61 @@ class Orchestrator:
                 return self.kernel.call("context_register", {
                     "fields": fields})
             self.context_registrar = _simulated_register
+        # U6: actor sessions are opened by proof from above via
+        # this callable (owner plan envelope / human self envelope;
+        # see owner_session_opener).  Simulated systems use the
+        # labelled simulated proof; without an opener a
+        # non-simulated task fails closed before execution, exactly
+        # like root grants and context registration above.
+        self.session_opener = session_opener
+        if self.session_opener is None and (
+                approval_mode == "simulated"
+                or getattr(kernel_client, "simulated", False) is True):
+            def _simulated_open(**kwargs: Any) -> dict[str, Any]:
+                from .kernel.client import open_actor_session
+                return open_actor_session(
+                    self.kernel, simulated=True, **kwargs)
+            self.session_opener = _simulated_open
         self._registered_contexts: set[str] = set()
         self._lock = threading.RLock()
         self._resource_locks: dict[str, threading.Lock] = {}
         self._active = 0
         self.max_concurrent_observed = 0
+        self._pending_approval = threading.local()
         self.plans: dict[str, Plan] = {}
         self.states: dict[str, TaskState] = {}
-        if store is not None:
+        # U3 persistence modes.  Kernel-owned (client_orchestrator,
+        # or no store): plans/tasks move through plan_save /
+        # task_transition / orchestration_load and the kernel
+        # validates attempt evidence.  Direct store: only the
+        # kernel process itself (workflow sub-DAG) or an explicitly
+        # simulated test process holding the kernel key; rows are
+        # still kernel-MAC'd by the store, and resume still
+        # re-reads results from the attempt ledger.  A client
+        # process speaking to a kernel subprocess may not open the
+        # state database directly.
+        self._kernel_owned_state = bool(
+            getattr(store, "kernel_owned", False)) or store is None
+        if store is not None and not self._kernel_owned_state and \
+                getattr(kernel_client, "kernel_mode", None) == "process":
+            raise OrchestrationError(
+                "client orchestrator must use kernel-owned task "
+                "state (client_orchestrator); opening the state "
+                "store directly from a client process is refused")
+        if self._kernel_owned_state and kernel_client is not None:
+            if store is not None:
+                plan_records, task_records = store.load_orchestration()
+            else:
+                payload = self.kernel.call("orchestration_load", {})
+                plan_records = payload.get("plans", [])
+                task_records = payload.get("tasks", [])
+            for record in plan_records:
+                plan = Plan.from_record(record)
+                self.plans[plan.id] = plan
+            for record in task_records:
+                state = TaskState.from_record(record)
+                self.states[state.id] = state
+        elif store is not None:
             for record in store.load_records("orchestration_plans"):
                 plan = Plan.from_record(record)
                 self.plans[plan.id] = plan
@@ -495,14 +599,92 @@ class Orchestrator:
     def _save_plan(self, plan: Plan) -> None:
         with self._lock:
             self.plans[plan.id] = plan
-            if self.store is not None:
+            if self._kernel_owned_state:
+                if self.kernel is None:
+                    return
+                record = plan.to_record()
+                if self.store is not None:
+                    self.store.save_plan(record)
+                else:
+                    self.kernel.call("plan_save", {"record": record})
+            elif self.store is not None:
                 self.store.save_record("orchestration_plans", plan.to_record())
+
+    def _transition_payload(self, state: TaskState) -> dict[str, Any]:
+        # U3 contract fields; for compensated the attempt evidence
+        # is the compensation attempt, for every other state it is
+        # the task attempt (empty until an execute succeeds).
+        if state.status == "compensated":
+            attempt_id = state.compensation_attempt_id
+            result_digest = state.compensation_result_digest
+            operation_key = state.compensation_operation_key
+            idempotency_key = state.compensation_idempotency_key
+        else:
+            attempt_id = state.attempt_id
+            result_digest = state.result_digest
+            operation_key = state.operation_key or state.selected_operation
+            idempotency_key = state.idempotency_key
+        return {
+            "plan_id": state.plan_id, "task_id": state.task_id,
+            "status": state.status, "attempt_id": attempt_id,
+            "result_digest": result_digest,
+            "actor_id": state.actor_id or self.actor.id,
+            "operation_key": operation_key,
+            "idempotency_key": idempotency_key,
+            "human_task_id": state.human_task_id,
+            "approval_id": state.approval_id,
+            "attempts": state.attempts,
+            "selected_operation": state.selected_operation,
+            "shortlist": list(state.shortlist),
+            "selection_reason": state.selection_reason,
+            "result_trust": state.result_trust,
+            "result": state.result, "error": state.error,
+            "context_id": state.context_id,
+            "latency_ms": state.latency_ms,
+            "compensation_attempt_id": state.compensation_attempt_id,
+            "compensation_result_digest":
+                state.compensation_result_digest,
+            "compensation_operation_key":
+                state.compensation_operation_key,
+            "compensation_idempotency_key":
+                state.compensation_idempotency_key,
+            "updated_at": state.updated_at,
+        }
 
     def _save_state(self, state: TaskState) -> None:
         state.updated_at = utcnow().isoformat()
+        if not state.actor_id:
+            state.actor_id = self.actor.id
         with self._lock:
             self.states[state.id] = state
-            if self.store is not None:
+            if self._kernel_owned_state:
+                if self.kernel is None:
+                    return
+                payload = self._transition_payload(state)
+                if self.store is not None:
+                    record = self.store.save_task_transition(payload)
+                else:
+                    record = self.kernel.call(
+                        "task_transition", payload)["task"]
+                # Adopt the kernel-written record (mirror and
+                # evidence fields are kernel-derived for
+                # succeeded/compensated/waiting_human).
+                saved = TaskState.from_record(record)
+                state.result = saved.result
+                state.attempt_id = saved.attempt_id or state.attempt_id
+                state.result_digest = \
+                    saved.result_digest or state.result_digest
+                state.operation_key = \
+                    saved.operation_key or state.operation_key
+                state.idempotency_key = \
+                    saved.idempotency_key or state.idempotency_key
+                state.compensation_attempt_id = \
+                    saved.compensation_attempt_id or \
+                    state.compensation_attempt_id
+                state.compensation_result_digest = \
+                    saved.compensation_result_digest or \
+                    state.compensation_result_digest
+            elif self.store is not None:
                 self.store.save_record("orchestration_tasks", state.to_record())
 
     def _state(self, plan: Plan, task: PlanTask) -> TaskState:
@@ -608,6 +790,61 @@ class Orchestrator:
         self._save_plan(plan)
         return plan
 
+    def _ledger_result(self, state: TaskState) -> dict[str, Any]:
+        """U3: a succeeded result is re-read from the kernel ledger.
+
+        The stored ``state.result`` is a display mirror only and is
+        never a decision input: template resolution, compensation
+        arguments, and status all take the result the kernel
+        returns for ``attempt_id``, verified against the recorded
+        result_digest.  A succeeded state without ledger evidence
+        fails closed instead of trusting the mirror.
+        """
+        if state.status not in {"succeeded", "compensated"}:
+            return dict(state.result or {})
+        if not state.attempt_id:
+            raise OrchestrationError(
+                f"succeeded task {state.id!r} has no attempt_id in "
+                "the kernel ledger; refusing to trust the stored "
+                "result mirror on resume")
+        if self.kernel is None:
+            raise OrchestrationError(
+                "kernel client required to re-read attempt_id "
+                f"{state.attempt_id!r} from the ledger")
+        response = self.kernel.call("attempt_result", {
+            "attempt_id": state.attempt_id,
+            "actor_id": state.actor_id or self.actor.id,
+            "operation_key": state.operation_key
+            or state.selected_operation,
+            "idempotency_key": state.idempotency_key})
+        if state.result_digest and \
+                response.get("result_digest") != state.result_digest:
+            raise OrchestrationError(
+                f"attempt_id {state.attempt_id!r} result_digest "
+                "does not match the task record; refusing resume")
+        result = dict(response["result"])
+        if state.status == "compensated":
+            if not state.compensation_attempt_id:
+                raise OrchestrationError(
+                    f"compensated task {state.id!r} has no "
+                    "compensation attempt_id in the kernel ledger; "
+                    "refusing to trust the stored result mirror")
+            compensation = self.kernel.call("attempt_result", {
+                "attempt_id": state.compensation_attempt_id,
+                "actor_id": state.actor_id or self.actor.id,
+                "operation_key": state.compensation_operation_key,
+                "idempotency_key":
+                    state.compensation_idempotency_key})
+            if state.compensation_result_digest and \
+                    compensation.get("result_digest") != \
+                    state.compensation_result_digest:
+                raise OrchestrationError(
+                    "compensation attempt result_digest does not "
+                    "match the task record; refusing resume")
+            result = {**result,
+                      "compensation": dict(compensation["result"])}
+        return result
+
     def status(self, plan_id: str) -> dict[str, Any]:
         plan = self.plans.get(plan_id)
         if plan is None:
@@ -626,7 +863,14 @@ class Orchestrator:
                     "result_trust": state.result_trust,
                     "error": state.error,
                     "human_task_id": state.human_task_id,
-                    "result": state.result,
+                    "approval_id": state.approval_id,
+                    "attempt_id": state.attempt_id,
+                    "result_digest": state.result_digest,
+                    # Ledger result for succeeded/compensated;
+                    # mirror only as display for other states.
+                    "result": self._ledger_result(state)
+                    if state.status in {"succeeded", "compensated"}
+                    else state.result,
                 }
             )
         return {
@@ -855,7 +1099,9 @@ class Orchestrator:
             state = self._state(plan, task)
             if state.status not in wanted:
                 continue
-            result = dict(state.result or {})
+            # U3: dependency inputs come from the kernel ledger
+            # by attempt_id, never from the stored mirror.
+            result = self._ledger_result(state)
             spec = self.catalog.specs.get(state.selected_operation)
             if state.result_trust == "untrusted" or (spec is not None and spec.kind == "model"):
                 result = mark_untrusted(
@@ -987,9 +1233,51 @@ class Orchestrator:
         self._registered_contexts.add(context_id)
         return context_id
 
+    # -- actor sessions (U6) ---------------------------------------------
+    def _bound_runtime(self) -> str:
+        return str(getattr(self.kernel, "principal_id", "")
+                   or "runtime:simulated")
+
+    def _open_session(self, *, context_id: str,
+                      grant_id: str) -> dict[str, Any]:
+        """Open this actor's session for one task context/grant.
+
+        The proof comes from the configured opener (owner/human
+        envelope, or labelled simulated proof); the wrapper client
+        only transports it.  No opener on a non-simulated kernel
+        fails closed -- executing without a session is not a path.
+        """
+        if self.session_opener is None:
+            raise OrchestrationError(
+                "actor session requires a proof opener (U6): "
+                "configure an owner/human session opener for this "
+                "runtime; the runtime wrapper cannot mint a session "
+                "or execute as the actor without one")
+        return self.session_opener(
+            actor_id=self.actor.id,
+            bound_runtime_principal=self._bound_runtime(),
+            context_id=context_id, grant_id=grant_id)
+
+    def _close_session(self, session: dict[str, Any] | None) -> None:
+        if not session:
+            return
+        try:
+            from .kernel.client import close_actor_session
+            close_actor_session(self.kernel, session)
+        except Exception:  # noqa: BLE001 - expiry is the backstop
+            pass
+
+    @staticmethod
+    def _with_session(payload: dict[str, Any],
+                      session: dict[str, Any]) -> dict[str, Any]:
+        from .kernel.client import with_actor_session
+        return with_actor_session(payload, session)
+
     def _approval_for(
         self, *, context: ContextPack, spec: AdapterSpec, arguments: dict[str, Any],
         resource: str, idempotency_key: str,
+        session: dict[str, Any] | None = None,
+        grant_id: str = "",
     ) -> str | None:
         component = self.registry.get(spec.component_id, spec.version)
         operation = component.operation(spec.operation_id) if component else None
@@ -1007,13 +1295,18 @@ class Orchestrator:
                 "operation_key": spec.operation_key,
                 "idempotency_key": idempotency_key})["has_attempt"]:
             return None  # replay path; kernel decides before approval
-        digest = self.kernel.call("action_digest", {
+        if session is None:
+            raise OrchestrationError(
+                "actor session required for action_digest/"
+                "approval_request as the actor (U6)")
+        digest = self.kernel.call("action_digest", self._with_session({
             "actor_id": self.actor.id,
             "context_id": self._register_context(context),
+            "grant_id": grant_id,
             "component_id": spec.component_id,
             "operation_id": spec.operation_id,
             "resource": resource, "arguments": arguments,
-            "idempotency_key": idempotency_key})["action_digest"]
+            "idempotency_key": idempotency_key}, session))["action_digest"]
         # Reuse an existing pending/approved request for this exact digest.
         approval = None
         for candidate in self.kernel.call("approvals", {})["approvals"]:
@@ -1023,10 +1316,14 @@ class Orchestrator:
         if approval is not None and approval["status"] == "approved":
             return approval["id"]
         if approval is None:
-            approval = self.kernel.call("approval_request", {
-                "action_digest": digest, "actor_id": self.actor.id,
-                "summary": f"Orchestrated {spec.operation_key} on {resource}",
-            })["approval"]
+            approval = self.kernel.call(
+                "approval_request", self._with_session({
+                    "action_digest": digest, "actor_id": self.actor.id,
+                    "context_id": context.id, "grant_id": grant_id,
+                    "summary": f"Orchestrated {spec.operation_key} on {resource}",
+                }, session))["approval"]
+        # U3: waiting_approval transition must name this approval.
+        self._pending_approval.approval_id = approval["id"]
         # A configured approver identity alone is not approval: the
         # orchestrator must never approve its own request.  Only an
         # external approval_provider decision (or an approval already
@@ -1070,7 +1367,10 @@ class Orchestrator:
         resource: str | None = None,
         operation_override: tuple[str, str] | None = None,
         idempotency_suffix: str = "",
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        # Every kind (model included) executes only through the
+        # kernel execute message; the returned attempt meta is the
+        # ledger evidence task_transition later presents (U3).
         component_id, operation_id = operation_override or (spec.component_id, spec.operation_id)
         operation_key = f"{component_id}:{operation_id}"
         resource = self._effective_resource(
@@ -1097,38 +1397,76 @@ class Orchestrator:
             success_criteria=(f"environment:{task.environment}",),
         )
         context_id = self._register_context(context)
-        approval_id = self._approval_for(
-            context=context, spec=spec, arguments=arguments,
-            resource=resource, idempotency_key=idempotency_key,
-        )
-        from datetime import datetime as _datetime
-        root_expires = _datetime.fromisoformat(root["expires_at"])
-        remaining_root = max(60, int((root_expires - utcnow()).total_seconds()))
-        child_ttl = min(900, remaining_root)
-        if task.timeout_seconds:
-            child_ttl = min(remaining_root, max(child_ttl, int(task.timeout_seconds) + 60))
-        budget_units = max(1, int(math.ceil(spec.cost_units)))
-        child = self.kernel.call("grant_issue_child", {
-            "parent_grant_id": root["id"], "subject": self.actor.id,
-            "operations": [operation_key], "resources": [resource],
-            "scopes": sorted(spec.required_scopes),
-            "ttl_seconds": child_ttl, "max_calls": 1,
-            "budget_units": budget_units,
-            "context_pack_id": context_id})["grant"]
-        result = self.kernel.call("execute", {
+        # U6: one session per task attempt, bound to the actor,
+        # this wrapper, the task context and the plan root grant;
+        # the per-task child grant below is a narrowing descendant
+        # of the session grant, so the same session proves
+        # action_digest, approval_request and execute.  Closed
+        # explicitly afterwards; expiry is only the backstop.
+        session = self._open_session(
+            context_id=context_id, grant_id=str(root["id"]))
+        try:
+            approval_id = self._approval_for(
+                context=context, spec=spec, arguments=arguments,
+                resource=resource, idempotency_key=idempotency_key,
+                session=session, grant_id=str(root["id"]),
+            )
+            from datetime import datetime as _datetime
+            root_expires = _datetime.fromisoformat(root["expires_at"])
+            remaining_root = max(60, int((root_expires - utcnow()).total_seconds()))
+            child_ttl = min(900, remaining_root)
+            if task.timeout_seconds:
+                child_ttl = min(remaining_root, max(child_ttl, int(task.timeout_seconds) + 60))
+            budget_units = max(1, int(math.ceil(spec.cost_units)))
+            child = self.kernel.call("grant_issue_child", {
+                "parent_grant_id": root["id"], "subject": self.actor.id,
+                "operations": [operation_key], "resources": [resource],
+                "scopes": sorted(spec.required_scopes),
+                "ttl_seconds": child_ttl, "max_calls": 1,
+                "budget_units": budget_units,
+                "context_pack_id": context_id})["grant"]
+            result = self.kernel.call("execute", self._with_session({
+                "actor_id": self.actor.id,
+                "context_id": context_id,
+                "grant_id": child["id"],
+                "component_id": component_id,
+                "operation_id": operation_id,
+                "arguments": arguments,
+                # T10: "none" operations receive no resource field value.
+                "resource": None if resource == "none" else resource,
+                "idempotency_key": idempotency_key,
+                "approval_id": approval_id,
+                "budget_cost": max(1, int(math.ceil(spec.cost_units))),
+            }, session))
+        finally:
+            self._close_session(session)
+        meta = {
+            "attempt_id": str(result.get("attempt_id") or ""),
+            "result_digest": str(result.get("result_digest") or ""),
             "actor_id": self.actor.id,
-            "context_id": context_id,
-            "grant_id": child["id"],
-            "component_id": component_id,
-            "operation_id": operation_id,
-            "arguments": arguments,
-            # T10: "none" operations receive no resource field value.
-            "resource": None if resource == "none" else resource,
+            "operation_key": operation_key,
             "idempotency_key": idempotency_key,
-            "approval_id": approval_id,
-            "budget_cost": max(1, int(math.ceil(spec.cost_units))),
-        })
-        return dict(result["result"])
+            "approval_id": approval_id or "",
+        }
+        return dict(result["result"]), meta
+
+    @staticmethod
+    def _apply_attempt_meta(state: TaskState, meta: dict[str, Any],
+                            *, compensation: bool = False) -> None:
+        if compensation:
+            state.compensation_attempt_id = meta["attempt_id"]
+            state.compensation_result_digest = meta["result_digest"]
+            state.compensation_operation_key = meta["operation_key"]
+            state.compensation_idempotency_key = \
+                meta["idempotency_key"]
+            return
+        state.attempt_id = meta["attempt_id"]
+        state.result_digest = meta["result_digest"]
+        state.actor_id = meta["actor_id"]
+        state.operation_key = meta["operation_key"]
+        state.idempotency_key = meta["idempotency_key"]
+        if meta.get("approval_id"):
+            state.approval_id = meta["approval_id"]
 
     def _run_task(
         self,
@@ -1152,13 +1490,14 @@ class Orchestrator:
                     self._save_state(state)
                     return
                 try:
-                    result = self._execute_once(
+                    result, meta = self._execute_once(
                         plan, task, root, spec,
                         {"human_task_id": state.human_task_id,
                          "assignee": str(task.arguments.get("assignee", ""))},
                         attempt_number=state.attempts,
                         idempotency_suffix=f":poll:{uuid.uuid4().hex[:8]}",
                     )
+                    self._apply_attempt_meta(state, meta)
                 except Exception as exc:  # noqa: BLE001 - recorded as task error
                     state.error = scrub_text(f"{type(exc).__name__}: {exc}")[:500]
                     self._save_state(state)
@@ -1245,6 +1584,13 @@ class Orchestrator:
                 self._save_state(state)
                 return
             state.selected_operation = spec.operation_key
+            state.operation_key = spec.operation_key
+            # Clear stale attempt evidence: this attempt has not
+            # succeeded yet, and a running state must not carry a
+            # previous attempt's proof.
+            state.attempt_id = ""
+            state.result_digest = ""
+            state.idempotency_key = ""
             self._record_selection(plan, task, state, breakdowns)
             state.attempts = attempt_number
             state.status = "running"
@@ -1256,10 +1602,11 @@ class Orchestrator:
                     outcome: dict[str, Any] = {}
                     def call() -> None:
                         try:
-                            outcome["result"] = self._execute_once(
-                                plan, task, root, spec, arguments,
-                                attempt_number=attempt_number,
-                            )
+                            outcome["result"], outcome["meta"] = \
+                                self._execute_once(
+                                    plan, task, root, spec, arguments,
+                                    attempt_number=attempt_number,
+                                )
                         except BaseException as exc:  # re-raised below if in time
                             outcome["error"] = exc
                     thread = threading.Thread(target=call, daemon=True)
@@ -1269,9 +1616,9 @@ class Orchestrator:
                         raise FutureTimeout()
                     if "error" in outcome:
                         raise outcome["error"]
-                    result = outcome["result"]
+                    result, meta = outcome["result"], outcome["meta"]
                 else:
-                    result = self._execute_once(
+                    result, meta = self._execute_once(
                         plan, task, root, spec, arguments, attempt_number=attempt_number
                     )
             except FutureTimeout:
@@ -1308,6 +1655,8 @@ class Orchestrator:
                 return
             except ApprovalError as exc:
                 state.status = "waiting_approval"
+                state.approval_id = getattr(
+                    self._pending_approval, "approval_id", "")
                 state.error = scrub_text(str(exc))[:500]
                 self._save_state(state)
                 return
@@ -1345,6 +1694,7 @@ class Orchestrator:
                 spec.operation_key, success=True, latency_ms=latency
             )
             state.latency_ms = latency
+            self._apply_attempt_meta(state, meta)
             state.result = redact(result)
             # Model output is untrusted data (P9.6): mark it before it can
             # flow into dependent arguments.  It can never change the
@@ -1434,7 +1784,7 @@ class Orchestrator:
                 continue
             try:
                 arguments = _resolve_templates(comp.get("arguments", {}), results)
-                result = self._execute_once(
+                result, meta = self._execute_once(
                     plan, task, root, spec, arguments,
                     attempt_number=state.attempts,
                     resource=str(comp.get("resource", task.resource)),
@@ -1444,8 +1794,11 @@ class Orchestrator:
                 state.error = scrub_text(f"compensation failed: {type(exc).__name__}: {exc}")[:500]
                 self._save_state(state)
                 continue
+            # Mirror base is the ledger result, not the stored mirror.
+            base_result = self._ledger_result(state)
+            self._apply_attempt_meta(state, meta, compensation=True)
             state.status = "compensated"
-            state.result = {**(state.result or {}), "compensation": redact(result)}
+            state.result = {**base_result, "compensation": redact(result)}
             self._save_state(state)
             self.kernel.call("audit_note", {
                 "event_type": "external.orchestrator.compensation",
@@ -1535,6 +1888,42 @@ def owner_context_registrar(owner_client: Any, *, owner: Identity,
     return register
 
 
+def owner_session_opener(client: Any, *, signer: Identity,
+                         signer_key_bytes: bytes):
+    """Actor-session opener: proof envelope from above (U6).
+
+    For a machine actor the signer is the human owner proving the
+    plan; for a human actor the signer must be that human
+    themselves (the kernel refuses anyone else).  Holding the
+    signer key in this process is the same declared operator
+    delegation as owner_root_grant_issuer; the runtime client only
+    transports the envelope and receives the one-time session key.
+    """
+    from .kernel.client import open_actor_session
+
+    def open_session(**kwargs: Any) -> dict[str, Any]:
+        return open_actor_session(
+            client, signer=signer,
+            signer_key_bytes=signer_key_bytes, **kwargs)
+
+    return open_session
+
+
+def simulated_session_opener(client: Any):
+    """Labelled simulated session proof for demo/reference only.
+
+    The simulated kernel audits these as
+    actor_session.opened_simulated; a non-simulated kernel has no
+    simulated_proof field at all and refuses it as unknown.
+    """
+    from .kernel.client import open_actor_session
+
+    def open_session(**kwargs: Any) -> dict[str, Any]:
+        return open_actor_session(client, simulated=True, **kwargs)
+
+    return open_session
+
+
 def simulated_context_registrar(client: Any):
     """Labelled simulated context registration (demo/reference)."""
     def register(fields: dict[str, Any]) -> dict[str, Any]:
@@ -1562,18 +1951,26 @@ def client_orchestrator(client: Any, *, simulated: bool = False,
                         owner_client: Any | None = None,
                         owner: Identity | None = None,
                         owner_key_bytes: bytes | None = None,
+                        session_signer: Identity | None = None,
+                        session_signer_key_bytes: bytes | None = None,
                         ) -> Orchestrator:
     """Build a client-side Orchestrator against a kernel process.
 
     Catalog/registry are metadata replicas fetched from the kernel;
-    plans persist through the kernel record store; execution and
+    plans/tasks persist as kernel-owned state (plan_save /
+    task_transition / orchestration_load, U3) -- this signature is
+    the resume path, and a forged or MAC-tampered task record
+    fails closed at construction; execution and
     authority go through signed KernelClient messages only.  Root
     grants need an owner issuer (owner_client + owner key) on a
     non-simulated profile; simulated systems use the labelled
-    simulated issuer.
+    simulated issuer.  Actor sessions (U6) open by the same owner
+    proof, or by ``session_signer`` when the actor is a human who
+    must prove themselves; simulated systems use the labelled
+    simulated session proof.
     """
     from .catalog import catalog_view, registry_replica
-    from .kernel.client import KernelRecordStore
+    from .kernel.client import KernelOrchestrationStore
 
     info = client.call("universal_info", {})
     catalog_payload = client.call("catalog", {})
@@ -1584,15 +1981,31 @@ def client_orchestrator(client: Any, *, simulated: bool = False,
     if simulated:
         issuer = simulated_root_grant_issuer(client, owner=info_owner)
         registrar = simulated_context_registrar(client)
+        opener = simulated_session_opener(client)
     elif owner_client is not None and owner is not None \
             and owner_key_bytes is not None:
         issuer = owner_root_grant_issuer(
             owner_client, owner=owner, owner_key_bytes=owner_key_bytes)
         registrar = owner_context_registrar(
             owner_client, owner=owner, owner_key_bytes=owner_key_bytes)
+        opener = owner_session_opener(
+            client,
+            signer=session_signer or owner,
+            signer_key_bytes=(
+                session_signer_key_bytes
+                if session_signer_key_bytes is not None
+                else owner_key_bytes))
+    elif session_signer is not None \
+            and session_signer_key_bytes is not None:
+        issuer = None
+        registrar = None
+        opener = owner_session_opener(
+            client, signer=session_signer,
+            signer_key_bytes=session_signer_key_bytes)
     else:
         issuer = None
         registrar = None
+        opener = None
     return Orchestrator(
         kernel_client=client,
         registry=registry,
@@ -1603,7 +2016,8 @@ def client_orchestrator(client: Any, *, simulated: bool = False,
         approval_provider=(
             (lambda _operation, _digest: approver) if simulated else None),
         approval_mode="simulated" if simulated else "human",
-        store=KernelRecordStore(client),
+        store=KernelOrchestrationStore(client),
         root_grant_issuer=issuer,
         context_registrar=registrar,
+        session_opener=opener,
     )

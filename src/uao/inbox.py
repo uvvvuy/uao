@@ -1220,8 +1220,9 @@ class InboxPipeline:
             # controller names were written.  In a declared
             # single_operator deployment the approval is labelled
             # instead (see status()); independence is never faked.
-            if self._independence() == "quorum" and hasattr(
-                    self.keyring, "roots_independent"):
+            if self._independence() in {
+                    "quorum_declared", "quorum_os_separated"} \
+                    and hasattr(self.keyring, "roots_independent"):
                 for other_id in parties.get(party, set()):
                     if other_id in self.keyring.records and \
                             not self.keyring.roots_independent(
@@ -1567,9 +1568,12 @@ class InboxPipeline:
         return self._record_envelopes(rejected, "reject", [signed])
 
     def _independence(self) -> str:
+        # U4 grade at gate/status time.  A plain keyring (or
+        # none) is the labelled simulated/dev seam; the kernel
+        # pipeline always carries the principal registry.
         if hasattr(self.keyring, "approval_independence"):
             return str(self.keyring.approval_independence())
-        return "unregistered_keyring"
+        return "simulated"
 
     def _sod_warning_ar(self) -> str | None:
         if hasattr(self.keyring, "sod_warning_ar"):

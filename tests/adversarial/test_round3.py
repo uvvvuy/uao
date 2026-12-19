@@ -36,9 +36,10 @@ sys.path.insert(0, str(ROOT / "src"))
 from uao.cli import main as cli_main  # noqa: E402
 from uao.errors import AuthorizationError, IdentityError, ValidationError  # noqa: E402
 from uao.kernel.client import (  # noqa: E402
-    KernelClient, connect_or_launch_kernel, principal_key_file,
-    sign_actor_bind_envelope, sign_context_register_envelope,
-    sign_root_grant_envelope)
+    KernelClient, connect_or_launch_kernel, open_actor_session,
+    principal_key_file, sign_actor_bind_envelope,
+    sign_context_register_envelope, sign_root_grant_envelope,
+    with_actor_session)
 from uao.models import Identity, root_grant_fields  # noqa: E402
 from uao.vault import IdentityKeyring  # noqa: E402
 
@@ -151,8 +152,10 @@ class Round3Tests(unittest.TestCase):
                 by_key_file=owner_key_file, kind="system",
                 os_uid=(runtime_os_uid
                         if principal_id == "runtime:service"
-                        else None))
+                        and runtime_os_uid is not None
+                        else os.getuid()))
             target = principal_key_file(state, principal_id)
+            target.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                          0o600)
             try:
@@ -458,8 +461,10 @@ class Round3Tests(unittest.TestCase):
             self.enroll(
                 self.state, principal_id="runtime:service",
                 controller="wrapper", key=runtime_key, roles="runtime",
-                by="me", by_key_file=owner_key_file, kind="system")
+                by="me", by_key_file=owner_key_file, kind="system",
+                os_uid=os.getuid())
             target = principal_key_file(self.state, "runtime:service")
+            target.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                          0o600)
             try:
@@ -691,8 +696,10 @@ class Round3Tests(unittest.TestCase):
         self.enroll(
             self.state, principal_id="runtime:service",
             controller="wrapper", key=self.runtime_key, roles="runtime",
-            by_key_file=owner_key_file, kind="system")
+            by_key_file=owner_key_file, kind="system",
+            os_uid=os.getuid())
         target = principal_key_file(self.state, "runtime:service")
+        target.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
             os.write(fd, self.runtime_key)
@@ -781,14 +788,24 @@ class Round3Tests(unittest.TestCase):
                 "bound_runtime_principal": "runtime:service"})
             grant_id = self.issue_grant(
                 client, context_id="ctx-registered")
-            result = client.call("execute", {
+            # U6 honest-path migration: execute as an actor now
+            # also carries an actor session opened by the owner's
+            # plan envelope (the attacks below stay session-less
+            # and must still refuse for their own named reasons).
+            session = open_actor_session(
+                client, actor_id="rogue-agent",
+                bound_runtime_principal="runtime:service",
+                context_id="ctx-registered", grant_id=grant_id,
+                signer=Identity(id="vooo", kind="human"),
+                signer_key_bytes=self.owner_key)
+            result = client.call("execute", with_actor_session({
                 "actor_id": "rogue-agent",
                 "context_id": "ctx-registered",
                 "grant_id": grant_id,
                 "component_id": "uao.agent-planner",
                 "operation_id": "plan", "arguments": {"goal": "x"},
                 "resource": None,
-                "idempotency_key": "t3-registered"})
+                "idempotency_key": "t3-registered"}, session))
             self.assertEqual(result["status"], "succeeded")
             # Grant bound to another pack cannot ride this context.
             other_grant = self.issue_grant(
@@ -860,7 +877,11 @@ class Round3Tests(unittest.TestCase):
             "--also-by", "admin-2", "--also-by-key", admin2_key_file])
         self.assertEqual(
             record["enrollment_root"], ["admin-2", "vooo"])
-        self.assertEqual(record["approval_independence"], "quorum")
+        # U4: two founding admins in one init command are one
+        # ritual -- quorum_declared with the Arabic warning,
+        # never a bare quorum label.
+        self.assertEqual(
+            record["approval_independence"], "quorum_declared")
         # Declared single-operator state labels everything.
         single_state = str(self.root / "single" / "single.db")
         self.signed_state(single_state)

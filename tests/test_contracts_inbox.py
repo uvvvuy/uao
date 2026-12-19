@@ -415,8 +415,12 @@ class InboxPipelineTests(unittest.TestCase):
                 "--single-operator",  # T8 declared single operator
             )
             self.assertEqual(code, 0, payload)
-            # T1: the CLI speaks as its own enrolled principal.
-            cli_key = Path(state + ".cli-local.key")
+            # T1/U5: the CLI speaks as its own enrolled wrapper
+            # principal, with a registered os_uid and its key
+            # outside the state directory.
+            from uao.kernel.client import principal_key_file
+            cli_key = principal_key_file(state, "cli:local")
+            cli_key.parent.mkdir(parents=True, exist_ok=True)
             cli_key.write_bytes(b"c" * 40)
             cli_key.chmod(0o600)
             code, payload = run(
@@ -425,6 +429,7 @@ class InboxPipelineTests(unittest.TestCase):
                 "--controller", "wrapper", "--key-file", str(cli_key),
                 "--roles", "admin", "--by", "admin-1",
                 "--by-key", str(admin_key),
+                "--os-uid", str(os.getuid()),
             )
             self.assertEqual(code, 0, payload)
             code, payload = run(

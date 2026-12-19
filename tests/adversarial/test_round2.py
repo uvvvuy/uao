@@ -452,7 +452,9 @@ class Round2Tests(unittest.TestCase):
         # Through the kernel server: a client has no attribute path to
         # any handler, unsigned/unknown envelopes are refused, and
         # execute/approve/reconcile/status work via signed envelopes.
-        from uao.kernel.client import KernelClient, launch_kernel
+        from uao.kernel.client import (
+            KernelClient, launch_kernel, open_actor_session,
+            with_actor_session)
         with tempfile.TemporaryDirectory() as tmp:
             state = str(Path(tmp) / "state.db")
             with launch_kernel(state, profile="demo") as kernel_process:
@@ -463,7 +465,14 @@ class Round2Tests(unittest.TestCase):
                 status = client.status()
                 self.assertEqual(status["kernel_mode"], "process")
                 info = client.call("demo_info", {})
-                read = client.execute({
+                # U6 honest-path migration: demo execute carries a
+                # labelled simulated actor session.
+                session = open_actor_session(
+                    client, actor_id=info["agent"]["id"],
+                    bound_runtime_principal=client.principal_id,
+                    context_id=info["read_context"]["id"],
+                    grant_id=info["read_grant_id"], simulated=True)
+                read = client.execute(with_actor_session({
                     "actor": info["agent"],
                     "context_id": info["read_context"]["id"],
                     "grant_id": info["read_grant_id"],
@@ -471,7 +480,7 @@ class Round2Tests(unittest.TestCase):
                     "operation_id": "read_note",
                     "arguments": {"note_id": "welcome"},
                     "resource": "notes/welcome",
-                    "idempotency_key": "r8-read"})
+                    "idempotency_key": "r8-read"}, session))
                 self.assertEqual(read["result"]["note_id"], "welcome")
                 # Unknown principal / forged key refused.
                 rogue = KernelClient(
