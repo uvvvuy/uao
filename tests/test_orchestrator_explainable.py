@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+from tests._support import simulated_kernel_client
 from uao.adapters import AdapterCatalog, AdapterSpec, CallableAdapter, CapabilityHealth
 from uao.errors import AuthorizationError
 from uao.gateway import ToolGateway
@@ -17,13 +18,12 @@ def make_system():
     registry = CapabilityRegistry()
     approvals = ApprovalStore(simulated=True)
     audit = AuditLog()
-    gateway = ToolGateway(registry, approvals=approvals, audit=audit)
-    catalog = AdapterCatalog(registry, gateway)
     authority = DelegationAuthority()
+    gateway = ToolGateway(registry, approvals=approvals, audit=audit,
+                          authority=authority)
+    catalog = AdapterCatalog(registry, gateway, simulated=True)
     orchestrator = Orchestrator(
-        registry=registry, gateway=gateway, catalog=catalog,
-        authority=authority, approvals=approvals,
-        owner=Identity(id="owner", kind="user"),
+        kernel_client=simulated_kernel_client(registry=registry, gateway=gateway, catalog=catalog, authority=authority, approvals=approvals, audit=audit), registry=registry, catalog=catalog, owner=Identity(id="owner", kind="user"),
         actor=Identity(id="orchestrator", kind="agent"),
         approval_provider=lambda _op, _digest: Identity(id="approver", kind="human"),
         approval_mode="simulated",
@@ -63,6 +63,7 @@ class ScoreTests(unittest.TestCase):
         irreversible = spec(
             "tool.boom", "work", quality=0.8,
             side_effect=SideEffect.IRREVERSIBLE,
+            resource_template="tasks/boom",
         )
         self.assertGreater(
             score_candidate(read).total, score_candidate(irreversible).total
@@ -182,11 +183,13 @@ class SagaTests(unittest.TestCase):
 
         catalog.register(CallableAdapter(
             spec("tool.notes", "notes.write", operation_id="write",
-                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                 resource_template="notes/{note_id}"),
             write))
         catalog.register(CallableAdapter(
             spec("tool.notes", "notes.delete", operation_id="delete",
-                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                 resource_template="notes/{note_id}"),
             delete))
         catalog.register(CallableAdapter(
             spec("tool.fail", "work.fail"),
@@ -249,7 +252,8 @@ class UntrustedModelOutputTests(unittest.TestCase):
             lambda a: {"text": injection, "note_id": "payroll-secret"}))
         catalog.register(CallableAdapter(
             spec("tool.notes", "notes.write", operation_id="write",
-                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                 resource_template="notes/{note_id}"),
             lambda a: (notes.__setitem__(a["note_id"], a["text"]),
                        {"note_id": a["note_id"], "written": True})[1]))
         catalog.register(CallableAdapter(

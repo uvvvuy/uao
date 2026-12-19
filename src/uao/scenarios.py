@@ -32,6 +32,8 @@ from .adapters import (
     SubprocessAdapter,
 )
 from .gateway import ToolGateway
+from .kernel import Kernel
+from .kernel.bootstrap import ensure_bootstrap
 from .models import Identity, SideEffect
 from .orchestrator import Orchestrator, Plan, PlanTask
 from .registry import CapabilityRegistry
@@ -53,8 +55,10 @@ class UniversalSystem:
     approver: Identity
     actor: Identity
     store: SQLiteStore | None = None
+    kernel: Kernel | None = None
     http_server: ThreadingHTTPServer | None = None
     shared: dict[str, Any] | None = None
+    bootstrap_mode: str = "simulated_local_init"
 
     def close(self) -> None:
         if self.http_server is not None:
@@ -125,22 +129,40 @@ def build_universal_system(
     simulated = mode == "reference_scenario"
     if store is None and state_path is not None:
         store = SQLiteStore(state_path)
-    registry = CapabilityRegistry(store)
-    approvals = ApprovalStore(store, simulated=simulated)
-    audit = AuditLog(store)
-    gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
-    catalog = AdapterCatalog(registry, gateway, store=store)
-    authority = DelegationAuthority(store)
+    # One trust root (Q2): service mode approves only by signed
+    # envelope from an enrolled principal; reference mode is simulated.
+    kernel = Kernel(store, simulated=simulated)
+    # Embedded adapters activate only from the verified signed
+    # bootstrap set (Q6); fresh state = labelled simulated local init.
+    bootstrap_components, bootstrap_mode = ensure_bootstrap(kernel)
+    registry = kernel.registry
+    approvals = kernel.approvals
+    audit = kernel.audit
+    gateway = kernel.gateway
+    catalog = AdapterCatalog(
+        registry, gateway, store=store,
+        bootstrap_components=bootstrap_components, simulated=simulated)
+    authority = kernel.authority
     human_tasks = HumanTaskService(store)
     owner = Identity(id="vooo", kind="user")
     approver = Identity(id="human-approver", kind="human")
     actor = Identity(id="uao.orchestrator", kind="agent")
+    # Kernel-side orchestrator for the workflow adapter handler and
+    # the in-process reference system.  Client processes (service,
+    # workers, plan-demo) build their own Orchestrator over a
+    # KernelClient to the kernel subprocess instead.
+    from .kernel_host import HostedSystem, InProcessKernelClient
+    import warnings as _warnings
+    _host = HostedSystem(
+        "universal-service" if not simulated else "universal-reference",
+        kernel, None, store, bootstrap_mode)
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        _in_process_client = InProcessKernelClient(_host)
     orchestrator = Orchestrator(
+        kernel_client=_in_process_client,
         registry=registry,
-        gateway=gateway,
         catalog=catalog,
-        authority=authority,
-        approvals=approvals,
         owner=owner,
         actor=actor,
         approver=approver,
@@ -186,13 +208,18 @@ def build_universal_system(
     def model_transport(arguments: dict[str, Any]) -> dict[str, Any]:
         return {"text": f"summary: {arguments.get('prompt', '')[:80]}"}
 
-    def write_note(arguments: dict[str, Any]) -> dict[str, Any]:
-        note_id = str(arguments.get("note_id", "note-1"))
+    def write_note(arguments: dict[str, Any], *,
+                   resource: str | None = None) -> dict[str, Any]:
+        # Touch exactly the authorised resource (R7).
+        note_id = resource.split("/", 1)[1] if resource else str(
+            arguments.get("note_id", "note-1"))
         shared["notes"][note_id] = str(arguments.get("text", ""))
         return {"note_id": note_id, "written": True}
 
-    def delete_note(arguments: dict[str, Any]) -> dict[str, Any]:
-        note_id = str(arguments.get("note_id", "note-1"))
+    def delete_note(arguments: dict[str, Any], *,
+                    resource: str | None = None) -> dict[str, Any]:
+        note_id = resource.split("/", 1)[1] if resource else str(
+            arguments.get("note_id", "note-1"))
         return {"note_id": note_id, "rolled_back": shared["notes"].pop(note_id, None) is not None}
 
     registrations = [
@@ -220,7 +247,8 @@ def build_universal_system(
             AdapterSpec(component_id="uao.notes-writer2", kind="tool", name="Notes Writer",
                         operation_id="write_note", capability="notes.write",
                         side_effect=SideEffect.REVERSIBLE_WRITE,
-                        approval_required=True, reversible=True),
+                        approval_required=True, reversible=True,
+                        resource_template="notes/{note_id}"),
             write_note,
             compensate=delete_note,
         ),
@@ -228,7 +256,8 @@ def build_universal_system(
             AdapterSpec(component_id="uao.notes-writer2", kind="tool", name="Notes Writer",
                         operation_id="rollback_note", capability="notes.rollback",
                         side_effect=SideEffect.REVERSIBLE_WRITE,
-                        approval_required=True, reversible=True),
+                        approval_required=True, reversible=True,
+                        resource_template="notes/{note_id}"),
             delete_note,
         ),
         SubprocessAdapter(
@@ -277,6 +306,10 @@ def build_universal_system(
                     name="Example Ops Company", operation_id=operation_id,
                     capability=f"human.{operation_id}",
                     side_effect=side_effect,
+                    resource_template=(
+                        "human/{assignee}"
+                        if operation_id in {"assign_task", "check_task"}
+                        else "human/{actor}"),
                     # Assigning work to a human/company needs approval;
                     # the assignee accepting/completing their own task
                     # is authorized by assignment + signed identity, not
@@ -321,8 +354,10 @@ def build_universal_system(
         approver=approver,
         actor=actor,
         store=store,
+        kernel=kernel,
         http_server=server,
         shared=shared,
+        bootstrap_mode=bootstrap_mode,
     )
 
 
@@ -377,6 +412,98 @@ def acceptance_plan(plan_id: str = "acceptance-plan") -> Plan:
 
 
 def run_acceptance(state_path: str | Path | None = None) -> dict[str, Any]:
+    """Full scenario through a kernel subprocess (Q5).
+
+    The orchestrator here is a client: handlers/adapters live in the
+    kernel process (universal-reference profile, simulated approval
+    labelled).  UAO_IN_PROCESS_KERNEL=1 is the warned dev fallback.
+    """
+    from .kernel.client import in_process_kernel_requested
+    if in_process_kernel_requested():
+        result = _run_acceptance_in_process(state_path)
+        result["kernel_mode"] = "in_process"
+        return result
+    import tempfile
+    from .kernel.client import connect_or_launch_kernel
+    from .orchestrator import client_orchestrator
+
+    tmp: tempfile.TemporaryDirectory | None = None
+    if state_path is None:
+        tmp = tempfile.TemporaryDirectory(prefix="uao-acceptance-")
+        state_path = str(Path(tmp.name) / "state.db")
+    kernel_process = connect_or_launch_kernel(
+        state_path, profile="universal-reference")
+    try:
+        client = kernel_process.client
+        orchestrator = client_orchestrator(client, simulated=True)
+        plan = acceptance_plan()
+        orchestrator.submit(plan)
+        first = orchestrator.run(plan.id)
+        human_task_id = ""
+        for task in first["tasks"]:
+            if task["task_id"] == "company":
+                human_task_id = task["human_task_id"]
+        company_plan = Plan(
+            id="company-response",
+            goal="company accepts and completes with evidence",
+            max_parallel=1,
+            tasks=(
+                PlanTask(
+                    id="accept", capability="human.accept_task",
+                    arguments={"human_task_id": human_task_id,
+                               "actor": "company.example-ops"},
+                    resource="human/company-review"),
+                PlanTask(
+                    id="complete", capability="human.complete_task",
+                    arguments={
+                        "human_task_id": human_task_id,
+                        "actor": "company.example-ops",
+                        "evidence": {"report_ref": "evidence://company-review-1",
+                                     "decision": "approved"}},
+                    depends_on=("accept",),
+                    resource="human/company-review"),
+            ),
+        )
+        orchestrator.submit(company_plan)
+        previous_actor = orchestrator.actor
+        orchestrator.actor = Identity(id="company.example-ops", kind="company")
+        try:
+            company_status = orchestrator.run(company_plan.id)
+        finally:
+            orchestrator.actor = previous_actor
+        final = orchestrator.run(plan.id)
+        catalog = client.call("catalog", {})
+        status = client.status()
+        notes: dict[str, Any] = {}
+        for task in final["tasks"]:
+            if task["task_id"] == "final-note" and task.get("result"):
+                notes["acceptance"] = task["result"]
+        return {
+            "kind": "uao_acceptance_scenario",
+            "kernel_mode": "process",
+            "bootstrap_mode": catalog["bootstrap_mode"],
+            "first_run_status": first["status"],
+            "company_status": company_status["status"],
+            "final_status": final["status"],
+            "tasks": final["tasks"],
+            "counts": catalog["counts"],
+            "catalog": catalog["catalog_counts"],
+            "audit_events": status["audit_events"],
+            "audit_chain_valid": status["audit_chain_valid"],
+            "http_calls": (status.get("shared") or {}).get("http_calls"),
+            "notes": (status.get("shared") or {}).get("notes") or notes,
+            "message_ar": (
+                "خطة واحدة نسّقت شركة وأداة برمجة ووكيلًا ونموذجًا وخدمة HTTP "
+                "وخوارزمية ومكتبة ومصدر بيانات وworkflow عبر نواة عملية "
+                "مستقلة وعميل موقّع."),
+        }
+    finally:
+        kernel_process.close()
+        if tmp is not None:
+            tmp.cleanup()
+
+
+def _run_acceptance_in_process(state_path: str | Path | None = None) -> dict[str, Any]:
     """Full scenario: plan waits on the company task, evidence completes it."""
     system = build_universal_system(state_path)
     try:
@@ -459,3 +586,27 @@ def format_acceptance_ar(report: dict[str, Any]) -> str:
     )
     lines.append(f"- {report['message_ar']}")
     return "\n".join(lines)
+
+
+def in_process_service_client(state_path: str | Path | None) -> Any:
+    """UAO_IN_PROCESS_KERNEL=1 fallback client (warned, dev/test only).
+
+    Returns an object with .client (in-process dispatch) and .close().
+    Production service/worker paths use a kernel subprocess instead.
+    """
+    import warnings as _warnings
+    from .kernel_host import InProcessKernelClient
+
+    system = build_universal_system(state_path, mode="service")
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        client = InProcessKernelClient.from_system(
+            system, profile="universal-service")
+
+    class _Holder:
+        pass
+
+    holder = _Holder()
+    holder.client = client
+    holder.close = system.close
+    return holder

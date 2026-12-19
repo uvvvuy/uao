@@ -618,6 +618,39 @@ def semantic_manifest_errors(data: dict[str, Any]) -> list[str]:
             errors.append(
                 f"$.operations[{index}].approval: {side_effect} requires dual-human approval"
             )
+        # Resource binding (R7/R18): a writing operation must declare
+        # the resource_template the kernel derives its resource from;
+        # effect_class must agree with side_effect.
+        resource_template = str(operation.get("resource_template") or "")
+        effect_class = str(operation.get("effect_class") or "")
+        if side_effect and side_effect != "read_only" \
+                and not resource_template.strip():
+            errors.append(
+                f"$.operations[{index}].resource_template: non-read "
+                "operations require a resource_template")
+        if resource_template and ("*" in resource_template
+                                  or "\\" in resource_template
+                                  or ".." in resource_template.split("/")):
+            errors.append(
+                f"$.operations[{index}].resource_template: must derive "
+                "a concrete resource (no *, .. or backslash)")
+        if effect_class:
+            if effect_class not in {
+                    "read", "idempotent_keyed", "non_idempotent",
+                    "compensable", "irreversible", "physical"}:
+                errors.append(
+                    f"$.operations[{index}].effect_class: unknown "
+                    f"effect_class {effect_class!r}")
+            elif (effect_class == "read") != (side_effect == "read_only"):
+                errors.append(
+                    f"$.operations[{index}].effect_class: "
+                    f"effect_class={effect_class!r} contradicts "
+                    f"side_effect={side_effect!r}")
+            elif effect_class == "physical" \
+                    and not operation.get("safety_envelope"):
+                errors.append(
+                    f"$.operations[{index}].safety_envelope: physical "
+                    "operations require a safety_envelope")
         if reversibility == "irreversible" and side_effect == "write_reversible":
             errors.append(
                 f"$.operations[{index}].reversibility: write_reversible cannot be irreversible"
@@ -777,6 +810,15 @@ def component_from_manifest(
                 str(value)
                 for value in _as_list(_as_dict(item.get("permissions")).get("data_classes"))
             ),
+            resource_template=str(item.get("resource_template") or ""),
+            effect_class=str(item.get("effect_class") or ""),
+            outcome_probe=str(item.get("outcome_probe") or ""),
+            input_schema=item.get("input_schema")
+            if isinstance(item.get("input_schema"), dict) else None,
+            output_schema=item.get("output_schema")
+            if isinstance(item.get("output_schema"), dict) else None,
+            safety_envelope=item.get("safety_envelope")
+            if isinstance(item.get("safety_envelope"), dict) else {},
         )
         for item in data["operations"]
     )
@@ -983,6 +1025,7 @@ class _SignedActor:
     identity_id: str
     kind: str
     envelope: dict[str, Any]
+    controller: str = ""
 
 
 def _stage_actor_ids(component: Component, target: str) -> list[str]:
@@ -1068,9 +1111,19 @@ class InboxPipeline:
         if not isinstance(envelope, dict):
             raise ValidationError(f"{role} envelope must be an object")
         try:
-            payload = self.keyring.verify(
+            verified = self.keyring.verify(
                 envelope, purpose=str(rule["purpose"]), consume_nonce=False
-            )
+            ) if not hasattr(self.keyring, "records") else None
+            if verified is None:
+                # PrincipalRegistry: unknown signer is refused before
+                # the nonce is touched (R9).
+                record, payload = self.keyring.verify(
+                    envelope, purpose=str(rule["purpose"]),
+                    consume_nonce=False)
+                controller = record.controller
+            else:
+                payload = verified
+                controller = ""
         except IdentityError as exc:
             raise ValidationError(
                 f"{role} signed envelope rejected: {exc}"
@@ -1108,7 +1161,7 @@ class InboxPipeline:
                     f"{role} identity kind {actor.kind!r} does not match "
                     f"the registered signer kind {signer_kind!r}"
                 )
-        return _SignedActor(signer_id, signer_kind, envelope)
+        return _SignedActor(signer_id, signer_kind, envelope, controller)
 
     def _check_sod(
         self, component: Component, stage: str, signed: _SignedActor,
@@ -1134,6 +1187,17 @@ class InboxPipeline:
                     f"separation of duties: {stage} signer "
                     f"{signed.identity_id!r} must differ from the {party}"
                 )
+            # Controllers, not just ids (Q2): a signer under the same
+            # controller as a prior party is not independent.
+            if signed.controller and hasattr(self.keyring, "records"):
+                for other_id in parties.get(party, set()):
+                    record = self.keyring.records.get(other_id)
+                    if record is not None \
+                            and record.controller == signed.controller:
+                        raise ValidationError(
+                            f"separation of duties: {stage} signer "
+                            f"{signed.identity_id!r} shares controller "
+                            f"{signed.controller!r} with the {party}")
 
     def _is_high_risk(self, component: Component) -> bool:
         risk = str(component.manifest.get("risk_class") or "")
@@ -1236,6 +1300,7 @@ class InboxPipeline:
                     if isinstance(r, dict) and r.get("selector_pattern")
                 ),
                 "data_classes": tuple(str(x) for x in _as_list(permissions.get("data_classes"))),
+                "resource_template": str(raw.get("resource_template") or ""),
             }
             actual = {
                 "side_effect": operation.side_effect,
@@ -1245,6 +1310,7 @@ class InboxPipeline:
                 "scopes": operation.required_scopes,
                 "resources": operation.resource_patterns,
                 "data_classes": operation.data_classes,
+                "resource_template": operation.resource_template,
             }
             if actual != expected:
                 errors.append(

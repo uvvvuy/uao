@@ -418,6 +418,9 @@ def _operation(op_id: str, name: str, *, write: bool) -> dict[str, Any]:
             "idempotency_key_required": True,
             "reversibility": "reversible",
             "approval": "human_required",
+            # Draft template: a human reviewer must bind the real
+            # resource argument before approval (R7).
+            "resource_template": "resources/{resource_id}",
         })
     else:
         base.update({

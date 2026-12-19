@@ -38,6 +38,66 @@ def call(base, method, path, identity=None, key=None, payload=None, headers=None
         return exc.code, exc.read().decode("utf-8")
 
 
+
+APPROVER_PRINCIPAL_KEY = b"approver-principal-key-distinct-from-api-key-0123"
+ADMIN_PRINCIPAL_KEY = b"admin-principal-key-fixture-0123456789abcdef"
+
+
+def enroll_approver(state_path: str) -> None:
+    """Enroll admin + approver-1 in the kernel registry (Q2/R11).
+
+    The approver's principal key is distinct from its API identity
+    key; the service verifies envelopes against this enrollment and
+    never derives a principal from the API key.
+    """
+    from uao.canonical import digest
+    from uao.kernel import Kernel
+    from uao.kernel.principals import PrincipalRegistry
+    from uao.models import Identity
+    from uao.storage import SQLiteStore
+
+    store = SQLiteStore(state_path)
+    try:
+        kernel = Kernel(store)
+        if kernel.principals.get("approver-1") is not None:
+            return
+        kernel.enroll_first_admin(
+            "admin-1", controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY)
+        signer = PrincipalRegistry()
+        signer.register(Identity(id="admin-1", kind="human"),
+                        controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY)
+        envelope = signer.sign(
+            "admin-1", purpose="principal_enroll",
+            payload={"principal_id": "approver-1", "kind": "human",
+                     "controller": "approver-1",
+                     "key_fingerprint": digest(
+                         {"key": APPROVER_PRINCIPAL_KEY.hex()})})
+        kernel.enroll_principal(
+            envelope=envelope, principal_id="approver-1", kind="human",
+            controller="approver-1", key_bytes=APPROVER_PRINCIPAL_KEY,
+            roles=frozenset({"approver"}))
+        # Q6: embedded components activate only from a bootstrap
+        # document signed by the enrolled owner+approver (distinct
+        # controllers); sign it beside the state like `uao bootstrap sign`.
+        import json as _json
+        from pathlib import Path as _Path
+        from uao.kernel.bootstrap import (
+            load_bootstrap_document, sign_bootstrap_payload)
+        _doc = load_bootstrap_document()
+        _payload = _doc["payload"]
+        _signed = {"payload": _payload, "signatures": [
+            sign_bootstrap_payload(
+                _payload, signer_id="admin-1", signer_kind="human",
+                key_bytes=ADMIN_PRINCIPAL_KEY, role="owner"),
+            sign_bootstrap_payload(
+                _payload, signer_id="approver-1", signer_kind="human",
+                key_bytes=APPROVER_PRINCIPAL_KEY, role="approver")]}
+        _Path(str(state_path) + ".bootstrap.json").write_text(
+            _json.dumps(_signed), encoding="utf-8")
+    finally:
+        store.close()
+
+
 class ServiceWorkersTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -69,6 +129,7 @@ class ServiceWorkersTest(unittest.TestCase):
                 ),
             },
         )
+        enroll_approver(self.state)
         self.service = UaoService(config)
         self.server = make_server(self.service)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -162,7 +223,6 @@ class ServiceWorkersTest(unittest.TestCase):
 
         # C1: no auto-approver in service mode.  The worker run waits
         # for a signed human approval; approve, then resume sync.
-        import hashlib
         from uao.kernel.principals import PrincipalRegistry
         from uao.models import Identity
         for _round in range(5):
@@ -176,7 +236,7 @@ class ServiceWorkersTest(unittest.TestCase):
             registry.register(
                 Identity(id="approver-1", kind="human"),
                 controller="approver-1",
-                key_bytes=hashlib.sha256(self.keys["approver-1"]).digest())
+                key_bytes=APPROVER_PRINCIPAL_KEY)
             for approval in pending:
                 envelope = registry.sign(
                     "approver-1", purpose="approval",

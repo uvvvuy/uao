@@ -13,6 +13,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tests._support import simulated_kernel_client
 from uao.adapters import (
     AdapterCatalog,
     AdapterSpec,
@@ -56,16 +57,12 @@ def make_system(store=None):
     registry = CapabilityRegistry(store)
     approvals = ApprovalStore(store, simulated=True)
     audit = AuditLog(store)
-    gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
-    catalog = AdapterCatalog(registry, gateway, store=store)
     authority = DelegationAuthority(store)
+    gateway = ToolGateway(registry, approvals=approvals, audit=audit,
+                          store=store, authority=authority)
+    catalog = AdapterCatalog(registry, gateway, store=store, simulated=True)
     orchestrator = Orchestrator(
-        registry=registry,
-        gateway=gateway,
-        catalog=catalog,
-        authority=authority,
-        approvals=approvals,
-        owner=Identity(id="owner", kind="user"),
+        kernel_client=simulated_kernel_client(registry=registry, gateway=gateway, catalog=catalog, authority=authority, approvals=approvals, audit=audit, store=store), registry=registry, catalog=catalog, owner=Identity(id="owner", kind="user"),
         actor=Identity(id="orchestrator", kind="agent"),
         approver=Identity(id="approver", kind="human"),
         # Explicit external-approval simulation: approver identity alone
@@ -201,19 +198,46 @@ class IdentityTests(unittest.TestCase):
                 approver = Identity(id="human-1", kind="human")
                 keyring.create(requester)
                 keyring.create(approver)
-                approvals = ApprovalStore(store, simulated=True)
+                # Q1/Q2: production approval is an envelope verified
+                # against the kernel's enrolled principals only; a
+                # caller-supplied keyring is never the trust root.
+                from uao.canonical import digest
+                from uao.errors import ApprovalError
+                from uao.kernel import Kernel
+                from uao.kernel.principals import PrincipalRegistry
+                kernel = Kernel(store)
+                admin_key = b"admin-key-fixture-0123456789abcdef0123"
+                human_key = b"human-key-fixture-0123456789abcdef0123"
+                kernel.enroll_first_admin(
+                    "admin-1", controller="admin-1", key_bytes=admin_key)
+                signer = PrincipalRegistry()
+                signer.register(Identity(id="admin-1", kind="human"),
+                                controller="admin-1", key_bytes=admin_key)
+                kernel.enroll_principal(
+                    envelope=signer.sign(
+                        "admin-1", purpose="principal_enroll",
+                        payload={"principal_id": "human-1", "kind": "human",
+                                 "controller": "human-1",
+                                 "key_fingerprint": digest(
+                                     {"key": human_key.hex()})}),
+                    principal_id="human-1", kind="human",
+                    controller="human-1", key_bytes=human_key)
+                approvals = kernel.approvals
                 approval = approvals.request(
                     action_digest="sha256:abc", requested_by="agent-1", summary="write"
                 )
-                envelope = keyring.sign(
-                    signer=approver,
-                    purpose="approval",
+                envelope = kernel.principals.sign(
+                    "human-1", purpose="approval",
                     payload={"approval_id": approval.id, "action_digest": "sha256:abc"},
                 )
-                approved = approvals.approve_signed(
-                    approval.id, keyring=keyring, envelope=envelope
-                )
+                approved = approvals.approve(approval.id, envelope=envelope)
                 self.assertEqual(approved.approver, "human-1")
+                # Replay of the same envelope is refused (nonce).
+                approval2 = approvals.request(
+                    action_digest="sha256:abc", requested_by="agent-1",
+                    summary="write again")
+                with self.assertRaises(ApprovalError):
+                    approvals.approve(approval2.id, envelope=envelope)
                 with self.assertRaises(IdentityError):  # replay nonce
                     keyring.verify(envelope, purpose="approval")
                 self_env = keyring.sign(
@@ -458,7 +482,8 @@ class ConnectorTests(unittest.TestCase):
                 spec("webhook.out", "webhook.send", kind="service",
                      operation_id="send",
                      side_effect=SideEffect.EXTERNAL_WRITE,
-                     approval_required=True),
+                     approval_required=True,
+                     resource_template="webhooks/{event_id}"),
                 server.base + "/hook",
                 allowed_origins=frozenset({server.base}),
                 secret_provider=lambda: secret,
@@ -503,7 +528,11 @@ class ConnectorTests(unittest.TestCase):
                          operation_id=operation_id,
                          side_effect=(SideEffect.READ_ONLY if operation_id == "check_task"
                                       else SideEffect.EXTERNAL_WRITE),
-                         approval_required=operation_id != "check_task"),
+                         approval_required=operation_id != "check_task",
+                         resource_template=(
+                             "human/{actor}"
+                             if operation_id == "complete_task"
+                             else "human/{assignee}")),
                     base,
                     allowed_origins=frozenset({base}),
                     allow_private=True,
@@ -597,7 +626,7 @@ class PlannerOpsTests(unittest.TestCase):
                 restore_state(backup, restored)
             health = health_report(restored)
             self.assertTrue(health["healthy"])
-            self.assertEqual(health["schema_version"], 3)
+            self.assertEqual(health["schema_version"], 4)
             report = gate_report(
                 state_path=restored, test_count=100,
                 benchmark={"totals": {"failures": 0, "successes": 5, "tasks": 5}},

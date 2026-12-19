@@ -291,6 +291,29 @@ class Operation:
                 SideEffect.IRREVERSIBLE: "irreversible",
             }[self.side_effect]
             object.__setattr__(self, "effect_class", derived)
+        # Effect classification is not self-declared decoration (R18):
+        # effect_class="read" makes every handler failure "known", so it
+        # must agree with side_effect in both directions.
+        if (self.effect_class == "read") != (
+                self.side_effect is SideEffect.READ_ONLY):
+            raise ValidationError(
+                f"effect_class={self.effect_class!r} contradicts "
+                f"side_effect={self.side_effect.value!r}")
+        # The resource touched must be the resource authorised (R7):
+        # a non-read operation without a resource_template would fall
+        # back to a caller-supplied resource string.  Refuse it here,
+        # which also refuses it at registry enable and inbox test.
+        if self.effect_class != "read" and not self.resource_template.strip():
+            raise ValidationError(
+                "non-read operations require a resource_template; "
+                "a caller-supplied resource is never accepted for writes")
+        if self.resource_template and (
+                "*" in self.resource_template
+                or "\\" in self.resource_template
+                or ".." in self.resource_template.split("/")):
+            raise ValidationError(
+                "resource_template must derive a concrete resource "
+                "(no *, .. or backslash)")
 
     @property
     def key(self) -> str:

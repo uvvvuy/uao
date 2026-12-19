@@ -698,6 +698,19 @@ class IdentityKeyring:
             self.keys[identity.id] = key
         return key
 
+    def load_signing_key(self, identity: Identity, key_bytes: bytes) -> IdentityKey:
+        """Signing-side only: load a key to *produce* envelopes.
+
+        Loading a signing key registers nothing anywhere and grants
+        no authority; verification always happens against the
+        kernel's enrolled principals (Q2/R9).
+        """
+        return self.import_key(identity, key_bytes)
+
+    def export_key_bytes(self, identity_id: str) -> bytes:
+        """Kernel-internal: raw key for wrapped persistence only."""
+        return bytes(self._get(identity_id)._key)
+
     def export_key_for_vault(self, identity_id: str) -> str:
         """Trusted bootstrap only: store this in the vault, never in a manifest."""
         key = self._get(identity_id)
@@ -712,7 +725,7 @@ class IdentityKeyring:
     def _get(self, identity_id: str) -> IdentityKey:
         key = self.keys.get(identity_id)
         if key is None:
-            raise IdentityError(f"unknown identity key: {identity_id}")
+            raise IdentityError(f"unknown principal: {identity_id}")
         return key
 
     def sign(

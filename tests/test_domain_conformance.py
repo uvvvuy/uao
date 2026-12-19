@@ -7,6 +7,7 @@ import hashlib
 import unittest
 from pathlib import Path
 
+from tests._support import simulated_kernel_client
 from uao.adapters import AdapterCatalog
 from uao.conformance import ConformanceSubject, guard_operation, run_conformance
 from uao.domain_packs import (
@@ -207,6 +208,8 @@ class ConformanceTests(unittest.TestCase):
             probe_arguments=lambda key: {"entry_id": "e1", "idempotency_key": key},
             compensation_arguments={"entry_id": "e1"},
             effect_counter=lambda: len(rig.entries),
+            resource_reader=lambda resource: rig.entries.get(
+                resource.rsplit("/", 1)[-1]),
             secret_arguments={"entry_id": "e2", "text": "canary-7f3a9-secret-value"},
             secret_canary="canary-7f3a9-secret-value",
             **overrides,
@@ -221,6 +224,7 @@ class ConformanceTests(unittest.TestCase):
         self.assertEqual(report.check("timeout_after_send_unknown").status, "pass")
         self.assertEqual(report.check("outcome_probe_honest").status, "pass")
         self.assertEqual(report.check("compensation_reverses_effect").status, "pass")
+        self.assertEqual(report.check("resource_binding").status, "pass")
         self.assertEqual(report.check("no_secrets_in_output_or_errors").status, "pass")
         # Honest skips, not silent passes.
         self.assertEqual(report.check("idempotent_replay_no_duplicate").status, "skipped")
@@ -241,6 +245,8 @@ class ConformanceTests(unittest.TestCase):
             probe_arguments=lambda key: {"device_id": "cf-1", "idempotency_key": key},
             compensation_arguments={"device_id": "cf-1", "target_rpm": 0},
             effect_counter=lambda: len(rig.running),
+            resource_reader=lambda resource: rig.running.get(
+                resource.rsplit("/", 1)[-1]),
         )
         report = run_conformance(subject)
         self.assertTrue(report.ok, report.to_record())
@@ -277,6 +283,8 @@ class ConformanceTests(unittest.TestCase):
                 "collection": "notes", "record_id": "r1", "idempotency_key": key
             },
             effect_counter=lambda: len(applied),
+            resource_reader=lambda resource: records.get(
+                resource.rsplit("/", 1)[-1]),
         )
         report = run_conformance(subject)
         self.assertTrue(report.ok, report.to_record())
@@ -354,6 +362,8 @@ class ConformanceTests(unittest.TestCase):
             probe_arguments=lambda key: {"device_id": "cf-1", "idempotency_key": key},
             compensation_arguments={"device_id": "cf-1", "target_rpm": 0},
             effect_counter=lambda: len(rig.running),
+            resource_reader=lambda resource: rig.running.get(
+                resource.rsplit("/", 1)[-1]),
         )
         report = run_conformance(subject)
         self.assertEqual(
@@ -372,13 +382,12 @@ class NewDomainNoKernelChangeTests(unittest.TestCase):
         registry = CapabilityRegistry()
         approvals = ApprovalStore(simulated=True)
         audit = AuditLog()
-        gateway = ToolGateway(registry, approvals=approvals, audit=audit)
-        catalog = AdapterCatalog(registry, gateway)
         authority = DelegationAuthority()
+        gateway = ToolGateway(registry, approvals=approvals, audit=audit,
+                              authority=authority)
+        catalog = AdapterCatalog(registry, gateway, simulated=True)
         orchestrator = Orchestrator(
-            registry=registry, gateway=gateway, catalog=catalog,
-            authority=authority, approvals=approvals,
-            owner=Identity(id="researcher", kind="user"),
+            kernel_client=simulated_kernel_client(registry=registry, gateway=gateway, catalog=catalog, authority=authority, approvals=approvals, audit=audit), registry=registry, catalog=catalog, owner=Identity(id="researcher", kind="user"),
             actor=Identity(id="lab-orchestrator", kind="agent"),
             approval_provider=lambda _op, _digest: Identity(
                 id="researcher-approver", kind="human"

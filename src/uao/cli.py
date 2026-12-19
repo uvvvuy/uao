@@ -1,4 +1,12 @@
-"""Command line interface for the UAO walking skeleton."""
+"""Command line interface for UAO.
+
+Writer commands (demo, plan-demo, inbox, approve, reconcile,
+capabilities, goal-review, principal enroll) are signed KernelClient
+calls to a kernel subprocess (Q5); this module imports no
+gateway/security/kernel core and never builds a kernel in-process
+except the warned UAO_IN_PROCESS_KERNEL=1 development fallback in
+demo/plan-demo/service/worker paths.
+"""
 
 from __future__ import annotations
 
@@ -14,9 +22,9 @@ from .benchmark import DEFAULT_ITERATIONS, format_benchmark_ar, run_benchmark
 from .canonical import scrub_text, scrub_value
 from .chaos import write_report_json
 from .models import Identity
-from .demo import build_demo_system, run_demo
+from .demo import run_demo
 from .errors import StorageError, UAOError
-from .inbox import InboxPipeline, discover_inbox, load_manifest, sign_inbox_envelope, validate_manifest
+from .inbox import discover_inbox, load_manifest, validate_manifest
 from .registry import CapabilityRegistry
 from .scale import format_scale_ar, run_scale_test
 from .scenarios import format_acceptance_ar, run_acceptance
@@ -70,13 +78,20 @@ def _read_identity_key_file(path: str) -> bytes:
     return key
 
 
-def _component_payload(component: Any, pipeline: InboxPipeline) -> dict[str, Any]:
-    status = pipeline.status(component.id, component.version)["components"][0]
-    return {
-        "valid": True,
-        "message_ar": f"تم الانتقال إلى حالة: {status['state_ar']}. {status['next_step_ar']}",
-        "component": status,
-    }
+def _kernel_for(state: str, profile: str = "bare") -> Any:
+    """Connect to the kernel owning this state, or launch one (Q5)."""
+    from .kernel.client import KernelProcess, connect_kernel, launch_kernel
+    existing = connect_kernel(state)
+    if existing is not None:
+        return KernelProcess(existing, None, existing.socket_path)
+    return launch_kernel(state, profile=profile)
+
+
+def _sign_envelope(actor: Identity, key_bytes: bytes, purpose: str,
+                   payload: dict[str, Any]) -> dict[str, Any]:
+    keyring = IdentityKeyring()
+    keyring.load_signing_key(actor, key_bytes)
+    return keyring.sign(signer=actor, purpose=purpose, payload=payload)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -90,6 +105,51 @@ def main(argv: list[str] | None = None) -> int:
     )
     status = sub.add_parser("status", help="show durable state without opening a writer")
     status.add_argument("--state", required=True, help="SQLite state path")
+
+    init = sub.add_parser(
+        "init", help="initialise state + kernel key + first admin (once)")
+    init.add_argument("--state", required=True, help="SQLite state path")
+    init.add_argument("--admin", required=True, help="first admin principal id")
+    init.add_argument("--controller", required=True,
+                      help="controller (human/org) of the first admin")
+    init.add_argument("--key-file", required=True,
+                      help="admin identity key file (0600, >=32 bytes)")
+    init.add_argument("--admin-kind", default="human",
+                      choices=("human", "user"))
+
+    principal = sub.add_parser(
+        "principal", help="enroll principals with a signed admin envelope")
+    principal_sub = principal.add_subparsers(
+        dest="principal_command", required=True)
+    enroll = principal_sub.add_parser("enroll", help="تسجيل فاعل بظرف مدير")
+    enroll.add_argument("--state", required=True)
+    enroll.add_argument("--id", dest="principal_id", required=True)
+    enroll.add_argument("--kind", default="human",
+                        choices=("human", "user", "agent", "system",
+                                 "team", "company"))
+    enroll.add_argument("--controller", required=True,
+                        help="controller set by the admin, not the principal")
+    enroll.add_argument("--key-file", required=True,
+                        help="new principal key file (0600, >=32 bytes)")
+    enroll.add_argument("--roles", default="",
+                        help="comma-separated roles, e.g. approver,inspector")
+    enroll.add_argument("--by", required=True, help="enrolled admin id")
+    enroll.add_argument("--by-key", required=True,
+                        help="admin key file (0600) signing the enrollment")
+    enroll.add_argument("--by-kind", default="human",
+                        choices=("human", "user"))
+
+    migrate = sub.add_parser(
+        "migrate", help="migrate state schema with explicit signed consent")
+    migrate.add_argument("--state", required=True)
+    migrate.add_argument("--sign-existing", action="store_true",
+                         help="sign existing authority rows (Q3)")
+    migrate.add_argument("--by", required=True, help="admin id consenting")
+    migrate.add_argument("--by-key", required=True,
+                         help="admin key file (0600) signing the migration")
+    migrate.add_argument("--by-kind", default="human",
+                         choices=("human", "user"))
+    migrate.add_argument("--from-version", type=int, default=3)
     sub.add_parser("list-capabilities", help="list demo components and quarantined inbox items")
     sub.add_parser("list-contracts", help="list the 13 UAO contract schemas")
 
@@ -419,31 +479,224 @@ def main(argv: list[str] | None = None) -> int:
         if name == "revoke-grant":
             item.add_argument("--grant-id", required=True)
 
+    approve_cmd = sub.add_parser(
+        "approve", help="اعتماد طلب موافقة بظرف بشري موقّع عبر النواة")
+    approve_cmd.add_argument("--state", required=True)
+    approve_cmd.add_argument("--approval-id", required=True)
+    approve_cmd.add_argument("--actor", required=True)
+    approve_cmd.add_argument("--actor-kind", default="human",
+                             choices=("user", "human"))
+    approve_cmd.add_argument("--key-file", required=True)
+
+    reconcile_cmd = sub.add_parser(
+        "reconcile", help="مصالحة حالة نتيجة مجهولة بشهادة بشرية موقّعة")
+    reconcile_cmd.add_argument("--state", required=True)
+    reconcile_cmd.add_argument("--case-id", required=True)
+    reconcile_cmd.add_argument("--resolution", required=True,
+                               choices=("succeeded", "failed"))
+    reconcile_cmd.add_argument("--actor", required=True)
+    reconcile_cmd.add_argument("--actor-kind", default="human",
+                               choices=("user", "human"))
+    reconcile_cmd.add_argument("--key-file", required=True)
+    reconcile_cmd.add_argument("--result-json",
+                               help="نتيجة مؤكدة JSON؛ تُربط بصمتها في الظرف")
+
+    bootstrap_cmd = sub.add_parser(
+        "bootstrap", help="توقيع مستند bootstrap بمالك ومعتمِد مسجلين")
+    bootstrap_sub = bootstrap_cmd.add_subparsers(
+        dest="bootstrap_command", required=True)
+    bootstrap_sign = bootstrap_sub.add_parser("sign")
+    bootstrap_sign.add_argument("--owner", required=True)
+    bootstrap_sign.add_argument("--owner-key", required=True)
+    bootstrap_sign.add_argument("--approver", required=True)
+    bootstrap_sign.add_argument("--approver-key", required=True)
+    bootstrap_sign.add_argument("--out", required=True,
+                                help="مسار المستند الموقّع (بجانب الحالة عادة)")
+
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "init":
+            # First-admin creation runs in a kernel subprocess; the
+            # CLI never builds a Kernel in its own process (Q5).
+            import subprocess as _subprocess
+            _read_identity_key_file(args.key_file)
+            proc = _subprocess.run(
+                [sys.executable, "-m", "uao.kernel.server",
+                 "--state", args.state, "--profile", "bare",
+                 "--socket", args.state + ".kernel.sock",
+                 "--init-admin", args.admin,
+                 "--init-controller", args.controller,
+                 "--init-key-file", args.key_file,
+                 "--init-kind", args.admin_kind],
+                capture_output=True, text=True, timeout=120)
+            if proc.returncode != 0:
+                raise UAOError(
+                    f"kernel init failed: {(proc.stderr or proc.stdout)[-1000:]}")
+            report = json.loads(proc.stdout.strip().splitlines()[-1])
+            report["message_ar"] = (
+                "أُنشئ أول مدير مرة واحدة؛ احفظ بصمته وبصمة مفتاح "
+                "النواة خارج الجهاز للتحقق لاحقًا")
+            _print(report)
+            return 0
+
+        if args.command == "principal":
+            from .canonical import digest as _digest
+            key_bytes = _read_identity_key_file(args.key_file)
+            admin_key = _read_identity_key_file(args.by_key)
+            envelope = _sign_envelope(
+                Identity(id=args.by, kind=args.by_kind), admin_key,
+                "principal_enroll",
+                {"principal_id": args.principal_id, "kind": args.kind,
+                 "controller": args.controller,
+                 "key_fingerprint": _digest({"key": key_bytes.hex()})})
+            kernel_process = _kernel_for(args.state, "bare")
+            try:
+                record = kernel_process.client.call("enroll", {
+                    "envelope": envelope,
+                    "principal_id": args.principal_id, "kind": args.kind,
+                    "controller": args.controller,
+                    "key_hex": key_bytes.hex(),
+                    "roles": [role.strip() for role in args.roles.split(",")
+                              if role.strip()]})
+            finally:
+                kernel_process.close()
+            _print({
+                "valid": True, "principal": record["principal"],
+                "kind": record["kind"], "controller": record["controller"],
+                "roles": record["roles"], "kernel_mode": "process",
+                "message_ar": "سُجّل الفاعل بظرف مدير موقّع عبر النواة",
+            })
+            return 0
+
+        if args.command == "approve":
+            kernel_process = _kernel_for(args.state, "bare")
+            try:
+                client = kernel_process.client
+                approval = next(
+                    (a for a in client.call("approvals", {})["approvals"]
+                     if a["id"] == args.approval_id), None)
+                if approval is None:
+                    raise UAOError(f"unknown approval: {args.approval_id}")
+                actor = Identity(id=args.actor, kind=args.actor_kind)
+                envelope = _sign_envelope(
+                    actor, _read_identity_key_file(args.key_file),
+                    "approval",
+                    {"approval_id": args.approval_id,
+                     "action_digest": approval["action_digest"]})
+                updated = client.approve(
+                    args.approval_id, envelope=envelope)["approval"]
+            finally:
+                kernel_process.close()
+            _print({"valid": True, "approval": updated,
+                    "kernel_mode": "process",
+                    "message_ar": "اعتُمد بظرف بشري موقّع عبر النواة"})
+            return 0
+
+        if args.command == "reconcile":
+            from .canonical import digest as _digest
+            kernel_process = _kernel_for(args.state, "bare")
+            try:
+                client = kernel_process.client
+                actor = Identity(id=args.actor, kind=args.actor_kind)
+                payload: dict[str, Any] = {
+                    "case_id": args.case_id,
+                    "resolution": args.resolution}
+                confirmed = None
+                if args.result_json:
+                    confirmed = json.loads(args.result_json)
+                    payload["result_digest"] = _digest(confirmed)
+                envelope = _sign_envelope(
+                    actor, _read_identity_key_file(args.key_file),
+                    "reconcile", payload)
+                result = client.reconcile(args.case_id, {
+                    "resolution": args.resolution,
+                    "evidence": {"kind": "human_attestation",
+                                 "envelope": envelope},
+                    "confirmed_result": confirmed})
+            finally:
+                kernel_process.close()
+            _print({"valid": True, **result, "kernel_mode": "process",
+                    "message_ar": "صُولحت الحالة بشهادة بشرية موقّعة"})
+            return 0
+
+        if args.command == "bootstrap":
+            from .kernel.bootstrap import (
+                load_bootstrap_document, sign_bootstrap_payload)
+            document = load_bootstrap_document()
+            payload = document["payload"]
+            signed = {"payload": payload, "signatures": [
+                sign_bootstrap_payload(
+                    payload, signer_id=args.owner, signer_kind="human",
+                    key_bytes=_read_identity_key_file(args.owner_key),
+                    role="owner"),
+                sign_bootstrap_payload(
+                    payload, signer_id=args.approver, signer_kind="human",
+                    key_bytes=_read_identity_key_file(args.approver_key),
+                    role="approver")]}
+            out_path = Path(args.out)
+            if out_path.is_symlink():
+                raise UAOError("refusing symlinked bootstrap output")
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(out_path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, json.dumps(signed, ensure_ascii=False).encode())
+            finally:
+                os.close(fd)
+            _print({"valid": True, "out": str(out_path),
+                    "owner": args.owner, "approver": args.approver,
+                    "components": payload["components"],
+                    "message_ar": "وُقّع bootstrap؛ النواة ستتحقق منه ضد الفاعلين المسجلين عند البدء وترفض المزوّر"})
+            return 0
+
+        if args.command == "migrate":
+            if not args.sign_existing:
+                raise UAOError(
+                    "migration requires --sign-existing (explicit consent "
+                    "to sign existing authority rows)")
+            admin_key = _read_identity_key_file(args.by_key)
+            signer = IdentityKeyring()
+            signer.load_signing_key(Identity(id=args.by, kind=args.by_kind), admin_key)
+            envelope = signer.sign(
+                signer=Identity(id=args.by, kind=args.by_kind),
+                purpose="migrate_sign_existing",
+                payload={"from_version": args.from_version, "to_version": 4})
+            with SQLiteStore(
+                    args.state, migrate_sign_existing_by=args.by,
+                    migration_envelope=envelope,
+                    migration_admin_key=admin_key) as store:
+                _print({
+                    "valid": True, "schema_version": 4,
+                    "signed_by": args.by,
+                    "kernel_key_fingerprint": store.kernel_key_fingerprint,
+                    "message_ar": (
+                        "رُحّلت الحالة ووُقّعت صفوف السلطة القائمة "
+                        "بموافقة المدير الصريحة وسُجّل ذلك في التدقيق"),
+                })
+            return 0
+
         if args.command == "demo":
             report = run_demo(args.state)
             _print(report)
             return 0 if report.get("ok") is True and report.get("audit_chain_valid") is True else 1
 
         if args.command == "capabilities":
-            from .scenarios import build_universal_system
-
-            system = build_universal_system(args.state, mode="service")
+            kernel_process = _kernel_for(args.state, "universal-service")
             try:
+                catalog = kernel_process.client.call("catalog", {})
                 payload = {
-                    "counts": system.registry.counts(),
-                    "catalog": system.catalog.counts(),
-                    "components": system.registry.list_components(),
+                    "counts": catalog["counts"],
+                    "catalog": catalog["catalog_counts"],
+                    "components": catalog["component_list"],
+                    "kernel_mode": "process",
+                    "bootstrap_mode": catalog["bootstrap_mode"],
                     "message_ar": (
                         "هذه القدرات المرتبطة محليًا. أي قدرة جديدة تحتاج واجهة "
                         "وصول وصلاحية وبيانات واعتمادًا قبل تفعيلها؛ لا شيء يعمل "
-                        "بلا ربط حقيقي."
-                    ),
+                        "بلا ربط حقيقي."),
                 }
             finally:
-                system.close()
+                kernel_process.close()
             if args.json:
                 _print(payload)
             else:
@@ -578,53 +831,71 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "scan-inbox":
             if args.state:
-                with SQLiteStore(args.state) as store:
-                    registry = CapabilityRegistry(store)
-                    pipeline = InboxPipeline(registry)
-                    reports = pipeline.scan(Path(args.inbox), submitted_by=args.submitted_by)
-                    payload = {
-                        "reports": [report.__dict__ for report in reports],
-                        "counts": registry.counts(),
-                        "inbox": pipeline.status(),
-                        "message_ar": "تم اكتشاف القدرات الصالحة وحجرها فقط؛ لم يُنفَّذ أو يُفعَّل أي شيء.",
-                    }
-            else:
-                registry = CapabilityRegistry()
-                reports = discover_inbox(
-                    Path(args.inbox), registry, submitted_by=args.submitted_by
-                )
+                kernel_process = _kernel_for(args.state, "bare")
+                try:
+                    result = kernel_process.client.call("inbox_scan", {
+                        "inbox": str(Path(args.inbox)),
+                        "submitted_by": args.submitted_by})
+                finally:
+                    kernel_process.close()
+                reports = result["reports"]
                 payload = {
-                    "reports": [report.__dict__ for report in reports],
-                    "counts": registry.counts(),
-                    "components": registry.list_components(),
+                    "reports": reports,
+                    "counts": result["counts"],
+                    "inbox": result["inbox"],
+                    "kernel_mode": "process",
                     "message_ar": "تم اكتشاف القدرات الصالحة وحجرها فقط؛ لم يُنفَّذ أو يُفعَّل أي شيء.",
                 }
+                _print(payload)
+                return 0 if reports and all(r["valid"] for r in reports) else 1
+            registry = CapabilityRegistry()
+            reports = discover_inbox(
+                Path(args.inbox), registry, submitted_by=args.submitted_by)
+            payload = {
+                "reports": [report.__dict__ for report in reports],
+                "counts": registry.counts(),
+                "components": registry.list_components(),
+                "message_ar": "تم اكتشاف القدرات الصالحة وحجرها فقط؛ لم يُنفَّذ أو يُفعَّل أي شيء.",
+            }
             _print(payload)
             return 0 if reports and all(r.valid for r in reports) else 1
 
         if args.command == "list-capabilities":
-            system = build_demo_system()
-            reports = discover_inbox(DEFAULT_INBOX, system.registry)
-            _print(
-                {
-                    "counts": system.registry.counts(),
-                    "components": system.registry.list_components(),
-                    "inbox_reports": [report.__dict__ for report in reports],
-                }
-            )
-            return 0 if all(report.valid for report in reports) else 1
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix="uao-list-") as tmp:
+                kernel_process = _kernel_for(
+                    str(Path(tmp) / "state.db"), "demo")
+                try:
+                    client = kernel_process.client
+                    scan = client.call("inbox_scan", {
+                        "inbox": str(DEFAULT_INBOX),
+                        "submitted_by": "inbox"})
+                    catalog = client.call("catalog", {})
+                finally:
+                    kernel_process.close()
+            _print({
+                "counts": catalog["counts"],
+                "components": catalog["component_list"],
+                "inbox_reports": scan["reports"],
+                "kernel_mode": "process",
+            })
+            return 0 if all(r["valid"] for r in scan["reports"]) else 1
 
         if args.command == "goal-review":
-            from .scenarios import build_universal_system
-
+            from .catalog import catalog_view, registry_replica
             data = json.loads(Path(args.path).read_text(encoding="utf-8"))
-            system = build_universal_system(args.state, mode="service")
+            kernel_process = _kernel_for(args.state, "universal-service")
             try:
-                compiled = GoalPlanner(system.catalog).compile(GoalSpec.from_record(data))
-                _print(compiled.review)
+                client = kernel_process.client
+                catalog_payload = client.call("catalog", {})
+                registry = registry_replica(catalog_payload)
+                catalog = catalog_view(client, catalog_payload, registry)
+                compiled = GoalPlanner(catalog).compile(
+                    GoalSpec.from_record(data))
+                _print({**compiled.review, "kernel_mode": "process"})
                 return 0 if compiled.review["executable"] else 1
             finally:
-                system.close()
+                kernel_process.close()
 
         if args.command == "conformance":
             from .domain_packs import builtin_packs, load_pack, validate_pack
@@ -1030,81 +1301,92 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "inbox":
-            if args.inbox_command == "status":
-                with SQLiteStore(args.state, read_only=True) as store:
-                    pipeline = InboxPipeline(CapabilityRegistry(store))
-                    payload = pipeline.status(args.component_id, args.version)
-                _print(
-                    {
-                        "valid": True,
+            # Writer CLI is a signed kernel client (Q5/R9): the CLI
+            # only signs with the actor's key file; the kernel process
+            # verifies against enrolled principals.  A self-made key
+            # or unregistered name is refused as "unknown principal".
+            kernel_process = _kernel_for(args.state, "bare")
+            try:
+                client = kernel_process.client
+                if args.inbox_command == "status":
+                    result = client.call("inbox_status", {
+                        "component_id": args.component_id,
+                        "version": args.version})
+                    _print({
+                        "valid": True, "kernel_mode": "process",
                         "message_ar": "هذه حالة قدرات inbox والانتقالات المسموحة والخطوة التالية لكل قدرة.",
-                        **payload,
-                    }
-                )
-                return 0
-
-            with SQLiteStore(args.state) as store:
-                registry = CapabilityRegistry(store)
+                        **result["inbox"],
+                    })
+                    return 0
                 if args.inbox_command == "scan":
-                    pipeline = InboxPipeline(registry)
-                    reports = pipeline.scan(Path(args.inbox), submitted_by=args.submitted_by)
-                    _print(
-                        {
-                            "valid": all(report.valid for report in reports),
-                            "reports": [report.__dict__ for report in reports],
-                            "inbox": pipeline.status(),
-                            "message_ar": "تم الاكتشاف والحجر فقط؛ الخطوة التالية هي الفحص، لا التفعيل.",
-                        }
-                    )
-                    return 0 if all(report.valid for report in reports) else 1
-                # P7: transitions are signed envelopes from a 0600 key
-                # file; a bare --actor name is never authority.
+                    result = client.call("inbox_scan", {
+                        "inbox": str(Path(args.inbox)),
+                        "submitted_by": args.submitted_by})
+                    reports = result["reports"]
+                    _print({
+                        "valid": all(r["valid"] for r in reports),
+                        "reports": reports,
+                        "inbox": result["inbox"],
+                        "kernel_mode": "process",
+                        "message_ar": "تم الاكتشاف والحجر فقط؛ الخطوة التالية هي الفحص، لا التفعيل.",
+                    })
+                    return 0 if reports and all(
+                        r["valid"] for r in reports) else 1
+                stage = args.inbox_command
+                status = client.call("inbox_status", {
+                    "component_id": args.component_id,
+                    "version": args.version})["inbox"]
+                if not status["components"]:
+                    raise UAOError(
+                        f"unknown component: {args.component_id}")
+                target = status["components"][0]
                 actor = Identity(id=args.actor.strip(), kind=args.actor_kind)
-                keyring = IdentityKeyring(store)
-                keyring.import_key(actor, _read_identity_key_file(args.key_file))
+                gate_payload = {
+                    "component_id": target["id"],
+                    "version": target["version"],
+                    "manifest_digest": target["manifest_digest"],
+                    "stage": stage,
+                }
+                envelope = _sign_envelope(
+                    actor, _read_identity_key_file(args.key_file),
+                    f"inbox_{stage}", gate_payload)
                 second = None
+                second_envelope = None
                 if getattr(args, "second_approver", None):
                     if not getattr(args, "second_key_file", None):
-                        raise UAOError("--second-approver requires --second-key-file")
-                    second = Identity(id=args.second_approver.strip(),
-                                      kind=args.second_approver_kind)
-                    keyring.import_key(
-                        second, _read_identity_key_file(args.second_key_file))
-                pipeline = InboxPipeline(registry, keyring)
-                target = registry.get(args.component_id, args.version)
-                if target is None:
-                    raise UAOError(f"unknown component: {args.component_id}")
-                stage = args.inbox_command
-                envelope = sign_inbox_envelope(keyring, actor, target, stage)
-                if stage == "inspect":
-                    component = pipeline.inspect(
-                        args.component_id, actor=actor, envelope=envelope,
-                        version=args.version)
-                elif stage == "test":
-                    component = pipeline.contract_test(
-                        args.component_id, actor=actor, envelope=envelope,
-                        version=args.version)
-                elif stage == "approve":
-                    second_envelope = (
-                        sign_inbox_envelope(keyring, second, target, stage)
-                        if second is not None else None)
-                    component = pipeline.approve(
-                        args.component_id, approver=actor, envelope=envelope,
-                        second_approver=second, second_envelope=second_envelope,
-                        version=args.version)
-                elif stage == "enable":
-                    component = pipeline.enable(
-                        args.component_id, actor=actor, envelope=envelope,
-                        version=args.version)
-                elif stage == "reject":
-                    component = pipeline.reject(
-                        args.component_id, actor=actor, envelope=envelope,
-                        reason=args.reason, version=args.version)
-                else:  # pragma: no cover - argparse constrains this
-                    parser.error(f"unknown inbox command {args.inbox_command}")
-                    return 2
-                _print(_component_payload(component, pipeline))
+                        raise UAOError(
+                            "--second-approver requires --second-key-file")
+                    second = Identity(
+                        id=args.second_approver.strip(),
+                        kind=args.second_approver_kind)
+                    second_envelope = _sign_envelope(
+                        second,
+                        _read_identity_key_file(args.second_key_file),
+                        f"inbox_{stage}", gate_payload)
+                result = client.call("inbox_stage", {
+                    "stage": stage,
+                    "component_id": args.component_id,
+                    "version": args.version,
+                    "actor": {"id": actor.id, "kind": actor.kind},
+                    "envelope": envelope,
+                    "second_actor": (
+                        {"id": second.id, "kind": second.kind}
+                        if second is not None else None),
+                    "second_envelope": second_envelope,
+                    "reason": getattr(args, "reason", ""),
+                })
+                component_status = result["inbox"]["components"][0]
+                _print({
+                    "valid": True, "kernel_mode": "process",
+                    "message_ar": (
+                        f"تم الانتقال إلى حالة: "
+                        f"{component_status['state_ar']}. "
+                        f"{component_status['next_step_ar']}"),
+                    "component": component_status,
+                })
                 return 0
+            finally:
+                kernel_process.close()
     except Exception as exc:  # scrubbed, honest about partial effects
         _print(
             {

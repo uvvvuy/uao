@@ -43,8 +43,10 @@ the pack without the digest field).  The loader refuses a pack whose
 fingerprint does not match its contents, so a silent edit is detected.
 Honest limit: a digest proves integrity against a recorded value, not
 authenticity -- whoever can rewrite the pack can recompute the digest.
-Authenticity (a signing key held by the kernel/bootstrap path) belongs
-to the principal-registry work, not to this data layer.
+Authenticity is separate (Q11): a pack that enters the system is
+signed by an enrolled principal (``sign_pack``) and verified against
+the kernel registry (``verify_signed_pack``) before it passes inbox
+as a governed component; unsigned or forged packs are refused.
 
 Packs never carry secrets: any secret-looking field name anywhere in the
 document is rejected.  Credentials are referenced, never embedded.
@@ -93,7 +95,7 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 _PACK_KEYS = {"pack_id", "version", "title", "description", "principals",
-              "operations", "digest"}
+              "operations", "digest", "signature_envelope"}
 _PRINCIPAL_KEYS = {"id", "kind", "name", "controller", "roles"}
 _OPERATION_KEYS = {
     "component_id", "component_kind", "operation_id", "name", "capability",
@@ -204,7 +206,8 @@ def side_effect_for(effect_class: str) -> SideEffect:
 
 def pack_digest(data: Mapping[str, Any]) -> str:
     """Fingerprint of a pack document, ignoring its own ``digest`` field."""
-    body = {key: value for key, value in data.items() if key != "digest"}
+    body = {key: value for key, value in data.items()
+            if key not in {"digest", "signature_envelope"}}
     return digest(body)
 
 
@@ -681,6 +684,17 @@ def adapter_spec_for(operation: DomainOperation) -> Any:
             f"domain-pack operation effect={operation.effect_class} "
             f"latency={operation.latency_class} evidence={operation.evidence_type}"
         ),
+        # The declared contract reaches the kernel operation intact:
+        # resource template, effect class, probe, schemas, envelope.
+        resource_template=operation.resource_template,
+        effect_class=operation.effect_class,
+        outcome_probe=operation.outcome_probe,
+        input_schema=dict(operation.input_schema),
+        output_schema=dict(operation.output_schema),
+        compensation_operation=operation.compensation_operation,
+        latency_class=operation.latency_class,
+        evidence_type=operation.evidence_type,
+        safety_envelope=dict(operation.safety_envelope or {}),
     )
 
 
@@ -713,3 +727,390 @@ def register_pack(
         catalog.register(CallableAdapter(adapter_spec_for(operation), handler))
         registered.append(operation.operation_key)
     return tuple(registered)
+
+
+# ---------------------------------------------------------------------------
+# Signed packs as inbox components (Q11): a pack is data that carries
+# authority (it defines operations and resource templates), so it is
+# signed by an enrolled principal and passes the governed inbox
+# pipeline like any other component.  Unsigned or forged packs are
+# refused before inbox; the digest alone is never authenticity.
+# ---------------------------------------------------------------------------
+
+PACK_SIGNATURE_PURPOSE = "domain_pack"
+
+
+def sign_pack(data: Mapping[str, Any], principals: Any,
+              signer_id: str) -> dict[str, Any]:
+    """Return a copy of the pack signed by an enrolled principal.
+
+    The envelope binds pack_id + version + digest; verification must
+    happen against the kernel's own principal registry, so a pack
+    signed in a caller-built registry grants nothing (R3a pattern).
+    """
+    errors = validate_pack(data)
+    if errors:
+        raise ValidationError("invalid domain pack: " + "; ".join(errors))
+    out = {key: value for key, value in data.items()
+           if key != "signature_envelope"}
+    out = with_digest(out)
+    out["signature_envelope"] = principals.sign(
+        signer_id, purpose=PACK_SIGNATURE_PURPOSE,
+        payload={"pack_id": out["pack_id"], "version": out["version"],
+                 "digest": out["digest"]})
+    return out
+
+
+def verify_signed_pack(data: Mapping[str, Any], principals: Any, *,
+                       consume_nonce: bool = False) -> Any:
+    """Verify a signed pack against the kernel registry; fail closed.
+
+    Returns the signer's principal record.  Missing envelope,
+    unknown/forged signer, or a payload that does not bind this
+    exact pack digest all raise ValidationError.
+    """
+    errors = validate_pack(data)
+    if errors:
+        raise ValidationError("invalid domain pack: " + "; ".join(errors))
+    envelope = data.get("signature_envelope")
+    if not isinstance(envelope, dict):
+        raise ValidationError(
+            "domain pack is unsigned; packs carry authority and must "
+            "be signed by an enrolled principal before inbox")
+    try:
+        record, payload = principals.verify(
+            envelope, purpose=PACK_SIGNATURE_PURPOSE,
+            consume_nonce=consume_nonce)
+    except Exception as exc:
+        raise ValidationError(
+            f"domain pack signature rejected: {exc}") from None
+    expected = {"pack_id": data.get("pack_id"),
+                "version": data.get("version"),
+                "digest": pack_digest(data)}
+    for field_name, value in expected.items():
+        if payload.get(field_name) != value:
+            raise ValidationError(
+                f"domain pack signature does not bind {field_name}")
+    return record
+
+
+_MANIFEST_SIDE_EFFECT = {
+    "read": "read_only",
+    "compensable": "write_reversible",
+    "idempotent_keyed": "external_send",
+    "non_idempotent": "external_send",
+    "irreversible": "write_irreversible",
+    "physical": "destructive",
+}
+_MANIFEST_IDEMPOTENCY = {
+    "read": "idempotent",
+    "compensable": "idempotent_with_key",
+    "idempotent_keyed": "idempotent_with_key",
+    "non_idempotent": "non_idempotent",
+    "irreversible": "non_idempotent",
+    "physical": "non_idempotent",
+}
+
+
+def pack_to_inbox_manifest(
+    data: Mapping[str, Any], *, publisher: str, owner: str,
+    license_spdx: str, source_repository: str, source_revision: str,
+    risk_class: str = "medium", source_openness: str = "closed_source",
+    connection_endpoint: str = "",
+) -> dict[str, Any]:
+    """Convert a (signed) pack into an inbox capability manifest.
+
+    The pack becomes one governed component ``domain.<pack_id>``
+    whose operations preserve effect_class, resource_template,
+    schemas, safety_envelope, outcome_probe and approval mode from
+    the pack.  Publisher/owner/license/source are explicit caller
+    declarations -- never invented here -- and the result must pass
+    the full manifest validation or this raises (fail closed).
+    Emergency-stop operations keep approval_mode from the pack; the
+    manifest side-effect mapping is the stricter vocabulary, so a
+    pack that cannot be represented without weakening a gate is
+    refused rather than downgraded.
+    """
+    for label, value in (("publisher", publisher), ("owner", owner),
+                         ("license_spdx", license_spdx),
+                         ("source_repository", source_repository),
+                         ("source_revision", source_revision),
+                         ("connection_endpoint", connection_endpoint)):
+        if not str(value or "").strip():
+            raise ValidationError(
+                f"pack_to_inbox_manifest requires explicit {label}; "
+                "it is never invented")
+    pack = load_pack(data)
+    # Manifest operation ids are unique per component; namespace on
+    # collision across the pack's components.
+    seen: dict[str, int] = {}
+    for operation in pack.operations:
+        seen[operation.operation_id] = seen.get(operation.operation_id, 0) + 1
+
+    def manifest_op_id(operation: DomainOperation) -> str:
+        if seen[operation.operation_id] == 1:
+            return operation.operation_id
+        return (operation.component_id.replace(".", "_").replace("-", "_")
+                + "_" + operation.operation_id)
+
+    def resolve_ref(ref: str, owner_op: DomainOperation) -> str:
+        for candidate in pack.operations:
+            if candidate.operation_id == ref and (
+                    candidate.component_id == owner_op.component_id):
+                return manifest_op_id(candidate)
+        for candidate in pack.operations:
+            if candidate.operation_id == ref:
+                return manifest_op_id(candidate)
+        return ref
+
+    operations: list[dict[str, Any]] = []
+    for operation in pack.operations:
+        approval = operation.approval_mode
+        side_effect = _MANIFEST_SIDE_EFFECT[operation.effect_class]
+        reversibility = (
+            "not_applicable" if operation.effect_class == "read"
+            else "compensatable"
+            if operation.reversibility == "compensable"
+            else "irreversible")
+        if operation.emergency_stop:
+            # The manifest vocabulary has no approval-free destructive
+            # act; represent the emergency stop in the stricter
+            # policy-approved reversible form (effect_class=physical
+            # and the safety envelope are preserved verbatim), never
+            # by weakening a gate.
+            side_effect = "write_reversible"
+            approval = "policy_based"
+            reversibility = "reversible"
+        elif operation.effect_class != "read" and approval == "none":
+            approval = "human_required"
+        item: dict[str, Any] = {
+            "operation_id": manifest_op_id(operation),
+            "name": operation.name,
+            "description": (
+                f"{operation.operation_key} from domain pack "
+                f"{pack.pack_id} (effect={operation.effect_class})"),
+            "input_schema": dict(operation.input_schema),
+            "output_schema": dict(operation.output_schema),
+            "side_effect": side_effect,
+            "idempotency": _MANIFEST_IDEMPOTENCY[operation.effect_class],
+            "idempotency_key_required": operation.effect_class != "read",
+            "reversibility": reversibility,
+            "approval": approval,
+            "permissions": {
+                "scopes": list(operation.required_scopes),
+                "resources": [],
+                "data_classes": ["internal"],
+            },
+            "timeout_seconds": 60,
+            "max_retries": 0,
+            "resource_template": operation.resource_template,
+            "effect_class": operation.effect_class,
+        }
+        if operation.outcome_probe:
+            item["outcome_probe"] = resolve_ref(
+                operation.outcome_probe, operation)
+        if operation.compensation_operation:
+            item["compensation_operation_id"] = resolve_ref(
+                operation.compensation_operation, operation)
+        if operation.safety_envelope:
+            item["safety_envelope"] = dict(operation.safety_envelope)
+        operations.append(item)
+    manifest = {
+        "manifest_version": "3.0",
+        "capability_id": f"domain.{pack.pack_id}",
+        "name": pack.title or pack.pack_id,
+        "description": pack.description or f"Domain pack {pack.pack_id}",
+        "kind": "tool",
+        "tags": ["domain-pack"],
+        "version": pack.version,
+        "publisher": publisher,
+        "owner": owner,
+        "source": {
+            "type": "git",
+            "openness": source_openness,
+            "repository": source_repository,
+            "revision": source_revision,
+            "digest": pack.digest,
+        },
+        "license": {
+            "spdx_id": license_spdx,
+            "obligations_reviewed": True,
+            "commercial_use": "allowed",
+            "redistribution": "allowed",
+        },
+        "provenance": {
+            "artifact_digest": pack.digest,
+            "signed": False,
+            "sbom_available": False,
+        },
+        "connection": {
+            "transport": "https",
+            "endpoint": connection_endpoint,
+            "auth": {"type": "none", "secret_refs": []},
+        },
+        "operations": operations,
+        "runtime": {
+            "isolation": "container",
+            "network": {"egress": "deny", "allowed_hosts": [],
+                        "ingress": "deny"},
+            "filesystem": {"read_paths": [], "write_paths": []},
+            "secrets": {"secret_refs": [], "delivery": "none"},
+            "resources": {"cpu_millicores": 500, "memory_mb": 256,
+                          "disk_mb": 128, "gpu_count": 0,
+                          "max_concurrency": 4},
+        },
+        "data_handling": {
+            "classification": "internal",
+            "stores_data": False,
+            "retention_days": None,
+            "trains_on_data": False,
+            "deletion_supported": True,
+            "regions": [],
+            "subprocessors": [],
+        },
+        "cost": {"model": "internal", "currency": None,
+                 "estimated_cost_per_call_microunits": 0,
+                 "monthly_budget_cap_microunits": None},
+        "limits": {"max_input_bytes": 1048576,
+                   "max_output_bytes": 1048576,
+                   "max_calls_per_minute": 60,
+                   "max_concurrent_calls": 4,
+                   "max_timeout_seconds": 120},
+        "dependencies": [],
+        "risk_class": risk_class,
+        "lifecycle": {"status": "candidate"},
+        "healthcheck": {"type": "command", "interval_seconds": 60},
+    }
+    from .inbox import validate_manifest
+
+    errors = validate_manifest(manifest)
+    if errors:
+        raise ValidationError(
+            "domain pack cannot enter inbox without weakening a "
+            "gate: " + "; ".join(errors))
+    return manifest
+
+
+# ---------------------------------------------------------------------------
+# Random domain-pack generator (Q11): new domains from data alone.
+# Deterministic for a given random.Random seed; every generated pack
+# must pass validate_pack, inbox, and execution with zero kernel
+# change -- that is the claim under test, so the generator stays
+# inside the declared vocabulary on purpose.
+# ---------------------------------------------------------------------------
+
+_GENERATOR_KINDS = ("tool", "service", "model", "agent", "company",
+                    "human", "library", "workflow", "data_source", "api")
+_GENERATOR_PRINCIPAL_KINDS = ("human", "team", "company", "agent",
+                              "model", "tool", "service", "device")
+
+
+def generate_domain_pack(rng: Any, index: int) -> dict[str, Any]:
+    """Generate one valid random domain pack (seeded by ``rng``)."""
+    pack_id = f"gen{index:02d}-{rng.choice(('alpha', 'beta', 'gamma', 'delta'))}"
+    component_kind = rng.choice(_GENERATOR_KINDS)
+    component_id = f"{pack_id}.main"
+    effect = rng.choice(
+        ("compensable", "idempotent_keyed", "non_idempotent",
+         "irreversible", "physical"))
+    field_name = rng.choice(("level", "rpm", "pressure", "dose", "speed"))
+    resource_arg = rng.choice(("item_id", "device_id", "record_id"))
+    max_value = rng.choice((10, 100, 1000, 4000))
+    principals = [
+        {"id": f"{pack_id}-operator", "kind": "human",
+         "name": "Operator", "roles": ["approver"]},
+        {"id": f"{pack_id}-actor",
+         "kind": rng.choice(_GENERATOR_PRINCIPAL_KINDS),
+         "name": "Actor"},
+    ]
+    read_op = {
+        "component_id": component_id, "component_kind": component_kind,
+        "operation_id": "probe_state", "name": "Probe state",
+        "capability": f"{pack_id}.probe", "effect_class": "read",
+        "resource_template": f"{pack_id}/items/{{{resource_arg}}}",
+        "input_schema": {
+            "type": "object", "additionalProperties": False,
+            "required": [resource_arg],
+            "properties": {resource_arg: {"type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 200}}},
+        "output_schema": {
+            "type": "object", "additionalProperties": False,
+            "required": ["occurred"],
+            "properties": {"occurred": {"type": "boolean"}}},
+        "reversibility": "none", "evidence_type": "tool_result",
+        "cost_model": {"unit": "call", "price_per_unit": 0.1,
+                       "provider": pack_id},
+        "approval_mode": "none", "latency_class": "interactive",
+        "required_scopes": [f"{pack_id}:read"],
+    }
+    write_op: dict[str, Any] = {
+        "component_id": component_id, "component_kind": component_kind,
+        "operation_id": "apply_change", "name": "Apply change",
+        "capability": f"{pack_id}.apply", "effect_class": effect,
+        "resource_template": f"{pack_id}/items/{{{resource_arg}}}",
+        "input_schema": {
+            "type": "object", "additionalProperties": False,
+            "required": [resource_arg, field_name],
+            "properties": {
+                resource_arg: {"type": "string", "minLength": 1,
+                               "maxLength": 200},
+                field_name: {"type": "number"}}},
+        "output_schema": {
+            "type": "object", "additionalProperties": False,
+            "required": ["applied"],
+            "properties": {"applied": {"type": "boolean"}}},
+        "reversibility": "compensable" if effect == "compensable"
+        else "none",
+        "outcome_probe": "probe_state",
+        "evidence_type": "tool_result",
+        "cost_model": {"unit": "call", "price_per_unit": 1,
+                       "provider": pack_id},
+        "approval_mode": "dual_human_required" if effect == "physical"
+        else "human_required",
+        "latency_class": rng.choice(("interactive", "minutes")),
+        "required_scopes": [f"{pack_id}:write"],
+        "safety_envelope": {field_name: {"min": 0, "max": max_value,
+                                         "unit": "unit"}},
+    }
+    operations = [read_op, write_op]
+    if effect == "compensable":
+        write_op["compensation_operation"] = "undo_change"
+        operations.append({
+            "component_id": component_id,
+            "component_kind": component_kind,
+            "operation_id": "undo_change", "name": "Undo change",
+            "capability": f"{pack_id}.undo",
+            "effect_class": "compensable",
+            "resource_template": f"{pack_id}/items/{{{resource_arg}}}",
+            "input_schema": {
+                "type": "object", "additionalProperties": False,
+                "required": [resource_arg],
+                "properties": {resource_arg: {"type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 200}}},
+            "output_schema": {
+                "type": "object", "additionalProperties": False,
+                "required": ["undone"],
+                "properties": {"undone": {"type": "boolean"}}},
+            "reversibility": "compensable",
+            "compensation_operation": "apply_change",
+            "outcome_probe": "probe_state",
+            "evidence_type": "tool_result",
+            "cost_model": {"unit": "call", "price_per_unit": 0.5,
+                           "provider": pack_id},
+            "approval_mode": "human_required",
+            "latency_class": "interactive",
+            "required_scopes": [f"{pack_id}:write"],
+        })
+    pack = {
+        "pack_id": pack_id, "version": "1.0.0",
+        "title": f"Generated domain {index}",
+        "description": "Randomly generated domain pack (Q11 proof).",
+        "principals": principals, "operations": operations,
+    }
+    errors = validate_pack(pack)
+    if errors:  # generator bug: never emit an invalid pack silently
+        raise ValidationError(
+            "generated pack is invalid: " + "; ".join(errors))
+    return with_digest(pack)

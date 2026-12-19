@@ -3,7 +3,8 @@
 A plan is a directed acyclic graph of tasks.  Each task selects a small
 allowed shortlist from the adapter catalog (policy/health/cost/quality),
 switches in its own context pack, receives a narrowed child delegation,
-and executes only through the ToolGateway.  Bounded parallelism, retries
+and executes only through the kernel client (Q5): this module is a
+client process component and imports no gateway/security/kernel core.  Bounded parallelism, retries
 with failure feedback, timeouts, cancellation, compensation, human-task
 waiting, and SQLite checkpoints with replay-safe resume are built in.
 
@@ -30,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .adapters import AdapterCatalog, AdapterSpec
+from .catalog import AdapterSpec, CatalogView
 from .canonical import digest, redact, scrub_text
 from .errors import (
     ApprovalError,
@@ -40,10 +41,28 @@ from .errors import (
     UnknownOutcomeError,
     ValidationError,
 )
-from .gateway import ToolGateway
 from .models import ContextPack, Identity, SideEffect, utcnow
-from .registry import CapabilityRegistry
-from .security import ApprovalStore, DelegationAuthority, DelegationGrant
+
+
+def _identity_record(identity: Identity) -> dict[str, Any]:
+    return {"id": identity.id, "kind": identity.kind,
+            "tenant_id": identity.tenant_id,
+            "deployment_id": identity.deployment_id}
+
+
+def _context_record(context: ContextPack) -> dict[str, Any]:
+    return {
+        "id": context.id, "goal": context.goal,
+        "allowed_operations": sorted(context.allowed_operations),
+        "allowed_resources": list(context.allowed_resources),
+        "policy_profile": context.policy_profile,
+        "risk_level": context.risk_level,
+        "tenant_id": context.tenant_id,
+        "deployment_id": context.deployment_id,
+        "version": context.version,
+        "expires_at": context.expires_at.isoformat() if context.expires_at else None,
+        "success_criteria": list(context.success_criteria),
+    }
 
 TERMINAL_TASK_STATES = frozenset(
     {"succeeded", "failed", "cancelled", "compensated", "blocked_unknown", "waiting_human", "waiting_approval"}
@@ -383,36 +402,40 @@ def _resolve_templates(value: Any, results: dict[str, dict[str, Any]]) -> Any:
 
 
 class Orchestrator:
+    """Client-side DAG orchestrator (Q5).
+
+    ``kernel_client`` is the only path to execution/authority: a
+    KernelClient to a kernel subprocess in production, or the
+    explicitly simulated in-process client in tests/reference.
+    ``registry``/``catalog`` are metadata replicas; the kernel
+    re-checks every decision.  No callable is ever passed to the
+    kernel, and no handler is reachable from here.
+    """
+
     def __init__(
         self,
         *,
-        registry: CapabilityRegistry,
-        gateway: ToolGateway,
-        catalog: AdapterCatalog,
-        authority: DelegationAuthority,
-        approvals: ApprovalStore,
+        kernel_client: Any,
+        registry: Any,
+        catalog: CatalogView,
         owner: Identity,
         actor: Identity,
         approver: Identity | None = None,
-        approval_provider: Callable[[str, str], Identity | None] | None = None,
+        approval_provider: Callable[[str, str], Any] | None = None,
         approval_mode: str = "human",
         store: Any | None = None,
     ) -> None:
         # No automatic approver in production (C1): a provider is only
         # honoured in explicitly simulated reference/test systems.
-        import os
-        if approval_provider is not None and approval_mode != "simulated" \
-                and os.environ.get("UAO_TEST_ONLY") != "1":
+        if approval_provider is not None and approval_mode != "simulated":
             raise ValueError(
                 "approval_provider requires approval_mode='simulated'; "
                 "real approvals arrive as signed human envelopes"
             )
         self.approval_mode = approval_mode
+        self.kernel = kernel_client
         self.registry = registry
-        self.gateway = gateway
         self.catalog = catalog
-        self.authority = authority
-        self.approvals = approvals
         self.owner = owner
         self.actor = actor
         self.approver = approver
@@ -613,20 +636,26 @@ class Orchestrator:
                 if spec: specs[key] = spec
         return list(specs.values())
 
-    def _root_grant(self, plan: Plan) -> DelegationGrant:
+    def _root_grant(self, plan: Plan) -> dict[str, Any]:
         if plan.root_grant_id:
-            grant = self.authority.grants.get(plan.root_grant_id)
-            if grant is not None and grant.status == "active" and not grant.is_expired() and grant.calls_used < grant.max_calls:
-                return grant
+            status = self.kernel.call(
+                "grant_status", {"grant_id": plan.root_grant_id})
+            if status.get("grant") and status.get("active"):
+                return status["grant"]
         specs = self._plan_specs(plan)
         if not specs:
             raise OrchestrationError("no catalog operation is available for this plan")
         operations = frozenset(spec.operation_key for spec in specs)
-        resources = tuple(sorted(
-            {task.resource for task in plan.tasks}
-            | {str(task.compensation.get("resource", task.resource))
-               for task in plan.tasks if task.compensation}
-        ))
+        resource_set = {task.resource for task in plan.tasks} | {
+            str(task.compensation.get("resource", task.resource))
+            for task in plan.tasks if task.compensation}
+        for task in plan.tasks:
+            for spec in specs:
+                if spec.discovery_tag == task.capability:
+                    resource_set.add(self._effective_resource(
+                        spec, task.arguments, task.resource))
+                    break
+        resources = tuple(sorted(resource_set))
         estimated_calls = 0
         estimated_budget = 0
         for task in plan.tasks:
@@ -647,14 +676,17 @@ class Orchestrator:
         if plan.max_cost_units is not None:
             budget_units = min(budget_units, max(max_calls, int(math.ceil(plan.max_cost_units))))
         ttl = int(min(86400, max(3600, plan.max_seconds or 3600)))
-        grant = self.authority.issue_root(
-            issuer=self.owner, subject=self.actor.id,
-            operations=operations, resources=resources,
-            scopes=frozenset(scope for spec in specs for scope in spec.required_scopes),
-            ttl_seconds=ttl, max_calls=max_calls, depth_remaining=2,
-            budget_units=max(1, budget_units),
-        )
-        plan.root_grant_id = grant.id
+        grant = self.kernel.call("grant_issue_root", {
+            "issuer": _identity_record(self.owner),
+            "subject": self.actor.id,
+            "operations": sorted(operations), "resources": list(resources),
+            "scopes": sorted({scope for spec in specs
+                              for scope in spec.required_scopes}),
+            "ttl_seconds": ttl, "max_calls": max_calls,
+            "depth_remaining": 2,
+            "budget_units": max(1, budget_units),
+        })["grant"]
+        plan.root_grant_id = grant["id"]
         self._save_plan(plan)
         return grant
 
@@ -838,19 +870,32 @@ class Orchestrator:
             f"chose {chosen.reason}"
             + (f" over {alternatives}" if alternatives else " (only candidate)")
         )
-        audit = getattr(self.gateway, "audit", None)
-        if audit is not None:
-            audit.append(
-                "orchestrator.selection",
-                actor=self.actor.id,
-                subject=chosen.operation_key,
-                payload={
-                    "plan_id": plan.id,
-                    "task_id": task.id,
-                    "chosen": chosen.to_record(),
-                    "alternatives": [b.to_record() for b in breakdowns[1:]],
-                },
-            )
+        self.kernel.call("audit_append", {
+            "event_type": "orchestrator.selection",
+            "actor": self.actor.id,
+            "subject": chosen.operation_key,
+            "payload": {
+                "plan_id": plan.id,
+                "task_id": task.id,
+                "chosen": chosen.to_record(),
+                "alternatives": [b.to_record() for b in breakdowns[1:]],
+            },
+        })
+
+    def _effective_resource(self, spec: AdapterSpec,
+                            arguments: dict[str, Any],
+                            fallback: str) -> str:
+        """Kernel-derived resource wins over the plan's label (R7)."""
+        component = self.registry.get(spec.component_id, spec.version)
+        operation = component.operation(spec.operation_id) if component else None
+        if operation is not None and operation.resource_template:
+            try:
+                derived = operation.derive_resource(arguments)
+            except Exception:
+                derived = None
+            if derived:
+                return derived
+        return fallback
 
     def _approval_for(
         self, *, context: ContextPack, spec: AdapterSpec, arguments: dict[str, Any],
@@ -867,34 +912,31 @@ class Orchestrator:
         )
         if not needs:
             return None
-        if self.gateway.has_attempt(
-            actor_id=self.actor.id,
-            operation_key=spec.operation_key,
-            idempotency_key=idempotency_key,
-        ):
-            return None  # replay path; gateway decides before approval
-        digest = self.gateway.action_digest_for(
-            actor=self.actor,
-            context=context,
-            component_id=spec.component_id,
-            operation_id=spec.operation_id,
-            resource=resource,
-            arguments=arguments,
-            idempotency_key=idempotency_key,
-        )
+        if self.kernel.call("has_attempt", {
+                "actor_id": self.actor.id,
+                "operation_key": spec.operation_key,
+                "idempotency_key": idempotency_key})["has_attempt"]:
+            return None  # replay path; kernel decides before approval
+        digest = self.kernel.call("action_digest", {
+            "actor": _identity_record(self.actor),
+            "context": _context_record(context),
+            "component_id": spec.component_id,
+            "operation_id": spec.operation_id,
+            "resource": resource, "arguments": arguments,
+            "idempotency_key": idempotency_key})["action_digest"]
         # Reuse an existing pending/approved request for this exact digest.
         approval = None
-        for candidate in self.approvals.approvals.values():
-            if candidate.action_digest == digest and candidate.requested_by == self.actor.id and candidate.status in {"pending", "approved"}:
+        for candidate in self.kernel.call("approvals", {})["approvals"]:
+            if candidate["action_digest"] == digest and candidate["requested_by"] == self.actor.id and candidate["status"] in {"pending", "approved"}:
                 approval = candidate
                 break
-        if approval is not None and approval.status == "approved":
-            return approval.id
+        if approval is not None and approval["status"] == "approved":
+            return approval["id"]
         if approval is None:
-            approval = self.approvals.request(
-                action_digest=digest, requested_by=self.actor.id,
-                summary=f"Orchestrated {spec.operation_key} on {resource}",
-            )
+            approval = self.kernel.call("approval_request", {
+                "action_digest": digest, "requested_by": self.actor.id,
+                "summary": f"Orchestrated {spec.operation_key} on {resource}",
+            })["approval"]
         # A configured approver identity alone is not approval: the
         # orchestrator must never approve its own request.  Only an
         # external approval_provider decision (or an approval already
@@ -904,23 +946,33 @@ class Orchestrator:
             decision = self.approval_provider(spec.operation_key, digest)
         if decision is None:
             raise ApprovalError(
-                f"approval required; waiting for external approval {approval.id} "
+                f"approval required; waiting for external approval {approval['id']} "
                 f"for action_digest {digest}"
             )
         if isinstance(decision, str):
-            chosen = self.approvals.approvals.get(decision)
-            if chosen is None or chosen.action_digest != digest or chosen.status != "approved":
+            chosen = next(
+                (a for a in self.kernel.call("approvals", {})["approvals"]
+                 if a["id"] == decision), None)
+            if chosen is None or chosen["action_digest"] != digest or chosen["status"] != "approved":
                 raise ApprovalError("external approval provider returned an invalid approval")
-            return chosen.id
-        # Identity returned by the external provider is its decision.
-        self.approvals.approve(approval.id, approver=decision)
-        return approval.id
+            return chosen["id"]
+        if isinstance(decision, dict):
+            # Signed envelope from an enrolled human (production path).
+            self.kernel.call("approve", {
+                "approval_id": approval["id"], "envelope": decision})
+            return approval["id"]
+        # Identity returned by the external provider is its decision;
+        # the kernel honours it only in simulated systems (R1).
+        self.kernel.call("approve", {
+            "approval_id": approval["id"],
+            "approver": _identity_record(decision)})
+        return approval["id"]
 
     def _execute_once(
         self,
         plan: Plan,
         task: PlanTask,
-        root: DelegationGrant,
+        root: dict[str, Any],
         spec: AdapterSpec,
         arguments: dict[str, Any],
         *,
@@ -931,7 +983,8 @@ class Orchestrator:
     ) -> dict[str, Any]:
         component_id, operation_id = operation_override or (spec.component_id, spec.operation_id)
         operation_key = f"{component_id}:{operation_id}"
-        resource = resource or task.resource
+        resource = self._effective_resource(
+            spec, arguments, resource or task.resource)
         # Stable context/idempotency for effects: retries and resumes of a
         # write reuse the same key, so the gateway replays or blocks an
         # unknown outcome instead of dispatching a second effect.  Read-only
@@ -957,37 +1010,39 @@ class Orchestrator:
             context=context, spec=spec, arguments=arguments,
             resource=resource, idempotency_key=idempotency_key,
         )
-        remaining_root = max(60, int((root.expires_at - utcnow()).total_seconds()))
+        from datetime import datetime as _datetime
+        root_expires = _datetime.fromisoformat(root["expires_at"])
+        remaining_root = max(60, int((root_expires - utcnow()).total_seconds()))
         child_ttl = min(900, remaining_root)
         if task.timeout_seconds:
             child_ttl = min(remaining_root, max(child_ttl, int(task.timeout_seconds) + 60))
         budget_units = max(1, int(math.ceil(spec.cost_units)))
-        child = self.authority.issue_child(
-            root, subject=self.actor.id,
-            operations=frozenset({operation_key}), resources=(resource,),
-            scopes=spec.required_scopes, ttl_seconds=child_ttl,
-            max_calls=1, budget_units=budget_units,
-            context_pack_id=context.id,
-        )
-        result = self.gateway.execute(
-            actor=self.actor,
-            context=context,
-            grant=child,
-            component_id=component_id,
-            operation_id=operation_id,
-            arguments=arguments,
-            resource=resource,
-            idempotency_key=idempotency_key,
-            approval_id=approval_id,
-            budget_cost=max(1, int(math.ceil(spec.cost_units))),
-        )
-        return dict(result.result)
+        child = self.kernel.call("grant_issue_child", {
+            "parent_grant_id": root["id"], "subject": self.actor.id,
+            "operations": [operation_key], "resources": [resource],
+            "scopes": sorted(spec.required_scopes),
+            "ttl_seconds": child_ttl, "max_calls": 1,
+            "budget_units": budget_units,
+            "context_pack_id": context.id})["grant"]
+        result = self.kernel.call("execute", {
+            "actor": _identity_record(self.actor),
+            "context": _context_record(context),
+            "grant_id": child["id"],
+            "component_id": component_id,
+            "operation_id": operation_id,
+            "arguments": arguments,
+            "resource": resource,
+            "idempotency_key": idempotency_key,
+            "approval_id": approval_id,
+            "budget_cost": max(1, int(math.ceil(spec.cost_units))),
+        })
+        return dict(result["result"])
 
     def _run_task(
         self,
         plan: Plan,
         task: PlanTask,
-        root: DelegationGrant,
+        root: dict[str, Any],
         dep_results: dict[str, dict[str, Any]],
     ) -> None:
         state = self._state(plan, task)
@@ -1007,7 +1062,8 @@ class Orchestrator:
                 try:
                     result = self._execute_once(
                         plan, task, root, spec,
-                        {"human_task_id": state.human_task_id},
+                        {"human_task_id": state.human_task_id,
+                         "assignee": str(task.arguments.get("assignee", ""))},
                         attempt_number=state.attempts,
                         idempotency_suffix=f":poll:{uuid.uuid4().hex[:8]}",
                     )
@@ -1068,7 +1124,7 @@ class Orchestrator:
         self,
         plan: Plan,
         task: PlanTask,
-        root: DelegationGrant,
+        root: dict[str, Any],
         arguments: dict[str, Any],
         state: TaskState,
         exclude: set[str],
@@ -1256,7 +1312,7 @@ class Orchestrator:
         # than silently dropping a task from compensation.
         return ordered if len(ordered) == len(plan.tasks) else list(plan.tasks)
 
-    def _compensate(self, plan: Plan, root: DelegationGrant) -> None:
+    def _compensate(self, plan: Plan, root: dict[str, Any]) -> None:
         """Saga compensation (P9.3): reverse dependency order, via gateway.
 
         Each compensation is a fresh governed call -- its own narrowed
@@ -1299,19 +1355,17 @@ class Orchestrator:
             state.status = "compensated"
             state.result = {**(state.result or {}), "compensation": redact(result)}
             self._save_state(state)
-            audit = getattr(self.gateway, "audit", None)
-            if audit is not None:
-                audit.append(
-                    "orchestrator.compensation",
-                    actor=self.actor.id,
-                    subject=spec.operation_key,
-                    payload={
-                        "plan_id": plan.id,
-                        "task_id": task.id,
-                        "reverse_order_position": position,
-                        "resource": str(comp.get("resource", task.resource)),
-                    },
-                )
+            self.kernel.call("audit_append", {
+                "event_type": "orchestrator.compensation",
+                "actor": self.actor.id,
+                "subject": spec.operation_key,
+                "payload": {
+                    "plan_id": plan.id,
+                    "task_id": task.id,
+                    "reverse_order_position": position,
+                    "resource": str(comp.get("resource", task.resource)),
+                },
+            })
 
     # -- workflow adapter ---------------------------------------------------
     def workflow_handler(self, subplan: Plan) -> Callable[[dict[str, Any]], dict[str, Any]]:
@@ -1347,3 +1401,34 @@ class Orchestrator:
             }
 
         return run_workflow
+
+
+def client_orchestrator(client: Any, *, simulated: bool = False,
+                        actor: Identity | None = None) -> Orchestrator:
+    """Build a client-side Orchestrator against a kernel process.
+
+    Catalog/registry are metadata replicas fetched from the kernel;
+    plans persist through the kernel record store; execution and
+    authority go through signed KernelClient messages only.
+    """
+    from .catalog import catalog_view, registry_replica
+    from .kernel.client import KernelRecordStore
+
+    info = client.call("universal_info", {})
+    catalog_payload = client.call("catalog", {})
+    registry = registry_replica(catalog_payload)
+    catalog = catalog_view(client, catalog_payload, registry)
+    owner = Identity(id=info["owner"]["id"], kind=info["owner"]["kind"])
+    approver = Identity(id=info["approver"]["id"], kind=info["approver"]["kind"])
+    return Orchestrator(
+        kernel_client=client,
+        registry=registry,
+        catalog=catalog,
+        owner=owner,
+        actor=actor or Identity(id=info["actor"]["id"], kind=info["actor"]["kind"]),
+        approver=approver,
+        approval_provider=(
+            (lambda _operation, _digest: approver) if simulated else None),
+        approval_mode="simulated" if simulated else "human",
+        store=KernelRecordStore(client),
+    )

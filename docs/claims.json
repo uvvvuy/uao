@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "note_ar": "سجل ادعاءات رئيسية من README/STATUS؛ كل ادعاء مرتبط باختبارات موجودة فعلًا يتحقق منها tests/test_claims_have_evidence.py. ليس حصرًا لكل سطر في الوثائق بعد (P12 جزئي). source_line لقطة وقت الإنشاء وقد تنزاح مع تحرير الوثائق.",
+  "note_ar": "سجل ادعاءات رئيسية من README/STATUS؛ كل ادعاء مرتبط باختبارات موجودة فعلًا يتحقق منها tests/test_claims_have_evidence.py. أضيفت ادعاءات Q7-Q11 في 0.5.0. source_line لقطة تقريبية وقد تنزاح مع تحرير الوثائق.",
   "claims": [
     {
       "id": "no-effect-outside-gateway",
@@ -161,6 +161,58 @@
       "source_line": 66,
       "evidence_tests": [
         "tests.test_cluster.TestNodeRegistry.test_dead_node_partitions_reassigned_with_epoch_bump"
+      ]
+    },
+    {
+      "id": "mutation-gate-guards-security-checks",
+      "text_ar": "بوابة طفرات لا تقل عن 23 طفرة مقتولة، وفحص أمني جديد بلا طفرة تحرسه يُرفض في release-check",
+      "source_file": "README.md",
+      "source_line": 1,
+      "evidence_tests": [
+        "tests.test_mutation_killers.Q7MutationKillerTests.test_orchestrator_provider_guard_refuses_human_mode",
+        "tests.test_mutation_killers.Q7MutationKillerTests.test_fingerprint_block_stops_key_rotation"
+      ]
+    },
+    {
+      "id": "linear-pattern-matcher",
+      "text_ar": "أنماط مخططات JSON تُطابَق بمطابق Thompson NFA خطي، والأنماط الكارثية مرفوضة fail-closed",
+      "source_file": "README.md",
+      "source_line": 1,
+      "evidence_tests": [
+        "tests.test_linear_pattern.LinearPatternTests.test_catastrophic_patterns_refused_fail_closed",
+        "tests.test_linear_pattern.LinearPatternTests.test_all_contract_patterns_accepted_and_agree_with_re"
+      ]
+    },
+    {
+      "id": "status-from-release-json-anchor-truth",
+      "text_ar": "STATUS مولّد فقط من release.json، وuao status يتحقق من المرساة ويكشف حذف ذيل التدقيق",
+      "source_file": "STATUS.md",
+      "source_line": 1,
+      "evidence_tests": [
+        "tests.test_claims_have_evidence.GenStatusTests.test_missing_release_fails_and_writes_nothing",
+        "tests.test_status_anchor.StatusAnchorTests.test_status_reports_anchor_mismatch_after_tail_deletion"
+      ]
+    },
+    {
+      "id": "cluster-kill-stages-exactly-once",
+      "text_ar": "قتل عامل العنقود في ثلاث مراحل يبقي الأثر الفريد=1، ووكيل TCP يقطع العقدة شبكيًا، والعامل يصل النواة عبر KernelClient",
+      "source_file": "README.md",
+      "source_line": 1,
+      "evidence_tests": [
+        "tests.test_cluster_kill_stages.ClusterKillStageTests.test_kill_after_effect_before_effect_record",
+        "tests.test_cluster_kill_stages.ClusterKillStageTests.test_tcp_proxy_cuts_node_network_and_heals",
+        "tests.test_cluster_kill_stages.ClusterKillStageTests.test_node_worker_reaches_kernel_via_kernel_client"
+      ]
+    },
+    {
+      "id": "generated-domains-kernel-unchanged",
+      "text_ar": "20 حزمة مجال مولّدة تمر inbox موقعة وتنفذ خطة دون تغيير النواة، وsafety_envelope لا يُتجاوز بالموافقة أو النص أو الحذف",
+      "source_file": "README.md",
+      "source_line": 1,
+      "evidence_tests": [
+        "tests.test_domain_pack_proof.GeneratedDomainProofTests.test_twenty_generated_packs_inbox_plan_kernel_unchanged",
+        "tests.test_domain_pack_proof.SignedPackTests.test_unsigned_and_forged_packs_refused",
+        "tests.test_domain_pack_proof.SafetyEnvelopeTests.test_envelope_not_overridden_by_approval_string_or_missing"
       ]
     }
   ]

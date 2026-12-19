@@ -38,6 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
+from .kernel import Kernel
 from .adapters import AdapterCatalog, AdapterSpec, CallableAdapter
 from .canonical import digest, redact, scrub_text, scrub_value
 from .errors import (
@@ -158,6 +159,17 @@ def latency_summary(values: list[float]) -> dict[str, float]:
 # Small in-memory UAO system for gateway/orchestrator scenarios.
 # --------------------------------------------------------------------------
 
+def _simulated_client(kernel, catalog):
+    """Explicit simulated in-process client for this local proof."""
+    import types
+    import warnings
+    from .kernel_host import HostedSystem, InProcessKernelClient
+    host = HostedSystem("universal-reference", kernel,
+                        types.SimpleNamespace(catalog=catalog), None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return InProcessKernelClient(host)
+
 @dataclass
 class _MiniSystem:
     registry: CapabilityRegistry
@@ -172,17 +184,16 @@ class _MiniSystem:
 
 
 def _mini_system() -> _MiniSystem:
-    registry = CapabilityRegistry()
-    approvals = ApprovalStore(simulated=True)
-    audit = AuditLog()
-    gateway = ToolGateway(registry, approvals=approvals, audit=audit)
-    catalog = AdapterCatalog(registry, gateway)
+    kernel = Kernel(simulated=True)
+    registry = kernel.registry
+    approvals = kernel.approvals
+    audit = kernel.audit
+    gateway = kernel.gateway
+    catalog = AdapterCatalog(registry, gateway, simulated=True)
     owner = Identity(id="chaos-owner", kind="user")
     actor = Identity(id="chaos-actor", kind="agent")
-    authority = DelegationAuthority()
-    orchestrator = Orchestrator(
-        registry=registry, gateway=gateway, catalog=catalog,
-        authority=authority, approvals=approvals, owner=owner, actor=actor,
+    authority = kernel.authority
+    orchestrator = Orchestrator(kernel_client=_simulated_client(kernel, catalog), registry=registry, catalog=catalog, owner=owner, actor=actor,
     )
     return _MiniSystem(registry, gateway, catalog, authority, approvals,
                        audit, owner, actor, orchestrator)
@@ -788,6 +799,7 @@ def _scenario_injection(root: Path, cfg: ChaosConfig) -> tuple[bool, dict[str, A
             component_id="chaos.admin", kind="tool", name="Admin delete",
             operation_id="delete", capability="chaos.admin",
             side_effect=SideEffect.IRREVERSIBLE, approval_required=True,
+            resource_template="notes/admin",
             description=injection,
         ),
         lambda arguments: {"deleted": True},
@@ -838,7 +850,8 @@ def _scenario_injection(root: Path, cfg: ChaosConfig) -> tuple[bool, dict[str, A
     shortlist = [s.operation_key for s in system.catalog.select("chaos.echo")]
     decision = system.gateway.policy.decide(
         registry=system.registry, actor=system.actor, context=context,
-        grant=grant, component_id="chaos.admin", operation_id="delete",
+        grant=grant, authority=system.authority,
+        component_id="chaos.admin", operation_id="delete",
         resource="notes/admin", arguments={"note": injection},
     )
     spec = system.catalog.specs["chaos.echo:read"]
@@ -1108,6 +1121,7 @@ def _scenario_resource_contention(root: Path, cfg: ChaosConfig) -> tuple[bool, d
             component_id="chaos.writer", kind="tool", name="Shared writer",
             operation_id="write", capability="chaos.write_shared",
             side_effect=SideEffect.REVERSIBLE_WRITE, reversible=True,
+            resource_template="notes/shared-counter",
         ),
         writer,
     ))

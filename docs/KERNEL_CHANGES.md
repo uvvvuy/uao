@@ -35,3 +35,34 @@ and an ABI bump.
 - `kernel/server.py`: Unix-socket kernel boundary with signed IPC
   frames (execute/reconcile/approve/status only); in-process kernel
   requires an explicit warning flag.
+
+## ABI 3 (2026-12-19, local, unpushed; directive 2 slice Q5-Q6)
+
+Narrowing only; no authority widened:
+
+- `gateway.py`: handler table in a closure behind `MappingProxyType`;
+  every register/replace/remove writes an audit event; table
+  fingerprint (keys + handler identity) checked before each execute,
+  unaudited change refuses execution (R8 detection in-process; the
+  boundary itself is the kernel process).
+- `registry.py` enters the lock (R17): lifecycle part the kernel
+  imports. `promote_to_enabled` is removed from production code
+  entirely (now `tests/_support.py` only, simulated-labelled);
+  embedded components activate from the signed bootstrap document,
+  inbox components only through inbox gates. The `bootstrap:` actor
+  prefix and the test-only env bypass mean nothing (R10).
+- `kernel/server.py`: builds its own Kernel + hosted profile inside
+  the kernel process (no injected executor/callable); execute/
+  approve/reconcile/status plus coordinator messages, all signed
+  envelopes from enrolled `kernel_client` principals; unsigned/
+  unknown/forged refused.
+- `kernel/client.py` (new, locked): signed-envelope client; client
+  files (orchestrator/service/workers/cluster/cli) import no
+  gateway/security/kernel.core, enforced by AST test.
+- `kernel/bootstrap.py` (new, locked): owner+approver signed
+  bootstrap verification against enrolled principals (distinct
+  controllers); unsigned/forged/single/same-controller refused.
+  First key generation limit documented in the module: shipped
+  document is unsigned because owner keys are the owner's decision;
+  fresh-state simulated local init is labelled and audited, and is
+  unavailable once real principals exist.

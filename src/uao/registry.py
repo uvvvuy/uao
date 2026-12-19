@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import threading
 from collections import Counter
 from typing import Any
@@ -117,60 +116,6 @@ class CapabilityRegistry:
                     component.lifecycle_events = previous_events
                     raise
             return component
-
-    def promote_to_enabled(self, component_id: str, *, actor: str, version: str | None = None) -> Component:
-        """Walk every lifecycle gate in order; used only for trusted local demo parts."""
-        with self._lock:
-            return self._promote_locked(component_id, actor=actor, version=version)
-
-    def _promote_locked(
-        self, component_id: str, *, actor: str, version: str | None = None
-    ) -> Component:
-        component = self.get(component_id, version)
-        if component is None:
-            raise RegistryError(f"unknown component: {component_id}")
-        if component.manifest:
-            raise RegistryError(
-                "promote_to_enabled is only for trusted local components "
-                "without an inbox manifest; inbox components must pass "
-                "inspect/test/approve/enable gates"
-            )
-        if not str(actor).strip():
-            raise RegistryError("promote actor is required")
-        # Single-actor promotion is a bootstrap/test path only (P3):
-        # production components pass inbox gates with signed actors.
-        # The actor label must honestly say so.
-        if os.environ.get("UAO_TEST_ONLY") != "1" and not str(actor).startswith(
-            ("simulated-", "local-bootstrap", "bootstrap:")
-        ):
-            raise RegistryError(
-                "promote_to_enabled requires a labelled bootstrap actor "
-                "or UAO_TEST_ONLY=1; use inbox gates with signed actors"
-            )
-        chain = [
-            LifecycleState.DISCOVERED,
-            LifecycleState.QUARANTINED,
-            LifecycleState.INSPECTED,
-            LifecycleState.TESTED,
-            LifecycleState.APPROVED,
-            LifecycleState.ENABLED,
-        ]
-        if component.state not in chain:
-            raise RegistryError(f"cannot promote component from {component.state.value}")
-        previous_state = component.state
-        previous_history = list(component.history)
-        previous_events = list(component.lifecycle_events)
-        for target in chain[chain.index(component.state) + 1 :]:
-            component.transition(target, actor=actor, reason="local walking skeleton gate")
-        if self.store is not None and component.state is not previous_state:
-            try:
-                self.store.save_component(component)
-            except Exception:
-                component.state = previous_state
-                component.history = previous_history
-                component.lifecycle_events = previous_events
-                raise
-        return component
 
     def add_deployment(self, deployment: Deployment) -> Deployment:
         with self._lock:

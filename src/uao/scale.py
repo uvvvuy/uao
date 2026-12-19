@@ -19,6 +19,7 @@ from typing import Any
 
 from .adapters import AdapterCatalog, AdapterSpec, CallableAdapter
 from .gateway import ToolGateway
+from .kernel import Kernel
 from .models import Identity, LifecycleState, SideEffect
 from .orchestrator import Orchestrator, Plan, PlanTask
 from .registry import CapabilityRegistry
@@ -37,6 +38,17 @@ def _percentile(values: list[float], percent: float) -> float:
     index = min(len(ordered) - 1, max(0, int(round(percent / 100 * len(ordered))) - 1))
     return ordered[index]
 
+
+def _simulated_client(kernel, catalog):
+    """Explicit simulated in-process client for this local proof."""
+    import types
+    import warnings
+    from .kernel_host import HostedSystem, InProcessKernelClient
+    host = HostedSystem("universal-reference", kernel,
+                        types.SimpleNamespace(catalog=catalog), None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return InProcessKernelClient(host)
 
 def run_scale_test(
     *,
@@ -60,20 +72,16 @@ def run_scale_test(
     if isinstance(failure_every, bool) or not isinstance(failure_every, int) or not 0 <= failure_every <= 10000:
         raise ValueError("failure_every out of range")
     started = time.perf_counter()
-    registry = CapabilityRegistry()
-    approvals = ApprovalStore(simulated=True)
-    audit = AuditLog()
-    gateway = ToolGateway(registry, approvals=approvals, audit=audit)
-    catalog = AdapterCatalog(registry, gateway)
+    kernel = Kernel(simulated=True)
+    registry = kernel.registry
+    approvals = kernel.approvals
+    audit = kernel.audit
+    gateway = kernel.gateway
+    catalog = AdapterCatalog(registry, gateway, simulated=True)
     owner = Identity(id="scale-owner", kind="user")
     actor = Identity(id="scale-orchestrator", kind="agent")
-    authority = DelegationAuthority()
-    orchestrator = Orchestrator(
-        registry=registry,
-        gateway=gateway,
-        catalog=catalog,
-        authority=authority,
-        approvals=approvals,
+    authority = kernel.authority
+    orchestrator = Orchestrator(kernel_client=_simulated_client(kernel, catalog), registry=registry, catalog=catalog,
         owner=owner,
         actor=actor,
     )

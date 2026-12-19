@@ -1,31 +1,30 @@
 #!/usr/bin/env python3
-"""Generate the factual section of STATUS.md (P0/P11): numbers, not prose.
+"""Generate the factual section of STATUS.md from release.json only (Q9).
 
-Reads release.json when present (scalar verdict fields only) and otherwise
-falls back to light local checks: package version (single source in
-src/uao/__init__.py), test count by AST, git HEAD if available, and an
-environment fingerprint.  The generated block lives between
-<!-- GENERATED:BEGIN --> and <!-- GENERATED:END --> markers.
+STATUS numbers come from exactly one source: the ``release.json``
+report written by ``python3 -m uao release-check --out release.json``.
+There is no AST test counting, no light local fallback, and no
+hand-written number: if release.json is missing, unreadable, not a
+passing release-check report, or its version disagrees with the
+package version, this script fails and writes nothing.
+
+The local tree may have no commits (pushing is the owner's
+decision); then the generated block says so explicitly instead of
+claiming a clean HEAD fingerprint.
 
     python3 scripts/gen-status.py --write [--status PATH] [--release PATH]
     python3 scripts/gen-status.py --check [--status PATH] [--release PATH]
 
---check exits 1 when the block is missing or stale (the date is day-granular
-so a same-day check is stable).  --write replaces the block, or appends it
-when the markers are absent.  Standard library only.
+Standard library only.
 """
 
 from __future__ import annotations
 
 import argparse
-import ast
 import json
-import os
-import platform
 import re
 import subprocess
 import sys
-from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,16 +40,6 @@ def package_version(root: Path) -> str:
     return match.group(1)
 
 
-def count_tests(root: Path) -> int:
-    total = 0
-    for path in sorted((root / "tests").glob("test_*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
-                total += 1
-    return total
-
-
 def git_head(root: Path) -> str | None:
     try:
         result = subprocess.run(
@@ -63,47 +52,84 @@ def git_head(root: Path) -> str | None:
     return sha if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
-def release_summary(release_path: Path) -> dict | None:
+def load_release(release_path: Path, root: Path) -> dict:
+    """The release report, or exit without writing anything."""
     if not release_path.is_file():
-        return None
+        raise SystemExit(
+            f"gen-status: {release_path} is missing; STATUS is "
+            "generated only from a release-check report "
+            "(python3 -m uao release-check --out release.json). "
+            "Nothing written.")
     try:
         data = json.loads(release_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"error": "release.json unreadable"}
-    if not isinstance(data, dict):
-        return {"error": "release.json is not an object"}
-    # Scalars only: never echo nested report bodies into STATUS.
-    return {
-        key: data[key]
-        for key in ("ok", "passed", "verdict", "kind", "generated_at", "version")
-        if isinstance(data.get(key), (bool, int, float, str))
-    } or {"present": True}
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"gen-status: release.json unreadable ({exc}); "
+            "nothing written.") from None
+    if not isinstance(data, dict) or data.get("kind") != "uao_release_check":
+        raise SystemExit(
+            "gen-status: release.json is not a uao_release_check "
+            "report; nothing written.")
+    if data.get("ok") is not True or data.get("verdict") != "pass":
+        raise SystemExit(
+            "gen-status: release-check did not pass; STATUS is not "
+            "generated from a failing report. Nothing written.")
+    version = package_version(root)
+    if data.get("version") != version:
+        raise SystemExit(
+            f"gen-status: release.json version {data.get('version')!r} "
+            f"!= package version {version!r}; rerun release-check. "
+            "Nothing written.")
+    return data
+
+
+def _stage(report: dict, name: str) -> dict:
+    for stage in report.get("stages", []):
+        if isinstance(stage, dict) and stage.get("name") == name:
+            return stage.get("report") or {}
+    return {}
 
 
 def generated_block(root: Path, release_path: Path) -> str:
-    release = release_summary(release_path)
+    report = load_release(release_path, root)
+    unit = _stage(report, "unit_tests")
+    hardening = _stage(report, "hardening_gates")
+    tests_run = unit.get("tests_run")
+    mutations = hardening.get("mutations")
+    survived = hardening.get("mutations_survived")
+    head = git_head(root)
     lines = [
         BEGIN,
-        "## أرقام فعلية (مولّدة آليًا — لا تُحرَّر يدويًا)",
+        "## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)",
         "",
-        f"- التاريخ: {date.today().isoformat()}",
-        f"- إصدار الحزمة (`__version__`): {package_version(root)}",
-        f"- عدد اختبارات `tests/test_*.py` (عدّ AST، لا تشغيل): {count_tests(root)}",
-        f"- git HEAD: {git_head(root) or 'غير متاح'}",
-        f"- البيئة: Python {platform.python_version()}، "
-        f"{platform.platform()}، cpu_count={os.cpu_count()}",
+        f"- إصدار الحزمة: {report['version']}",
+        f"- نتيجة release-check: {report['verdict']} "
+        f"(ok={str(report['ok']).lower()})",
+        "- توليد التقرير: "
+        + str(report.get("generated_at") or "غير مسجل في release.json"),
+        "- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): "
+        + (str(tests_run) if isinstance(tests_run, int)
+           else "غير مسجل في release.json"),
+        "- بوابة الطفرات: "
+        + (f"mutations={mutations}, survived={survived}"
+           if isinstance(mutations, int) and isinstance(survived, int)
+           else "غير مسجلة في release.json"),
+        f"- نطاق الفحص: {report.get('scope', 'غير مسجل')}",
     ]
-    if release is None:
-        lines.append("- release.json: غير موجود؛ الأرقام أعلاه من فحوصات خفيفة محلية فقط، "
-                     "وليست نتيجة release-check.")
+    if head:
+        lines.append(f"- git HEAD: {head}")
     else:
-        lines.append(f"- release.json: `{json.dumps(release, ensure_ascii=False, sort_keys=True)}`")
+        lines.append(
+            "- بصمة HEAD: غير متاحة — الشجرة المحلية بلا commits "
+            "والدفع قرار مالك لاحق؛ هذا حد صريح، ولا ادعاء HEAD "
+            "نظيف أو commit منشور.")
     lines.append(END)
     return "\n".join(lines)
 
 
 def splice(text: str, block: str) -> str:
-    pattern = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END), flags=re.DOTALL)
+    pattern = re.compile(
+        re.escape(BEGIN) + r".*?" + re.escape(END), flags=re.DOTALL)
     if pattern.search(text):
         return pattern.sub(lambda _m: block, text, count=1)
     return text.rstrip("\n") + "\n\n" + block + "\n"
@@ -119,19 +145,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--status", default=str(ROOT / "STATUS.md"))
     parser.add_argument("--release", default=str(ROOT / "release.json"))
     parser.add_argument("--root", default=str(ROOT),
-                        help="project root for version/test counting")
+                        help="project root for version checking")
     args = parser.parse_args(argv)
 
     status_path = Path(args.status)
-    block = generated_block(Path(args.root), Path(args.release))
-    current = status_path.read_text(encoding="utf-8") if status_path.is_file() else ""
+    try:
+        block = generated_block(Path(args.root), Path(args.release))
+    except SystemExit as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    current = (status_path.read_text(encoding="utf-8")
+               if status_path.is_file() else "")
     updated = splice(current, block)
     if args.check:
         if updated == current:
             print("STATUS generated block is current")
             return 0
-        print("STATUS generated block is missing or stale; run gen-status.py --write",
-              file=sys.stderr)
+        print("STATUS generated block is missing or stale; "
+              "run gen-status.py --write", file=sys.stderr)
         return 1
     status_path.write_text(updated, encoding="utf-8")
     print(f"wrote generated block to {status_path}")

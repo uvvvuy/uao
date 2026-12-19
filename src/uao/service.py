@@ -8,7 +8,7 @@ timestamps are windowed, bodies are size-capped, and each identity is
 rate limited and has its own live-nonce quota (derived from its rate
 and the signature window), so one identity filling its quota rejects
 only itself (429) and can never lock the others out (M4).  Every execution still goes through the orchestrator and
-tool gateway — the API is a door, not a bypass.
+kernel client to a kernel subprocess (Q5) — the API is a door, not a bypass.
 
 Role matrix (roles are additive when combined on one identity):
 
@@ -63,9 +63,9 @@ from .canonical import redact, scrub_text
 from .errors import UAOError, ValidationError
 from .models import Identity
 from .ops import health_report
-from .orchestrator import Plan, PlanTask
+from .kernel.client import connect_or_launch_kernel, in_process_kernel_requested
+from .orchestrator import Plan, PlanTask, client_orchestrator
 from .planner import GoalPlanner, GoalSpec
-from .scenarios import build_universal_system
 from .workers import JobQueue
 
 MAX_BODY_BYTES = 256 * 1024
@@ -571,8 +571,34 @@ class _ApiError(Exception):
         self.message_ar = message_ar or message
 
 
+@dataclass
+class _ClientSystem:
+    client: Any
+    registry: Any
+    catalog: Any
+    catalog_payload: dict[str, Any]
+    orchestrator: Any
+
+
+class _InProcessServiceKernel:
+    """UAO_IN_PROCESS_KERNEL=1 fallback (warned, dev/test only)."""
+
+    def __init__(self, state_path: str) -> None:
+        from .scenarios import in_process_service_client
+        self._holder = in_process_service_client(state_path)
+        self.client = self._holder.client
+
+    def close(self) -> None:
+        self._holder.close()
+
+
 class UaoService:
-    """Owns config, auth state, rate limits, and per-request systems."""
+    """Owns config, auth state, rate limits, and a kernel subprocess.
+
+    Execution/authority live in the kernel process; this service is
+    a signed KernelClient (Q5).  UAO_IN_PROCESS_KERNEL=1 is the
+    warned development fallback and fails release-check.
+    """
 
     def __init__(self, config: ServiceConfig) -> None:
         validate_service_config(config)
@@ -587,12 +613,17 @@ class UaoService:
         self._global_nonce_alarm_threshold = GLOBAL_NONCE_ALARM_THRESHOLD
         self._nonce_alarm_active = False
         self.queue = JobQueue(config.queue_path) if config.queue_path else None
+        self._kernel_process: Any = None
+        self.kernel_mode = "process"
 
     @property
     def nonce_quota_per_identity(self) -> int:
         return max_live_nonces_per_identity(self.config.rate_per_minute)
 
     def close(self) -> None:
+        if self._kernel_process is not None:
+            self._kernel_process.close()
+            self._kernel_process = None
         if self.queue is not None:
             self.queue.close()
 
@@ -820,22 +851,41 @@ class UaoService:
                 "هويتك لا تملك الصلاحية لهذا الإجراء؛ لا انتحال للمسند إليه",
             )
 
-    # -- system access -------------------------------------------------------
+    # -- kernel access -----------------------------------------------------
+    def _client(self) -> Any:
+        if self._kernel_process is None:
+            if in_process_kernel_requested():
+                self.kernel_mode = "in_process"
+                self._kernel_process = _InProcessServiceKernel(
+                    self.config.state_path)
+            else:
+                self._kernel_process = connect_or_launch_kernel(
+                    self.config.state_path, profile="universal-service")
+        return self._kernel_process.client
+
     def _with_system(self, fn: Any) -> Any:
+        """Run fn against a client-side system view (kernel subprocess)."""
         with self._system_lock:
-            system = build_universal_system(self.config.state_path, mode="service")
-            try:
-                return fn(system)
-            finally:
-                system.close()
+            client = self._client()
+            catalog_payload = client.call("catalog", {})
+            from .catalog import catalog_view, registry_replica
+            registry = registry_replica(catalog_payload)
+            system = _ClientSystem(
+                client=client, registry=registry,
+                catalog=catalog_view(client, catalog_payload, registry),
+                catalog_payload=catalog_payload,
+                orchestrator=client_orchestrator(client, simulated=False))
+            return fn(system)
 
     # -- endpoints -----------------------------------------------------------
     def capabilities(self) -> dict[str, Any]:
         def run(system: Any) -> dict[str, Any]:
             return {
-                "counts": system.registry.counts(),
-                "catalog": system.catalog.counts(),
-                "components": system.registry.list_components(),
+                "counts": system.catalog_payload["counts"],
+                "catalog": system.catalog_payload["catalog_counts"],
+                "components": system.catalog_payload["component_list"],
+                "kernel_mode": self.kernel_mode,
+                "bootstrap_mode": system.catalog_payload["bootstrap_mode"],
                 "message_ar": (
                     "القدرات المرتبطة محليًا وحالتها. أي قدرة جديدة تحتاج "
                     "واجهة وصلاحية وبيانات واعتمادًا قبل تفعيلها."
@@ -927,11 +977,11 @@ class UaoService:
             self.require_exact(identity, "human", "company")
 
         def run(system: Any) -> dict[str, Any]:
-            tasks = sorted(system.human_tasks.tasks.values(), key=lambda t: t.id)
+            tasks = system.client.call("human_tasks", {})["human_tasks"]
             if not see_all:
-                tasks = [t for t in tasks if t.assignee == identity.id]
+                tasks = [t for t in tasks if t["assignee"] == identity.id]
             return {
-                "human_tasks": [task.to_record() for task in tasks],
+                "human_tasks": tasks,
                 "message_ar": "مهام البشر والفرق والشركات: إسناد ودليل ومهلة، لا تحكم",
             }
 
@@ -954,14 +1004,16 @@ class UaoService:
             raise _ApiError(404, "unknown human task action", "إجراء غير معروف")
 
         def run(system: Any) -> dict[str, Any]:
-            task = system.human_tasks.tasks.get(task_id)
+            task = next(
+                (t for t in system.client.call("human_tasks", {})["human_tasks"]
+                 if t["id"] == task_id), None)
             if task is None:
                 raise _ApiError(404, f"unknown human task {task_id}",
                                 "لا توجد مهمة بشرية بهذا المعرف")
-            if identity.id != task.assignee:
+            if identity.id != task["assignee"]:
                 raise _ApiError(
                     403,
-                    f"only assignee {task.assignee} may {action} this task",
+                    f"only assignee {task['assignee']} may {action} this task",
                     "المسند إليه فقط يستطيع تنفيذ هذا الإجراء؛ لا انتحال",
                 )
             arguments: dict[str, Any] = {
@@ -988,7 +1040,7 @@ class UaoService:
             # The gateway actor for this run is the signed-in assignee
             # themselves (verified above), never the orchestrator agent
             # impersonating them.  Restored afterwards; _with_system
-            # serialises system access.
+            # serialises kernel access.
             previous_actor = system.orchestrator.actor
             kind = "company" if identity.has_exact("company") else "human"
             system.orchestrator.actor = Identity(id=identity.id, kind=kind)
@@ -996,9 +1048,11 @@ class UaoService:
                 status = system.orchestrator.run(plan.id)
             finally:
                 system.orchestrator.actor = previous_actor
-            updated = system.human_tasks.tasks[task_id]
+            updated = next(
+                t for t in system.client.call("human_tasks", {})["human_tasks"]
+                if t["id"] == task_id)
             return {
-                "human_task": updated.to_record(),
+                "human_task": updated,
                 "plan_status": status["status"],
                 "message_ar": "نُفذ الإجراء عبر البوابة وسُجل في التدقيق",
             }
@@ -1007,19 +1061,15 @@ class UaoService:
 
     def approvals(self) -> dict[str, Any]:
         def run(system: Any) -> dict[str, Any]:
-            items = []
-            for approval in sorted(
-                system.approvals.approvals.values(), key=lambda a: a.id
-            ):
-                items.append({
-                    "id": approval.id,
-                    "status": approval.status,
-                    "requested_by": approval.requested_by,
-                    "approver": approval.approver,
-                    "summary": approval.summary,
-                    "action_digest": approval.action_digest,
-                    "expires_at": approval.expires_at.isoformat(),
-                })
+            items = [{
+                "id": approval["id"],
+                "status": approval["status"],
+                "requested_by": approval["requested_by"],
+                "approver": approval["approver"],
+                "summary": approval["summary"],
+                "action_digest": approval["action_digest"],
+                "expires_at": approval["expires_at"],
+            } for approval in system.client.call("approvals", {})["approvals"]]
             return {
                 "approvals": items,
                 "message_ar": "الموافقات مرتبطة ببصمة فعل دقيقة وتُستهلك مرة واحدة",
@@ -1029,54 +1079,47 @@ class UaoService:
 
     def approval_action(self, approval_id: str, action: str,
                         identity: ApiIdentity, payload: dict[str, Any]) -> dict[str, Any]:
-        """Signed human approval/rejection (C1/P4).
+        """Signed human approval/rejection (C1/P4, Q2/R11).
 
-        The approver signs an envelope (purpose="approval") with a key
-        derived as SHA256(api_key); the kernel verifies it against the
-        principal registry.  The API key itself never approves alone:
-        the envelope must bind approval_id + action_digest, and the
-        signer must differ from the requester.  After approval, plans
-        waiting on it can be re-run by an operator to resume.
+        API identity (who connects, role approver) is separate from
+        the enrolled human principal (who signs): the envelope is
+        verified against the kernel's durable principal registry, with
+        a key different from the API key and a durable nonce.  No
+        temporary registry is minted from the API key.
         """
         envelope = payload.get("envelope")
         if not isinstance(envelope, dict):
             raise _ApiError(400, "signed approval envelope is required",
                             "يلزم ظرف موافقة موقّع من المعتمِد")
+        if envelope.get("signer_id") != identity.id:
+            raise _ApiError(403, "envelope signer is not the authenticated approver",
+                            "الموقّع ليس المعتمِد المصادَق")
         def run(system: Any) -> dict[str, Any]:
-            from .kernel.principals import PrincipalRegistry
-            registry = PrincipalRegistry()
-            derived = hashlib.sha256(identity.key).digest()
-            registry.register(Identity(id=identity.id, kind="human"),
-                              controller=identity.id, key_bytes=derived)
-            principal, signed = registry.verify(
-                envelope, purpose="approval")
-            if principal.id != identity.id:
-                raise _ApiError(403, "envelope signer is not the authenticated approver",
-                                "الموقّع ليس المعتمِد المصادَق")
-            if signed.get("approval_id") != approval_id:
-                raise _ApiError(400, "envelope is for a different approval",
-                                "الظرف لموافقة مختلفة")
-            approval = system.approvals.approvals.get(approval_id)
+            approval = next(
+                (a for a in system.client.call("approvals", {})["approvals"]
+                 if a["id"] == approval_id), None)
             if approval is None:
                 raise _ApiError(404, "unknown approval", "موافقة غير معروفة")
-            if signed.get("action_digest") != approval.action_digest:
-                raise _ApiError(400, "signed digest does not match this action",
-                                "بصمة الظرف لا تطابق هذا الفعل")
-            if action == "approve":
-                # VerifiedPrincipal path: approve() accepts verified only.
-                updated = system.approvals.approve(approval_id, approver=principal)
-                return {"approval": {"id": updated.id, "status": updated.status,
-                                     "approvers": list(updated.approvers)},
-                        "message_ar": "اعتُمدت بظرف موقّع؛ أعد تشغيل الخطة للاستئناف"}
-            if action == "reject":
-                if approval.status != "pending":
-                    raise _ApiError(409, f"approval is {approval.status}",
-                                    "الموافقة ليست معلّقة")
-                approval.status = "rejected"
-                if system.approvals.store is not None:
-                    system.approvals.store.save_approval(approval)
-                return {"approval": {"id": approval.id, "status": "rejected"},
-                        "message_ar": "رُفضت بظرف موقّع"}
+            try:
+                if action == "approve":
+                    updated = system.client.approve(
+                        approval_id, envelope=envelope)["approval"]
+                    return {"approval": {"id": updated["id"], "status": updated["status"],
+                                         "approvers": list(updated["approvers"])},
+                            "message_ar": "اعتُمدت بظرف موقّع؛ أعد تشغيل الخطة للاستئناف"}
+                if action == "reject":
+                    if approval["status"] != "pending":
+                        raise _ApiError(409, f"approval is {approval['status']}",
+                                        "الموافقة ليست معلّقة")
+                    system.client.reject(approval_id, envelope=envelope)
+                    return {"approval": {"id": approval.id, "status": "rejected"},
+                            "message_ar": "رُفضت بظرف موقّع"}
+            except _ApiError:
+                raise
+            except Exception as exc:
+                raise _ApiError(
+                    403, f"signed approval refused: {exc}",
+                    "رُفض الظرف الموقّع؛ تحقق من تسجيل المعتمِد ومفتاحه") from None
             raise _ApiError(404, "unknown approval action", "إجراء غير معروف")
         return self._with_system(run)
 

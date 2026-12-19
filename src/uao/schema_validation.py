@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from .canonical import canonical_json
+from .linear_pattern import PatternError, linear_search, pattern_is_supported
 from .errors import ValidationError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -266,11 +267,10 @@ def _valid_format(value: str, fmt: str) -> bool | None:
             return False
         return True
     if fmt == "regex":
-        try:
-            re.compile(value)
-        except re.error:
-            return False
-        return True
+        # Only patterns the linear matcher can execute are accepted
+        # (Q8): a stored regex outside the safe subset fails closed
+        # instead of being handed to a backtracking engine later.
+        return pattern_is_supported(value)
     if fmt == "duration":
         return bool(
             re.fullmatch(
@@ -285,43 +285,19 @@ def _valid_format(value: str, fmt: str) -> bool | None:
 
 
 def _pattern_is_safe(pattern: Any) -> bool:
-    """Reject patterns prone to catastrophic backtracking.
+    """True only for patterns the linear-time matcher supports (Q8).
 
-    Python ``re`` has no timeout, so nested quantifiers, backreferences
-    and lookarounds in untrusted schemas fail closed instead of
-    risking ReDoS.  Ordinary anchored patterns used by contracts pass.
+    Schema patterns are never matched with ``re``: execution goes
+    through :mod:`uao.linear_pattern` (Thompson NFA), and anything
+    outside its safe subset -- nested quantification such as
+    ``^((a+)?)+$``, backreferences, lookarounds -- is refused here,
+    at schema-check time, fail closed.
     """
-    if not isinstance(pattern, str) or len(pattern) > _MAX_PATTERN_LENGTH:
-        return False
-    if re.search(r"\\[1-9]|\(\?P=", pattern):
-        return False
-    # Nested unbounded quantifier with no separator, e.g. (a+)+,
-    # (.*)*, ([a-z]+)+, (a|aa)+.  Separator-bounded groups such as
-    # ([a-z0-9-]+\.)* / (\.[a-z][a-z0-9_]*)+ and bounded repeats
-    # {1,7} are allowed (the UAO contracts use them).
-    for match in re.finditer(r"\(([^()]*)\)([+*?]|\{\d+(?:,\d*)?\})", pattern):
-        inner = match.group(1)
-        without_classes = re.sub(r"\[[^\]]*\]", "C", inner)
-        # Any inner quantifier (+, *, ?, {m,n}) under an outer quantifier
-        # is nested quantification: (a{1,10}){1,10}, (a?){n}, (a+){n}.
-        outer = match.group(2)
-        if outer != "?" and re.search(r"[+*?]|\{\d+(?:,\d*)?\}", without_classes) and not (
-            inner.startswith("\\.") or inner.endswith("\\.")
-        ):
-            return False
-        if "|" in inner:
-            alternatives = [a for a in inner.split("|") if a]
-            for i, left in enumerate(alternatives):
-                for right in alternatives[i + 1:]:
-                    if left.startswith(right) or right.startswith(left):
-                        return False
-    if re.search(r"(?:\.\*){3,}|(?:\.\+){3,}", pattern):
-        return False
-    try:
-        re.compile(pattern)
-    except re.error:
-        return False
-    return True
+    return (
+        isinstance(pattern, str)
+        and len(pattern) <= _MAX_PATTERN_LENGTH
+        and pattern_is_supported(pattern)
+    )
 
 
 def _is_nonneg_int(value: Any) -> bool:
@@ -397,7 +373,7 @@ class _Validator:
                 ):
                     bad(keyword, f"{keyword} must be a finite number")
         if "pattern" in schema and not _pattern_is_safe(schema["pattern"]):
-            bad("pattern", "pattern is invalid or unsafe (ReDoS-prone)")
+            bad("pattern", "unsupported pattern in linear matcher (fail closed)")
         if "format" in schema and schema["format"] not in _KNOWN_FORMATS:
             bad("format", f"unknown format {schema['format']!r}; refusing to ignore it")
         if "required" in schema:
@@ -415,7 +391,7 @@ class _Validator:
         if isinstance(schema.get("patternProperties"), dict):
             for pattern in schema["patternProperties"]:
                 if not _pattern_is_safe(pattern):
-                    bad("patternProperties", "patternProperties pattern is unsafe")
+                    bad("patternProperties", "unsupported patternProperties pattern in linear matcher")
         if "dependentRequired" in schema:
             value = schema["dependentRequired"]
             if not isinstance(value, dict) or not all(
@@ -643,10 +619,10 @@ class _Validator:
                 )
             else:
                 try:
-                    matched = re.search(schema["pattern"], instance) is not None
-                except (re.error, TypeError) as exc:
+                    matched = linear_search(schema["pattern"], instance)
+                except (PatternError, TypeError) as exc:
                     issues.append(
-                        SchemaIssue(path, f"invalid pattern: {exc}", "pattern")
+                        SchemaIssue(path, f"unsupported pattern in linear matcher: {exc}", "pattern")
                     )
                 else:
                     if not matched:
@@ -783,15 +759,15 @@ class _Validator:
             )
             properties = {}
         pattern_properties = schema.get("patternProperties") or {}
-        compiled_patterns: list[tuple[re.Pattern[str], Any]] = []
+        compiled_patterns: list[tuple[str, Any]] = []
         if isinstance(pattern_properties, dict):
             for pattern, subschema in pattern_properties.items():
                 if not _pattern_is_safe(pattern):
                     issues.append(
-                        SchemaIssue(path, "unsafe patternProperties pattern", "patternProperties")
+                        SchemaIssue(path, "unsupported patternProperties pattern in linear matcher", "patternProperties")
                     )
                     continue
-                compiled_patterns.append((re.compile(pattern), subschema))
+                compiled_patterns.append((pattern, subschema))
         elif pattern_properties:
             issues.append(
                 SchemaIssue(path, "patternProperties must be an object", "patternProperties")
@@ -811,7 +787,7 @@ class _Validator:
                     self.validate(value, properties[key], child_path, depth + 1)
                 )
             for pattern, subschema in compiled_patterns:
-                if pattern.search(key):
+                if linear_search(pattern, key):
                     matched = True
                     issues.extend(self.validate(value, subschema, child_path, depth + 1))
             if not matched and "additionalProperties" in schema:
@@ -905,7 +881,7 @@ def check_schema_document(schema: Any) -> list[str]:
             except ValidationError as exc:
                 errors.append(f"{path}: {exc}")
         if "pattern" in node and not _pattern_is_safe(node["pattern"]):
-            errors.append(f"{path}: invalid or unsafe pattern")
+            errors.append(f"{path}: unsupported pattern in linear matcher (fail closed)")
         if "type" in node:
             expected = node["type"]
             values = expected if isinstance(expected, list) else [expected]

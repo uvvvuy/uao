@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests._support import promote_to_enabled
 from uao.demo import DemoAgent, build_demo_system, run_demo
 from uao.errors import (
     ApprovalError,
@@ -34,14 +35,25 @@ from uao.storage import SQLiteStore
 
 
 
-def _attest(case_id, resolution):
+def _attest(gateway, case_id, resolution, result=None):
+    """Register the operator in the *kernel* registry and sign.
+
+    A caller-built registry is never trusted (R3a); the envelope must
+    verify against gateway.principals, and a confirmed result must be
+    bound by its signed digest (R4).
+    """
+    from uao.canonical import digest, scrub_value
     from uao.gateway import Evidence
-    from uao.kernel.principals import PrincipalRegistry
-    registry = PrincipalRegistry()
-    registry.register(Identity(id="operator", kind="human"), controller="operator")
-    envelope = registry.sign("operator", purpose="reconcile",
-                             payload={"case_id": case_id, "resolution": resolution})
-    return Evidence(kind="human_attestation", ref="signed", envelope=envelope), registry
+    principals = gateway.principals
+    if principals.get("operator") is None:
+        principals.register(Identity(id="operator", kind="human"),
+                            controller="operator", key_bytes=b"o" * 40)
+    payload = {"case_id": case_id, "resolution": resolution}
+    if result is not None:
+        payload["result_digest"] = digest(scrub_value(result))
+    envelope = principals.sign("operator", purpose="reconcile",
+                               payload=payload)
+    return Evidence(kind="human_attestation", ref="signed", envelope=envelope)
 
 class PersistentDemoTests(unittest.TestCase):
     def test_demo_replays_after_restart_without_duplicate_effect(self):
@@ -98,7 +110,7 @@ class PersistentDemoTests(unittest.TestCase):
                 loaded = registry.get("tool.x")
                 self.assertIs(loaded.state, LifecycleState.QUARANTINED)
                 self.assertEqual(len(loaded.history), 1)
-                registry.promote_to_enabled("tool.x", actor="simulated-test")
+                promote_to_enabled(registry, "tool.x", actor="simulated-test")
             finally:
                 store.close()
 
@@ -159,16 +171,18 @@ class PersistentGatewayTests(unittest.TestCase):
                         name="Send",
                         side_effect=SideEffect.EXTERNAL_WRITE,
                         approval_required=True,
+                        resource_template="external/message",
                     ),
                 ),
             )
             registry.register(tool)
-            registry.promote_to_enabled("tool.flaky", actor="simulated-test")
+            promote_to_enabled(registry, "tool.flaky", actor="simulated-test")
         approvals = ApprovalStore(store, simulated=True)
         audit = AuditLog(store)
-        gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
-        gateway.register_handler("tool.flaky:send", handler)
         authority = DelegationAuthority(store)
+        gateway = ToolGateway(registry, approvals=approvals, audit=audit,
+                              store=store, authority=authority)
+        gateway.register_handler("tool.flaky:send", handler)
         agent = Identity("agent", "agent")
         context = ContextPack(
             id="ctx",
@@ -251,10 +265,10 @@ class PersistentGatewayTests(unittest.TestCase):
                 self.assertEqual(calls["count"], 1)
                 case = next(iter(gateway.reconciliation_cases.values()))
                 self.assertEqual(case.status, "open")
-                evidence, principals = _attest(case.id, "succeeded")
+                evidence = _attest(gateway, case.id, "succeeded",
+                                   result={"delivered": True})
                 gateway.reconcile(
                     case.id, resolution="succeeded", evidence=evidence,
-                    principal_registry=principals,
                     confirmed_result={"delivered": True},
                 )
                 replay = self._execute(gateway, agent, context, grant)
@@ -314,10 +328,13 @@ store = SQLiteStore({str(path)!r})
 registry = CapabilityRegistry(store)
 tool = Component(id="tool.flaky", kind=ComponentKind.TOOL, name="Flaky", version="1.0.0",
     operations=(Operation(id="send", component_id="tool.flaky", name="Send",
-        side_effect=SideEffect.EXTERNAL_WRITE, approval_required=True),))
+        side_effect=SideEffect.EXTERNAL_WRITE, approval_required=True,
+        resource_template="external/message"),))
 registry.register(tool)
-registry.promote_to_enabled("tool.flaky", actor="simulated-test")
-gateway = ToolGateway(registry, approvals=ApprovalStore(store, simulated=True), audit=AuditLog(store), store=store)
+from uao.kernel.bootstrap import activate_components
+activate_components(registry, "tool.flaky", actor="simulated-test")
+authority = DelegationAuthority(store)
+gateway = ToolGateway(registry, approvals=ApprovalStore(store, simulated=True), audit=AuditLog(store), store=store, authority=authority)
 def handler(arguments):
     Path({str(marker)!r}).write_text("started", encoding="utf-8")
     time.sleep(60)
@@ -326,7 +343,7 @@ gateway.register_handler("tool.flaky:send", handler)
 agent = Identity("agent", "agent")
 context = ContextPack(id="ctx", goal="send", allowed_operations=frozenset({{"tool.flaky:send"}}),
     allowed_resources=("external/*",), policy_profile="approved_write")
-grant = DelegationAuthority(store).issue_root(issuer=Identity("owner", "user"), subject=agent.id,
+grant = authority.issue_root(issuer=Identity("owner", "user"), subject=agent.id,
     operations=frozenset({{"tool.flaky:send"}}), resources=("external/*",), max_calls=200)
 digest = gateway.action_digest_for(actor=agent, context=context, component_id="tool.flaky", operation_id="send", resource="external/message",
     arguments={{"body": "hi"}}, idempotency_key="k-send")

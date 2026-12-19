@@ -59,7 +59,7 @@ class AnchorTests(unittest.TestCase):
         self.assertEqual(anchor["kind"], "uao-audit-anchor")
         self.assertEqual(anchor["audit"]["event_count"], 2)
         self.assertRegex(anchor["audit"]["head_digest"], r"^sha256:[0-9a-f]{64}$")
-        self.assertEqual(anchor["database"]["schema_version"], 3)
+        self.assertEqual(anchor["database"]["schema_version"], 4)
         self.assertEqual(anchor["database"]["bytes"], self.db.stat().st_size)
         self.assertEqual(anchor["prev_anchor_hash"], aa.GENESIS_DIGEST)
         self.assertEqual(anchor["deployment_id"], "dep-1")

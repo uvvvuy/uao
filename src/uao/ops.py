@@ -26,8 +26,17 @@ def _sha256_file(path: Path) -> str:
     return "sha256:" + hasher.hexdigest()
 
 
-def _verify_db_file(path: Path) -> dict[str, Any]:
-    with SQLiteStore(path, read_only=True) as store:
+def _kernel_key_for(path: Path) -> bytes | None:
+    """Sibling kernel key bytes, when present (backup/restore carry it)."""
+    key_path = Path(str(path) + ".kernel.key")
+    if key_path.is_file() and not key_path.is_symlink():
+        key = key_path.read_bytes().strip()
+        return key if len(key) >= 32 else None
+    return None
+
+
+def _verify_db_file(path: Path, kernel_key: bytes | None = None) -> dict[str, Any]:
+    with SQLiteStore(path, read_only=True, kernel_key=kernel_key) as store:
         summary = store.summary()
     if not summary["audit_chain_valid"]:
         raise StorageError("audit chain verification failed")
@@ -77,9 +86,16 @@ def backup_state(state_path: str | Path, backup_path: str | Path) -> dict[str, A
         dst.close()
         src.close()
     os.chmod(tmp, 0o600)
-    summary = _verify_db_file(tmp)
+    kernel_key = _kernel_key_for(source)
+    summary = _verify_db_file(tmp, kernel_key)
     os.replace(tmp, target)
     os.chmod(target, 0o600)
+    if kernel_key is not None:
+        # Authority rows are MACed with the kernel key; a backup
+        # without it cannot be restored into a working store.  It
+        # travels as a separate 0600 file, never inside the manifest.
+        _write_atomic_0600(
+            target.with_name(target.name + ".kernel.key"), kernel_key)
     manifest = {
         "kind": "uao-state-backup",
         "created_at": utcnow().isoformat(),
@@ -145,7 +161,8 @@ def restore_state(
         if expected_digest != actual_digest:
             raise StorageError("backup digest mismatch; refusing restore")
         digest_verified = True
-    summary = _verify_db_file(backup)
+    kernel_key = _kernel_key_for(backup)
+    summary = _verify_db_file(backup, kernel_key)
     if target.exists() and not overwrite:
         raise StorageError(
             "restore target exists; pass overwrite=True only after stopping writers"
@@ -154,9 +171,12 @@ def restore_state(
     tmp = target.with_name(target.name + f".restore-{uuid.uuid4().hex}")
     shutil.copyfile(backup, tmp)
     os.chmod(tmp, 0o600)
-    _verify_db_file(tmp)
+    _verify_db_file(tmp, kernel_key)
     os.replace(tmp, target)
     os.chmod(target, 0o600)
+    if kernel_key is not None:
+        _write_atomic_0600(
+            target.with_name(target.name + ".kernel.key"), kernel_key)
     # Stale WAL/journal sidecars must not resurrect old state.
     for suffix in ("-wal", "-shm", "-journal"):
         Path(str(target) + suffix).unlink(missing_ok=True)

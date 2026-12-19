@@ -8,7 +8,7 @@ gateway that is the only path to a tool effect.
 
 # Single source of truth for the package version; pyproject.toml reads
 # this via setuptools dynamic attr (see tests/test_claims_have_evidence.py).
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .adapters import (
     AdapterCatalog,
@@ -21,12 +21,15 @@ from .adapters import (
     SQLiteDataSourceAdapter,
     SubprocessAdapter,
 )
-from .benchmark import format_benchmark_ar, run_benchmark
+from .benchmark import format_benchmark_ar, run_benchmark, run_kernel_benchmark
 from .orchestrator import Orchestrator, Plan, PlanTask
 from .scale import format_scale_ar, run_scale_test
 from .scenarios import build_universal_system, run_acceptance
 from .demo import DemoAgent, build_demo_system, run_demo
 from .gateway import ToolGateway
+from .kernel import Kernel
+from .kernel.client import KernelClient
+from .catalog import CatalogView
 from .inbox import InboxPipeline, semantic_manifest_errors, validate_manifest
 from .models import Component, ComponentKind, ContextPack, FunctionalShell, Identity, LifecycleState
 from .registry import CapabilityRegistry
@@ -71,6 +74,7 @@ from .cluster import (
     ClusterError,
     QuotaExceeded,
     RemoteWorker,
+    TcpPartitionProxy,
     format_cluster_ar,
     make_cluster_server,
     run_cluster_test,
@@ -93,6 +97,7 @@ __all__ = [
     "ContainerUnavailable",
     "QuotaExceeded",
     "RemoteWorker",
+    "TcpPartitionProxy",
     "format_cluster_ar",
     "make_cluster_server",
     "run_cluster_test",
@@ -185,6 +190,7 @@ __all__ = [
     "format_benchmark_ar",
     "load_contract_schemas",
     "run_benchmark",
+    "run_kernel_benchmark",
     "run_demo",
     "semantic_manifest_errors",
     "validate_against_schema",

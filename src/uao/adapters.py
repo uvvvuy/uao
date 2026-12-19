@@ -15,6 +15,7 @@ the human side decides.
 
 from __future__ import annotations
 
+import inspect
 import ipaddress
 import json
 import math
@@ -38,71 +39,38 @@ from .errors import AdapterError, ValidationError
 from .gateway import ToolGateway, current_gateway_actor
 from .isolation import FilePolicy, NetworkPolicy, ResourceLimits, SafeHttpClient, SubprocessPolicy, _canonical_origin, _checked_path, run_restricted_subprocess
 from .models import Component, ComponentKind, LifecycleState, Operation, SideEffect, utcnow
+from .catalog import (
+    ALL_KINDS, AdapterSpec, CapabilityHealth, CatalogView,
+)
+from .kernel.bootstrap import activate_components
 from .registry import CapabilityRegistry
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
 
-ALL_KINDS = frozenset(kind.value for kind in ComponentKind) - {"credential", "adapter"}
 
-
-@dataclass(frozen=True)
-class AdapterSpec:
-    """Declarative description of one adapter-backed operation."""
-
-    component_id: str
-    kind: str
-    name: str
-    operation_id: str
-    version: str = "1.0.0"
-    capability: str = ""  # discovery tag, e.g. "text.summarize"
-    side_effect: SideEffect = SideEffect.READ_ONLY
-    approval_required: bool = False
-    required_scopes: frozenset[str] = frozenset()
-    reversible: bool = False
-    cost_units: float = 1.0
-    quality: float = 0.8  # 0..1 prior, refined by observed feedback
-    tags: frozenset[str] = frozenset()
-    description: str = ""
-    # Universal contract passthrough (P2/P5/P8)
-    resource_template: str = ""
-    effect_class: str = ""
-    outcome_probe: str = ""
-    input_schema: dict | None = None
-    output_schema: dict | None = None
-    compensation_operation: str = ""
-    latency_class: str = "interactive"
-    evidence_type: str = ""
-    safety_envelope: dict = None  # type: ignore[assignment]
-
-    def __post_init__(self) -> None:
-        if self.kind not in ALL_KINDS:
-            raise ValidationError(f"unsupported adapter kind: {self.kind}")
-        for label, value in (("component_id", self.component_id), ("operation_id", self.operation_id), ("version", self.version)):
-            if not isinstance(value, str) or not value.strip() or len(value) > 200 or ":" in value or any(ord(c) <= 32 or ord(c) == 127 for c in value):
-                raise ValidationError(f"invalid adapter {label}")
-        if isinstance(self.quality, bool) or not math.isfinite(self.quality) or not 0.0 <= self.quality <= 1.0:
-            raise ValidationError("quality must be finite and between 0 and 1")
-        if isinstance(self.cost_units, bool) or not math.isfinite(self.cost_units) or not 0 <= self.cost_units <= 1_000_000:
-            raise ValidationError("cost_units must be finite and within cap")
-
-    @property
-    def operation_key(self) -> str:
-        return f"{self.component_id}:{self.operation_id}"
-
-    @property
-    def discovery_tag(self) -> str:
-        return self.capability or self.operation_id
-
+def _call_with_resource(func: Any, arguments: dict[str, Any],
+                        resource: str | None) -> dict[str, Any]:
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "resource" in parameters or any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()):
+        return func(arguments, resource=resource)
+    return func(arguments)
 
 class Adapter:
     """Base contract.  ``execute`` runs only after gateway approval."""
 
     spec: AdapterSpec
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         raise NotImplementedError
 
-    def compensate(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def compensate(self, arguments: dict[str, Any], *,
+                   resource: str | None = None) -> dict[str, Any]:
         raise AdapterError(f"{self.spec.operation_key} has no compensation")
 
     def health(self) -> dict[str, Any]:
@@ -123,16 +91,18 @@ class CallableAdapter(Adapter):
         self._func = func
         self._compensate = compensate
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        result = self._func(dict(arguments))
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
+        result = _call_with_resource(self._func, dict(arguments), resource)
         if not isinstance(result, dict):
             raise AdapterError("callable adapter must return a dict")
         return result
 
-    def compensate(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def compensate(self, arguments: dict[str, Any], *,
+                   resource: str | None = None) -> dict[str, Any]:
         if self._compensate is None:
-            return super().compensate(arguments)
-        return self._compensate(dict(arguments))
+            return super().compensate(arguments, resource=resource)
+        return _call_with_resource(self._compensate, dict(arguments), resource)
 
 
 class ModelAdapter(CallableAdapter):
@@ -166,7 +136,8 @@ class ModelAdapter(CallableAdapter):
         self.fixed_options = options
         self.max_input_chars = max_input_chars
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         forbidden = {"model", "options", "temperature", "max_tokens", "top_p"} & set(arguments)
         if forbidden:
             raise AdapterError(f"model option override refused: {sorted(forbidden)}")
@@ -240,7 +211,8 @@ class SubprocessAdapter(Adapter):
         )
         self.policy.validate_argv(self.argv)
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         secret_env = self.secret_env_provider() if self.secret_env_provider else None
         return run_restricted_subprocess(
             self.argv,
@@ -323,7 +295,8 @@ class HttpAdapter(Adapter):
             )
         )
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         headers = self.header_provider() if self.header_provider else None
         body = dict(arguments) if self.method != "GET" else None
         status, result, _headers = self.client.request_json(
@@ -363,7 +336,8 @@ class SQLiteDataSourceAdapter(Adapter):
         self.max_rows = int(max_rows)
         self.timeout_seconds = float(timeout_seconds)
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         name = str(arguments.get("query", ""))
         sql = self.queries.get(name)
         if sql is None:
@@ -646,7 +620,8 @@ class HumanTaskAdapter(Adapter):
         if not self.trusted_actor.strip():
             raise ValidationError("trusted_actor is required")
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         op = self.spec.operation_id
         gateway_actor = current_gateway_actor()
         if op == "assign_task":
@@ -716,45 +691,14 @@ class HumanTaskAdapter(Adapter):
         }
 
 
-@dataclass
-class CapabilityHealth:
-    component_id: str
-    operation_id: str
-    successes: int = 0
-    failures: int = 0
-    latency_ms_ema: float = 0.0
-    last_error: str = ""
-    updated_at: str = ""
+class AdapterCatalog(CatalogView):
+    """Registers adapters into the registry + gateway (kernel side).
 
-    @property
-    def id(self) -> str:
-        return f"{self.component_id}:{self.operation_id}"
-
-    @property
-    def observed_quality(self) -> float:
-        total = self.successes + self.failures
-        return self.successes / total if total else 1.0
-
-    def to_record(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "component_id": self.component_id,
-            "operation_id": self.operation_id,
-            "successes": self.successes,
-            "failures": self.failures,
-            "latency_ms_ema": self.latency_ms_ema,
-            "last_error": self.last_error,
-            "updated_at": self.updated_at,
-        }
-
-
-class AdapterCatalog:
-    """Registers adapters into the registry + gateway and indexes discovery.
-
-    Registration is explicit trusted-local bootstrap: the component walks
-    every lifecycle gate in order.  Inbox manifests never reach this class;
-    they still require the governed inbox pipeline plus a separately
-    trusted adapter binding.
+    Registration activates a component only when it is in the verified
+    signed-bootstrap set (production) or the catalog is explicitly
+    simulated (tests/reference, labelled).  Inbox manifests never
+    reach this class; they pass the governed inbox pipeline plus a
+    separately trusted adapter binding.  Clients use CatalogView.
     """
 
     def __init__(
@@ -763,15 +707,15 @@ class AdapterCatalog:
         gateway: ToolGateway,
         *,
         store: Any | None = None,
+        bootstrap_components: frozenset[str] | None = None,
+        simulated: bool = False,
     ) -> None:
-        self.registry = registry
+        super().__init__(registry)
         self.gateway = gateway
         self.store = store
-        self._lock = threading.RLock()
+        self.bootstrap_components = bootstrap_components
+        self.simulated = simulated
         self.adapters: dict[str, Adapter] = {}
-        self.specs: dict[str, AdapterSpec] = {}
-        self._by_tag: dict[str, set[str]] = {}
-        self.health: dict[str, CapabilityHealth] = {}
         if store is not None:
             for record in store.load_records("capability_health"):
                 entry = CapabilityHealth(
@@ -785,7 +729,7 @@ class AdapterCatalog:
                 )
                 self.health[entry.id] = entry
 
-    def register(self, adapter: Adapter, *, bootstrap_actor: str = "local-bootstrap") -> AdapterSpec:
+    def register(self, adapter: Adapter, *, bootstrap_actor: str = "bootstrap-owner") -> AdapterSpec:
         spec = adapter.spec
         with self._lock:
             if spec.operation_key in self.adapters:
@@ -853,101 +797,31 @@ class AdapterCatalog:
                         "not ENABLED; adapter registration does not promote it"
                     )
             if created:
-                self.registry.promote_to_enabled(
-                    component.id, actor=bootstrap_actor, version=component.version
-                )
+                if (self.bootstrap_components is not None
+                        and component.id in self.bootstrap_components):
+                    actor = bootstrap_actor
+                elif self.simulated:
+                    actor = "simulated-adapter-bootstrap"
+                else:
+                    raise ValidationError(
+                        "adapter registration requires a verified signed "
+                        "bootstrap set or an explicitly simulated catalog")
+                activate_components(
+                    self.registry, component.id, actor=actor,
+                    version=component.version,
+                    reason="signed bootstrap activation"
+                    if actor == bootstrap_actor
+                    else "simulated catalog activation")
             self.gateway.register_handler(spec.operation_key, adapter.execute)
             self.adapters[spec.operation_key] = adapter
             self.specs[spec.operation_key] = spec
-            self._by_tag.setdefault(spec.discovery_tag, set()).add(spec.operation_key)
-            for tag in spec.tags:
-                self._by_tag.setdefault(tag, set()).add(spec.operation_key)
+            self._index(spec)
             return spec
 
-    def record_outcome(
-        self, operation_key: str, *, success: bool, latency_ms: float, error: str = ""
-    ) -> CapabilityHealth:
-        """Failure/success feedback.  It only re-ranks selection; it can
-        never widen policy, delegation, or approval."""
-        component_id, _, operation_id = operation_key.partition(":")
-        with self._lock:
-            entry = self.health.get(operation_key)
-            if entry is None:
-                entry = CapabilityHealth(component_id=component_id, operation_id=operation_id)
-                self.health[operation_key] = entry
-            if success:
-                entry.successes += 1
-            else:
-                entry.failures += 1
-                entry.last_error = scrub_text(error)[:300]
-            entry.latency_ms_ema = (
-                latency_ms
-                if entry.latency_ms_ema == 0
-                else 0.7 * entry.latency_ms_ema + 0.3 * latency_ms
-            )
-            entry.updated_at = utcnow().isoformat()
-            if self.store is not None:
-                self.store.save_record("capability_health", entry.to_record())
-            return entry
-
-    def score(self, spec: AdapterSpec) -> float:
-        entry = self.health.get(spec.operation_key)
-        observed = entry.observed_quality if entry else 1.0
-        latency_penalty = min((entry.latency_ms_ema if entry else 0.0) / 1000.0, 0.5)
-        usage = (entry.successes + entry.failures) if entry else 0
-        return (
-            0.55 * spec.quality
-            + 0.45 * observed
-            - 0.05 * min(spec.cost_units, 10.0)
-            - latency_penalty
-            - 0.01 * min(usage, 20)  # spread load across the shortlist pool
-        )
-
-    def select(
-        self,
-        capability: str,
-        *,
-        kinds: frozenset[str] | None = None,
-        max_cost: float | None = None,
-        min_quality: float = 0.0,
-        exclude: frozenset[str] = frozenset(),
-        shortlist: int = 5,
-    ) -> list[AdapterSpec]:
-        """Discovery returns a small allowed shortlist, never the registry."""
-        if isinstance(shortlist, bool) or not 1 <= shortlist <= 50:
-            raise ValidationError("shortlist out of range")
-        if max_cost is not None and (not math.isfinite(max_cost) or max_cost < 0):
-            raise ValidationError("max_cost must be finite and non-negative")
-        if not math.isfinite(min_quality) or not 0 <= min_quality <= 1:
-            raise ValidationError("min_quality out of range")
-        with self._lock:
-            keys = self._by_tag.get(capability, set())
-            candidates = []
-            for key in keys:
-                if key in exclude:
-                    continue
-                spec = self.specs[key]
-                component = self.registry.get(spec.component_id, spec.version)
-                if component is None or component.state is not LifecycleState.ENABLED:
-                    continue
-                if kinds is not None and spec.kind not in kinds:
-                    continue
-                if max_cost is not None and spec.cost_units > max_cost:
-                    continue
-                entry = self.health.get(key)
-                effective_quality = spec.quality * (entry.observed_quality if entry else 1.0)
-                if effective_quality < min_quality:
-                    continue
-                candidates.append(spec)
-            candidates.sort(key=self.score, reverse=True)
-            return candidates[:shortlist]
-
-    def counts(self) -> dict[str, Any]:
-        by_kind: dict[str, int] = {}
-        for spec in self.specs.values():
-            by_kind[spec.kind] = by_kind.get(spec.kind, 0) + 1
-        return {
-            "adapter_operations": len(self.specs),
-            "adapter_operations_by_kind": dict(sorted(by_kind.items())),
-            "discovery_tags": len(self._by_tag),
-        }
+    def record_outcome(self, operation_key: str, *, success: bool,
+                       latency_ms: float, error: str = "") -> CapabilityHealth:
+        entry = super().record_outcome(
+            operation_key, success=success, latency_ms=latency_ms, error=error)
+        if self.store is not None:
+            self.store.save_record("capability_health", entry.to_record())
+        return entry

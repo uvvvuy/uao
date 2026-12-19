@@ -6,8 +6,13 @@ recovery sound -- any attempt still ``prepared`` or ``running`` when a new
 writable store opens cannot belong to a live process, so the gateway can
 fail closed by treating it as an unknown outcome instead of re-dispatching.
 
-Schema version 3 adds signed-envelope nonce, webhook-event, and ops
-records; version 1/2 stores are migrated in place by a writable open.  Unknown versions, failed
+Schema version 4 (Q3) MACs every authority row (grants, grant_state,
+principals, approvals, component lifecycle, reconciliation cases) with
+a kernel key held outside the database (``UAO_KERNEL_KEY_FILE``, an
+explicit key/key-file argument, or a sibling ``<state>.kernel.key``
+0600 file).  Version 1-3 stores migrate only with explicit signed
+consent (``uao migrate --sign-existing --by <admin>``); a writable open
+refuses tampered authority rows.  Unknown versions, failed
 integrity checks, malformed JSON payloads, and broken audit chains all
 fail closed with :class:`StorageError`.
 
@@ -23,7 +28,11 @@ prefix is no longer present (tail deletion / rollback).  A local
 anchor does not protect against an attacker who owns the device --
 they can delete or re-sign it; it makes silent truncation of the
 database alone detectable by default.  Read-only opens never create
-or enforce anchors, so a truncated store can still be inspected.
+anchors, so a truncated store can still be inspected -- but
+``summary()`` (and therefore ``uao status``) verifies the anchor
+read-only and reports ``anchor_mismatch: true`` with
+``audit_chain_valid: false`` after tail deletion (Q9/R16); status
+never calls a truncated chain valid.
 """
 
 from __future__ import annotations
@@ -60,7 +69,7 @@ from .models import (
     SideEffect,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS metadata (
@@ -76,6 +85,7 @@ CREATE TABLE IF NOT EXISTS components (
     version TEXT NOT NULL,
     state TEXT NOT NULL,
     payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (id, version)
 );
 CREATE TABLE IF NOT EXISTS deployments (
@@ -96,13 +106,28 @@ CREATE TABLE IF NOT EXISTS credential_refs (
 );
 CREATE TABLE IF NOT EXISTS grants (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS grant_state (
+    grant_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    calls_used INTEGER NOT NULL,
+    budget_used INTEGER NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS principals (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    wrapped_key_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS approvals (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL,
     action_digest TEXT NOT NULL,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS attempts (
     id TEXT PRIMARY KEY,
@@ -115,7 +140,8 @@ CREATE TABLE IF NOT EXISTS reconciliation_cases (
     id TEXT PRIMARY KEY,
     attempt_id TEXT NOT NULL,
     status TEXT NOT NULL,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS audit_events (
     sequence INTEGER PRIMARY KEY,
@@ -174,6 +200,8 @@ _TABLES = {
     "capability_claims",
     "credential_refs",
     "grants",
+    "grant_state",
+    "principals",
     "approvals",
     "attempts",
     "reconciliation_cases",
@@ -305,9 +333,23 @@ def _parse_datetime_strict(value: Any, what: str, field: str) -> datetime | None
 class SQLiteStore:
     """Single-writer SQLite state store with explicit schema versioning."""
 
-    def __init__(self, path: str | Path, *, read_only: bool = False) -> None:
+    def __init__(self, path: str | Path, *, read_only: bool = False,
+                 kernel_key: bytes | None = None,
+                 kernel_key_file: str | Path | None = None,
+                 migrate_sign_existing_by: str | None = None,
+                 migration_envelope: dict[str, Any] | None = None,
+                 migration_admin_key: bytes | None = None) -> None:
         self.path = Path(path).expanduser()
         self.read_only = read_only
+        # Kernel key (Q2/Q3): held outside the database.  Explicit key
+        # or key file wins, then UAO_KERNEL_KEY_FILE, then the sibling
+        # <state>.kernel.key (0600, created on first writable open).
+        self._kernel_key: bytes | None = None
+        self._kernel_key_file: Path | None = None
+        self._migrate_sign_existing_by = migrate_sign_existing_by
+        self._migration_envelope = migration_envelope
+        self._migration_admin_key = migration_admin_key
+        self._resolve_kernel_key(kernel_key, kernel_key_file)
         self._lock_handle: Any | None = None
         self._transaction_depth = 0
         self._transaction_owner: int | None = None
@@ -363,6 +405,10 @@ class SQLiteStore:
                 ) from exc
             self._initialise_or_validate()
             if not read_only:
+                # Authority rows are MAC-verified on writable open:
+                # tampering with grants/approvals/principals/lifecycle
+                # refuses the open, not just the next load (R6).
+                self._verify_authority_macs()
                 # Refuses the open when an existing anchor's prefix is
                 # gone (audit tail deletion / rollback); creates the
                 # default anchor on first writable open.
@@ -372,6 +418,168 @@ class SQLiteStore:
             self._conn.close()
             self._release_lock()
             raise
+
+    # -- kernel key + authority MACs (Q2/Q3) ---------------------------
+    def _resolve_kernel_key(self, kernel_key: bytes | None,
+                            kernel_key_file: str | Path | None) -> None:
+        if kernel_key is not None:
+            if len(kernel_key) < 32:
+                raise StorageError("kernel key must be at least 32 bytes")
+            self._kernel_key = bytes(kernel_key)
+            return
+        env_file = os.environ.get("UAO_KERNEL_KEY_FILE", "").strip()
+        key_path = Path(kernel_key_file or env_file).expanduser() \
+            if (kernel_key_file or env_file) else Path(
+                str(self.path) + ".kernel.key")
+        self._kernel_key_file = key_path
+        if key_path.is_file():
+            if key_path.is_symlink():
+                raise StorageError("refusing symlinked kernel key file")
+            mode = key_path.stat().st_mode & 0o777
+            if mode & 0o077:
+                raise StorageError(
+                    f"kernel key file {key_path} must have 0600 permissions")
+            raw = key_path.read_bytes().strip()
+            # Generated keys are stored hex-encoded: raw random bytes
+            # could begin/end with whitespace that strip() would eat.
+            try:
+                key = bytes.fromhex(raw.decode("ascii")) \
+                    if len(raw) >= 64 and len(raw) % 2 == 0 else raw
+            except (UnicodeDecodeError, ValueError):
+                key = raw
+            if len(key) < 32:
+                raise StorageError("kernel key file must contain >= 32 bytes")
+            self._kernel_key = key
+            return
+        if self.read_only:
+            # Inspection without the kernel key stays possible, but
+            # authority rows cannot be verified or loaded (fail closed
+            # at load time, see _verify_mac).
+            self._kernel_key = None
+            return
+        if self.path.is_file() and self.path.stat().st_size > 0 \
+                and not self._migrate_sign_existing_by:
+            raise StorageError(
+                f"kernel key file missing: {key_path}; authority rows "
+                "cannot be verified. Restore the key file or set "
+                "UAO_KERNEL_KEY_FILE (a new key cannot sign old rows)")
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        key = secrets.token_bytes(32)
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, key.hex().encode("ascii") + b"\n")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.chmod(key_path, 0o600)
+        self._kernel_key = key
+
+    @property
+    def kernel_key_fingerprint(self) -> str:
+        if self._kernel_key is None:
+            return ""
+        return digest({"kernel_key": self._kernel_key.hex()})[:24]
+
+    def _mac(self, table: str, row: dict[str, Any]) -> str:
+        if self._kernel_key is None:
+            raise StorageError(
+                "kernel key unavailable; authority rows cannot be signed")
+        return hmac.new(
+            self._kernel_key,
+            canonical_json({"table": table, "row": row}).encode("utf-8"),
+            hashlib.sha256).hexdigest()
+
+    def _verify_mac(self, table: str, row: dict[str, Any],
+                    mac: str | None) -> None:
+        if self._kernel_key is None:
+            raise StorageError(
+                "kernel key unavailable; authority row cannot be "
+                f"verified ({table})")
+        expected = self._mac(table, row)
+        if not hmac.compare_digest(expected, mac or ""):
+            raise StorageError(f"authority row tampered: {table}")
+
+    def _verify_authority_macs(self) -> None:
+        queries = {
+            "components": (
+                "SELECT id, version, state, payload_json, mac FROM components",
+                lambda r: {"id": r[0], "version": r[1], "state": r[2],
+                           "payload_json": r[3]}),
+            "grants": (
+                "SELECT id, payload_json, mac FROM grants",
+                lambda r: {"id": r[0], "payload_json": r[1]}),
+            "grant_state": (
+                "SELECT grant_id, status, calls_used, budget_used, mac "
+                "FROM grant_state",
+                lambda r: {"grant_id": r[0], "status": r[1],
+                           "calls_used": r[2], "budget_used": r[3]}),
+            "principals": (
+                "SELECT id, payload_json, wrapped_key_json, mac FROM principals",
+                lambda r: {"id": r[0], "payload_json": r[1],
+                           "wrapped_key_json": r[2]}),
+            "approvals": (
+                "SELECT id, status, action_digest, payload_json, mac "
+                "FROM approvals",
+                lambda r: {"id": r[0], "status": r[1],
+                           "action_digest": r[2], "payload_json": r[3]}),
+            "reconciliation_cases": (
+                "SELECT id, attempt_id, status, payload_json, mac "
+                "FROM reconciliation_cases",
+                lambda r: {"id": r[0], "attempt_id": r[1], "status": r[2],
+                           "payload_json": r[3]}),
+        }
+        for table, (sql, row_of) in queries.items():
+            for row in self._conn.execute(sql).fetchall():
+                self._verify_mac(table, row_of(row), row[-1])
+
+    def _wrap_principal_key(self, principal_id: str, key: bytes) -> str:
+        if self._kernel_key is None:
+            raise StorageError("kernel key unavailable; cannot wrap key")
+        nonce = secrets.token_bytes(16)
+        stream = b""
+        counter = 0
+        while len(stream) < len(key):
+            stream += hmac.new(
+                self._kernel_key,
+                b"uao-wrap:" + nonce + counter.to_bytes(8, "big"),
+                hashlib.sha256).digest()
+            counter += 1
+        ciphertext = bytes(a ^ b for a, b in zip(key, stream))
+        tag = hmac.new(
+            self._kernel_key,
+            b"uao-wrap-tag:" + principal_id.encode() + nonce + ciphertext,
+            hashlib.sha256).hexdigest()
+        return canonical_json({
+            "nonce": nonce.hex(), "ciphertext": ciphertext.hex(),
+            "tag": tag})
+
+    def _unwrap_principal_key(self, principal_id: str, wrapped: str) -> bytes:
+        if self._kernel_key is None:
+            raise StorageError(
+                "kernel key unavailable; principal keys cannot be loaded")
+        try:
+            data = json.loads(wrapped)
+            nonce = bytes.fromhex(str(data["nonce"]))
+            ciphertext = bytes.fromhex(str(data["ciphertext"]))
+            tag = str(data["tag"])
+        except Exception as exc:
+            raise StorageError("wrapped principal key is malformed") from exc
+        expected = hmac.new(
+            self._kernel_key,
+            b"uao-wrap-tag:" + principal_id.encode() + nonce + ciphertext,
+            hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, tag):
+            raise StorageError(
+                "authority row tampered: principals wrapped key")
+        stream = b""
+        counter = 0
+        while len(stream) < len(ciphertext):
+            stream += hmac.new(
+                self._kernel_key,
+                b"uao-wrap:" + nonce + counter.to_bytes(8, "big"),
+                hashlib.sha256).digest()
+            counter += 1
+        return bytes(a ^ b for a, b in zip(ciphertext, stream))
 
     # -- lifecycle -----------------------------------------------------
     def _secure_files(self) -> None:
@@ -772,24 +980,23 @@ class SQLiteStore:
             version = int(row[0])
         except (TypeError, ValueError) as exc:
             raise StorageError("state store schema version is corrupt") from exc
-        if version in (1, 2) and user_version == version and not self.read_only:
-            # v1/v2 -> v3: additive tables only; existing rows are untouched.
-            with self.transaction():
-                for statement in _SCHEMA.split(";"):
-                    if statement.strip():
-                        self._conn.execute(statement)
-                self._conn.execute(
-                    "UPDATE metadata SET value=? WHERE key='schema_version'",
-                    (str(SCHEMA_VERSION),),
-                )
-                self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        if version in (1, 2, 3) and user_version == version:
+            # v1-v3 -> v4 signs existing authority rows with the kernel
+            # key.  Signing rows nobody vouched for would launder
+            # tampering, so it requires explicit signed consent (Q3):
+            # uao migrate --sign-existing --by <admin> --by-key <file>.
+            if self.read_only or not self._migrate_sign_existing_by:
+                raise StorageError(
+                    f"state schema v{version} requires explicit migration: "
+                    "uao migrate --sign-existing --by <admin> "
+                    "--by-key <0600 key file> --state <path>")
+            self._migrate_sign_existing(version)
             version = SCHEMA_VERSION
             user_version = SCHEMA_VERSION
             tables = {
                 row[0]
                 for row in self._conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
+                    "SELECT name FROM sqlite_master WHERE type='table'")
             }
         missing = _TABLES - tables
         if missing:
@@ -802,6 +1009,122 @@ class SQLiteStore:
                 f"unsupported state schema version: metadata={version}, "
                 f"user_version={user_version}, supported={SCHEMA_VERSION}"
             )
+
+    def _migrate_sign_existing(self, from_version: int) -> None:
+        """Sign existing authority rows once, with admin consent (Q3)."""
+        admin = str(self._migrate_sign_existing_by or "").strip()
+        envelope = self._migration_envelope or {}
+        if not admin or envelope.get("signer_id") != admin:
+            raise StorageError(
+                "migration requires a signed envelope from the named admin")
+        # Verify the admin envelope signature with the admin key: a
+        # fabricated envelope dict without the key signs nothing.
+        if not self._migration_admin_key:
+            raise StorageError(
+                "migration requires the admin key to verify consent")
+        from .models import Identity as _Identity
+        from .vault import IdentityKeyring as _Keyring
+        keyring = _Keyring()
+        keyring.import_key(
+            _Identity(id=admin,
+                      kind=str(envelope.get("signer_kind", "human"))),
+            self._migration_admin_key)
+        try:
+            payload = keyring.verify(
+                envelope, purpose="migrate_sign_existing")
+        except Exception as exc:
+            raise StorageError(
+                f"migration envelope signature invalid: {exc}") from exc
+        if payload.get("from_version") != from_version \
+                or payload.get("to_version") != SCHEMA_VERSION:
+            raise StorageError("migration envelope does not bind this migration")
+        with self.transaction():
+            for statement in _SCHEMA.split(";"):
+                if statement.strip():
+                    self._conn.execute(statement)
+            for table in ("components", "grants", "approvals",
+                          "reconciliation_cases"):
+                columns = {row[1] for row in self._conn.execute(
+                    f"PRAGMA table_info({table})")}
+                if "mac" not in columns:
+                    self._conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN mac TEXT "
+                        "NOT NULL DEFAULT ''")
+            # Grants: live state moves out of the payload into
+            # grant_state; the payload keeps immutable terms only.
+            for grant_id, payload_json in self._conn.execute(
+                    "SELECT id, payload_json FROM grants").fetchall():
+                data = _loads(payload_json, what="grant")
+                state = {
+                    "grant_id": grant_id,
+                    "status": str(data.pop("status", "active")),
+                    "calls_used": int(data.pop("calls_used", 0)),
+                    "budget_used": int(data.pop("budget_used", 0)),
+                }
+                data.pop("parent_grant", None)
+                new_payload = canonical_json(data)
+                self._conn.execute(
+                    "UPDATE grants SET payload_json=?, mac=? WHERE id=?",
+                    (new_payload,
+                     self._mac("grants", {"id": grant_id,
+                                          "payload_json": new_payload}),
+                     grant_id))
+                self._conn.execute(
+                    "INSERT INTO grant_state(grant_id, status, calls_used, "
+                    "budget_used, mac) VALUES(?, ?, ?, ?, ?) "
+                    "ON CONFLICT(grant_id) DO UPDATE SET "
+                    "status=excluded.status, calls_used=excluded.calls_used, "
+                    "budget_used=excluded.budget_used, mac=excluded.mac",
+                    (grant_id, state["status"], state["calls_used"],
+                     state["budget_used"], self._mac("grant_state", state)))
+            for row in self._conn.execute(
+                    "SELECT id, version, state, payload_json "
+                    "FROM components").fetchall():
+                self._conn.execute(
+                    "UPDATE components SET mac=? WHERE id=? AND version=?",
+                    (self._mac("components", {
+                        "id": row[0], "version": row[1], "state": row[2],
+                        "payload_json": row[3]}), row[0], row[1]))
+            for row in self._conn.execute(
+                    "SELECT id, status, action_digest, payload_json "
+                    "FROM approvals").fetchall():
+                self._conn.execute(
+                    "UPDATE approvals SET mac=? WHERE id=?",
+                    (self._mac("approvals", {
+                        "id": row[0], "status": row[1],
+                        "action_digest": row[2], "payload_json": row[3]}),
+                     row[0]))
+            for row in self._conn.execute(
+                    "SELECT id, attempt_id, status, payload_json "
+                    "FROM reconciliation_cases").fetchall():
+                self._conn.execute(
+                    "UPDATE reconciliation_cases SET mac=? WHERE id=?",
+                    (self._mac("reconciliation_cases", {
+                        "id": row[0], "attempt_id": row[1],
+                        "status": row[2], "payload_json": row[3]}), row[0]))
+            self._conn.execute(
+                "UPDATE metadata SET value=? WHERE key='schema_version'",
+                (str(SCHEMA_VERSION),))
+            self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._conn.execute(
+                "INSERT INTO metadata(key, value) VALUES('migration', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (canonical_json({
+                    "from_version": from_version,
+                    "to_version": SCHEMA_VERSION,
+                    "signed_by": admin,
+                    "envelope_digest": digest(envelope),
+                    "kernel_key_fingerprint": self.kernel_key_fingerprint,
+                }),))
+        # Audit event after the migration commit; the chain is the
+        # durable record that existing rows were signed, and by whom.
+        from .security import AuditLog
+        AuditLog(self).append(
+            "state.migrated_sign_existing", actor=admin, subject="state",
+            payload={"from_version": from_version,
+                     "to_version": SCHEMA_VERSION,
+                     "envelope_digest": digest(envelope)})
+
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -912,27 +1235,32 @@ class SQLiteStore:
         ]
 
     def save_component(self, component: Component) -> None:
+        payload = _dumps(component)
+        row = {"id": component.id, "version": component.version,
+               "state": component.state.value, "payload_json": payload}
         with self.transaction():
             self._execute(
-                "INSERT INTO components(id, version, state, payload_json) VALUES(?, ?, ?, ?) "
+                "INSERT INTO components(id, version, state, payload_json, mac) "
+                "VALUES(?, ?, ?, ?, ?) "
                 "ON CONFLICT(id, version) DO UPDATE SET state=excluded.state, "
-                "payload_json=excluded.payload_json",
-                (
-                    component.id,
-                    component.version,
-                    component.state.value,
-                    _dumps(component),
-                ),
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (component.id, component.version, component.state.value,
+                 payload, self._mac("components", row)),
             )
 
     def insert_component(self, component: Component) -> None:
         with self.transaction():
             try:
+                payload = _dumps(component)
                 self._execute(
-                    "INSERT INTO components(id, version, state, payload_json) "
-                    "VALUES(?, ?, ?, ?)",
+                    "INSERT INTO components(id, version, state, payload_json, mac) "
+                    "VALUES(?, ?, ?, ?, ?)",
                     (component.id, component.version,
-                     component.state.value, _dumps(component)),
+                     component.state.value, payload,
+                     self._mac("components", {
+                         "id": component.id, "version": component.version,
+                         "state": component.state.value,
+                         "payload_json": payload})),
                 )
             except sqlite3.IntegrityError as exc:
                 raise StorageError(
@@ -941,10 +1269,14 @@ class SQLiteStore:
 
     def load_components(self) -> list[Component]:
         rows = self._execute(
-            "SELECT id, version, state, payload_json FROM components ORDER BY id, version"
+            "SELECT id, version, state, payload_json, mac FROM components "
+            "ORDER BY id, version"
         ).fetchall()
         components: list[Component] = []
-        for row_id, row_version, row_state, payload_json in rows:
+        for row_id, row_version, row_state, payload_json, mac in rows:
+            self._verify_mac("components", {
+                "id": row_id, "version": row_version, "state": row_state,
+                "payload_json": payload_json}, mac)
             data = _loads(payload_json, what="component")
             try:
                 if (data.get("id"), data.get("version"), data.get("state")) != (
@@ -1098,21 +1430,75 @@ class SQLiteStore:
         ]
 
     # -- grants / approvals --------------------------------------------
-    def save_grant(self, grant: Any) -> None:
+    def save_grant(self, grant: Any, state: Any) -> None:
         record = jsonable(grant)
         if isinstance(record, dict):
-            record.pop("parent_grant", None)  # ancestry is by id only
-        self._save_simple("grants", grant.id, record)
+            for field_name in ("parent_grant", "status", "calls_used",
+                               "budget_used"):
+                record.pop(field_name, None)
+        payload = canonical_json(record)
+        with self.transaction():
+            self._execute(
+                "INSERT INTO grants(id, payload_json, mac) VALUES(?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (grant.id, payload,
+                 self._mac("grants", {"id": grant.id,
+                                      "payload_json": payload})))
+            self.save_grant_state(grant.id, state)
 
-    def load_grants(self) -> list[Any]:
+    def save_grant_state(self, grant_id: str, state: Any) -> None:
+        row = {
+            "grant_id": grant_id,
+            "status": str(getattr(state, "status", None)
+                          or (state.get("status") if isinstance(state, dict)
+                              else "active")),
+            "calls_used": int(getattr(state, "calls_used", None)
+                              if not isinstance(state, dict)
+                              else state.get("calls_used", 0)),
+            "budget_used": int(getattr(state, "budget_used", None)
+                               if not isinstance(state, dict)
+                               else state.get("budget_used", 0)),
+        }
+        with self.transaction():
+            self._execute(
+                "INSERT INTO grant_state(grant_id, status, calls_used, "
+                "budget_used, mac) VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(grant_id) DO UPDATE SET status=excluded.status, "
+                "calls_used=excluded.calls_used, "
+                "budget_used=excluded.budget_used, mac=excluded.mac",
+                (row["grant_id"], row["status"], row["calls_used"],
+                 row["budget_used"], self._mac("grant_state", row)))
+
+    def load_grants(self) -> list[tuple[Any, dict[str, Any]]]:
         from .security import DelegationGrant
 
+        states: dict[str, dict[str, Any]] = {}
+        for grant_id, status, calls_used, budget_used, mac in self._execute(
+                "SELECT grant_id, status, calls_used, budget_used, mac "
+                "FROM grant_state").fetchall():
+            row = {"grant_id": grant_id, "status": status,
+                   "calls_used": calls_used, "budget_used": budget_used}
+            self._verify_mac("grant_state", row, mac)
+            if status not in {"active", "revoked", "exhausted"} \
+                    or calls_used < 0 or budget_used < 0:
+                raise _bad("grant_state", "status/counters")
+            states[grant_id] = row
         grants = []
-        for data in self._load_simple("grants", "grant"):
+        rows = self._execute(
+            "SELECT id, payload_json, mac FROM grants ORDER BY id").fetchall()
+        for grant_id, payload_json, mac in rows:
+            self._verify_mac(
+                "grants", {"id": grant_id, "payload_json": payload_json}, mac)
+            data = _loads(payload_json, what="grant")
+            if data.get("id") != grant_id:
+                raise StorageError(
+                    "corrupt grant payload in state store: id column mismatch")
+            state = states.get(grant_id)
+            if state is None:
+                raise StorageError(
+                    "authority row tampered: grant without grant_state")
             try:
-                status = _opt_str(data, "status", "grant", "active")
-                if status not in {"active", "revoked", "exhausted"}:
-                    raise _bad("grant", "status")
                 parent_id = data.get("parent_grant_id")
                 if parent_id is not None and not isinstance(parent_id, str):
                     raise _bad("grant", "parent_grant_id")
@@ -1135,42 +1521,77 @@ class SQLiteStore:
                     context_pack_id=_opt_str(data, "context_pack_id", "grant"),
                     parent_grant_id=parent_id,
                     budget_units=_req_int(data, "budget_units", "grant", 100),
-                    status=status,
                     issued_at=issued,
-                    calls_used=_req_int(data, "calls_used", "grant", 0),
-                    budget_used=_req_int(data, "budget_used", "grant", 0),
                 )
                 if (
                     grant.max_calls <= 0 or grant.budget_units <= 0
-                    or grant.calls_used < 0 or grant.budget_used < 0
                     or grant.depth_remaining < 0 or not grant.operations
                     or not grant.resources
                 ):
                     raise _bad("grant", "limits")
-                grants.append(grant)
+                grants.append((grant, state))
             except StorageError:
                 raise
             except (KeyError, TypeError, ValueError) as exc:
                 raise StorageError(f"corrupt grant payload in state store: {exc}") from exc
         return grants
 
-    def save_approval(self, approval: Any) -> None:
+    # -- principals ------------------------------------------------------
+    def save_principal(self, record: dict[str, Any], key_bytes: bytes) -> None:
+        payload = canonical_json(record)
+        wrapped = self._wrap_principal_key(str(record["id"]), key_bytes)
+        row = {"id": str(record["id"]), "payload_json": payload,
+               "wrapped_key_json": wrapped}
         with self.transaction():
             self._execute(
-                "INSERT INTO approvals(id, status, action_digest, payload_json) "
+                "INSERT INTO principals(id, payload_json, wrapped_key_json, mac) "
                 "VALUES(?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "payload_json=excluded.payload_json, "
+                "wrapped_key_json=excluded.wrapped_key_json, mac=excluded.mac",
+                (row["id"], payload, wrapped, self._mac("principals", row)))
+
+    def load_principals(self) -> list[tuple[dict[str, Any], bytes]]:
+        out = []
+        for principal_id, payload_json, wrapped, mac in self._execute(
+                "SELECT id, payload_json, wrapped_key_json, mac "
+                "FROM principals ORDER BY id").fetchall():
+            self._verify_mac("principals", {
+                "id": principal_id, "payload_json": payload_json,
+                "wrapped_key_json": wrapped}, mac)
+            data = _loads(payload_json, what="principal")
+            if data.get("id") != principal_id:
+                raise StorageError(
+                    "corrupt principal payload: id column mismatch")
+            out.append((data, self._unwrap_principal_key(principal_id, wrapped)))
+        return out
+
+    def save_approval(self, approval: Any) -> None:
+        payload = _dumps(approval)
+        row = {"id": approval.id, "status": approval.status,
+               "action_digest": approval.action_digest,
+               "payload_json": payload}
+        with self.transaction():
+            self._execute(
+                "INSERT INTO approvals(id, status, action_digest, payload_json, mac) "
+                "VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                 "status=excluded.status, action_digest=excluded.action_digest, "
-                "payload_json=excluded.payload_json",
-                (approval.id, approval.status, approval.action_digest, _dumps(approval)),
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (approval.id, approval.status, approval.action_digest,
+                 payload, self._mac("approvals", row)),
             )
 
     def consume_approval_row(self, approval: Any) -> None:
         """Conditional one-time consumption; fails if already consumed."""
+        payload = _dumps(approval)
+        row = {"id": approval.id, "status": "consumed",
+               "action_digest": approval.action_digest,
+               "payload_json": payload}
         with self.transaction():
             cursor = self._execute(
-                "UPDATE approvals SET status='consumed', payload_json=? "
+                "UPDATE approvals SET status='consumed', payload_json=?, mac=? "
                 "WHERE id=? AND status='approved' AND action_digest=?",
-                (_dumps(approval), approval.id, approval.action_digest),
+                (payload, self._mac("approvals", row),
+                 approval.id, approval.action_digest),
             )
             if cursor.rowcount != 1:
                 raise StorageError("approval consumption lost a race or was already consumed")
@@ -1180,9 +1601,14 @@ class SQLiteStore:
 
         approvals = []
         rows = self._execute(
-            "SELECT id, status, action_digest, payload_json FROM approvals ORDER BY id"
+            "SELECT id, status, action_digest, payload_json, mac "
+            "FROM approvals ORDER BY id"
         ).fetchall()
-        for row_id, row_status, row_digest, payload_json in rows:
+        for row_id, row_status, row_digest, payload_json, mac in rows:
+            self._verify_mac("approvals", {
+                "id": row_id, "status": row_status,
+                "action_digest": row_digest,
+                "payload_json": payload_json}, mac)
             data = _loads(payload_json, what="approval")
             try:
                 if (data.get("id"), data.get("status"), data.get("action_digest")) != (
@@ -1314,12 +1740,17 @@ class SQLiteStore:
         return out
 
     def save_case(self, case: Any) -> None:
+        payload = _dumps(case)
+        row = {"id": case.id, "attempt_id": case.attempt_id,
+               "status": case.status, "payload_json": payload}
         with self.transaction():
             self._execute(
-                "INSERT INTO reconciliation_cases(id, attempt_id, status, payload_json) "
-                "VALUES(?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
-                "status=excluded.status, payload_json=excluded.payload_json",
-                (case.id, case.attempt_id, case.status, _dumps(case)),
+                "INSERT INTO reconciliation_cases(id, attempt_id, status, "
+                "payload_json, mac) VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET status=excluded.status, "
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (case.id, case.attempt_id, case.status, payload,
+                 self._mac("reconciliation_cases", row)),
             )
 
     def load_cases(self) -> list[Any]:
@@ -1327,10 +1758,13 @@ class SQLiteStore:
 
         cases = []
         rows = self._execute(
-            "SELECT id, attempt_id, status, payload_json "
+            "SELECT id, attempt_id, status, payload_json, mac "
             "FROM reconciliation_cases ORDER BY id"
         ).fetchall()
-        for row_id, row_attempt, row_status, payload_json in rows:
+        for row_id, row_attempt, row_status, payload_json, mac in rows:
+            self._verify_mac("reconciliation_cases", {
+                "id": row_id, "attempt_id": row_attempt,
+                "status": row_status, "payload_json": payload_json}, mac)
             data = _loads(payload_json, what="reconciliation case")
             try:
                 if (data.get("id"), data.get("attempt_id"), data.get("status")) != (
@@ -1582,6 +2016,70 @@ class SQLiteStore:
         return records[0] if records else None
 
     # -- summary --------------------------------------------------------
+    def _anchor_status(self) -> dict[str, Any]:
+        """Read-only anchor verification for status (Q9/R16).
+
+        Never creates the anchor or its key.  A missing anchor is
+        reported as absent (not a mismatch); a present anchor whose
+        signature is invalid or whose pinned prefix is gone (tail
+        deletion / rollback) is a mismatch.
+        """
+        env_dir = os.environ.get("UAO_ANCHOR_DIR", "").strip()
+        env_key = os.environ.get("UAO_ANCHOR_KEY_FILE", "").strip()
+        anchor_dir = (Path(env_dir).expanduser() if env_dir
+                      else Path(str(self.path) + ".anchors"))
+        key_path = (Path(env_key).expanduser() if env_key
+                    else Path(str(self.path) + ".anchor.key"))
+        anchor_file = anchor_dir / f"{self.path.name}.anchor.json"
+        if not anchor_file.is_file() or anchor_file.is_symlink():
+            return {"anchor_present": False, "anchor_mismatch": False,
+                    "anchored_event_count": None}
+        mismatch = {"anchor_present": True, "anchor_mismatch": True,
+                    "anchored_event_count": None}
+        try:
+            if not key_path.is_file() or key_path.is_symlink():
+                return mismatch
+            raw_key = key_path.read_bytes().strip()
+            try:
+                key = bytes.fromhex(raw_key.decode("ascii"))
+            except (UnicodeDecodeError, ValueError):
+                key = raw_key
+            if len(key) < 32:
+                return mismatch
+            anchor = json.loads(anchor_file.read_bytes().decode("utf-8"))
+            audit = anchor.get("audit") if isinstance(anchor, dict) else None
+            if (not isinstance(anchor, dict)
+                    or anchor.get("kind") != ANCHOR_KIND
+                    or anchor.get("version") != ANCHOR_VERSION
+                    or anchor.get("algorithm") != "HMAC-SHA256"
+                    or not isinstance(audit, dict)
+                    or not isinstance(audit.get("event_count"), int)
+                    or audit["event_count"] < 0
+                    or not isinstance(audit.get("head_digest"), str)
+                    or anchor.get("database_file") != self.path.name
+                    or not _anchor_signature_valid(anchor, key)):
+                return mismatch
+            anchored_count = int(audit["event_count"])
+            count = int(self._execute(
+                "SELECT COUNT(*) FROM audit_events").fetchone()[0])
+            if anchored_count > count:
+                return {**mismatch,
+                        "anchored_event_count": anchored_count}
+            if anchored_count == 0:
+                prefix_head = _GENESIS_DIGEST
+            else:
+                row = self._execute(
+                    "SELECT event_digest FROM audit_events "
+                    "WHERE sequence = ?", (anchored_count,)).fetchone()
+                prefix_head = str(row[0]) if row else ""
+            return {
+                "anchor_present": True,
+                "anchor_mismatch": prefix_head != audit["head_digest"],
+                "anchored_event_count": anchored_count,
+            }
+        except Exception:
+            return mismatch
+
     def summary(self) -> dict[str, Any]:
         def count(table: str) -> int:
             return int(self._execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
@@ -1600,6 +2098,8 @@ class SQLiteStore:
                 "SELECT state, COUNT(*) FROM components GROUP BY state ORDER BY state"
             ).fetchall()
         }
+        anchor = self._anchor_status()
+        chain_valid = self.verify_audit_chain()
         return {
             "path": str(self.path),
             "schema_version": SCHEMA_VERSION,
@@ -1614,7 +2114,13 @@ class SQLiteStore:
             "reconciliation_cases": count("reconciliation_cases"),
             "reconciliation_by_status": by_status("reconciliation_cases"),
             "audit_events": count("audit_events"),
-            "audit_chain_valid": self.verify_audit_chain(),
+            # R16: a truncated tail is not a valid chain, even though
+            # the remaining prefix hashes correctly.
+            "audit_chain_valid": bool(
+                chain_valid and not anchor["anchor_mismatch"]),
+            "anchor_present": anchor["anchor_present"],
+            "anchor_mismatch": anchor["anchor_mismatch"],
+            "anchored_event_count": anchor["anchored_event_count"],
             "demo_notes": count("demo_notes"),
             "orchestration_plans": count("orchestration_plans"),
             "orchestration_plans_by_status": by_status("orchestration_plans"),

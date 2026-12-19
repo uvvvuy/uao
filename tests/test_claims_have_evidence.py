@@ -69,48 +69,82 @@ class SingleVersionSourceTests(unittest.TestCase):
 
 
 class GenStatusTests(unittest.TestCase):
+    """Q9: STATUS is generated only from a passing release.json."""
+
     def run_gen(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "gen-status.py"), *args],
             capture_output=True, text=True, timeout=60,
         )
 
-    def test_write_then_check_on_temp_copy(self):
+    def _release(self, tmp: str, **overrides) -> Path:
+        import uao
+
+        report = {
+            "kind": "uao_release_check", "ok": True, "verdict": "pass",
+            "version": uao.__version__,
+            "generated_at": "2026-12-19T00:00:00+00:00",
+            "scope": "local-single-host",
+            "stages": [
+                {"name": "unit_tests", "ok": True,
+                 "report": {"ok": True, "tests_run": 4242}},
+                {"name": "hardening_gates", "ok": True,
+                 "report": {"ok": True, "mutations": 25,
+                            "mutations_survived": 0}},
+            ],
+        }
+        report.update(overrides)
+        path = Path(tmp) / "release.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        return path
+
+    def test_missing_release_fails_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             status = Path(tmp) / "STATUS.md"
             status.write_text("# حالة\n\nنص يدوي يبقى.\n", encoding="utf-8")
-            missing_release = str(Path(tmp) / "release.json")
-            stale = self.run_gen("--check", "--status", str(status),
-                                 "--release", missing_release)
-            self.assertEqual(stale.returncode, 1, stale.stdout + stale.stderr)
-            written = self.run_gen("--write", "--status", str(status),
-                                   "--release", missing_release)
-            self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
-            text = status.read_text(encoding="utf-8")
-            self.assertIn("نص يدوي يبقى.", text)
-            self.assertIn("<!-- GENERATED:BEGIN -->", text)
-            self.assertIn("release.json: غير موجود", text)
-            current = self.run_gen("--check", "--status", str(status),
-                                   "--release", missing_release)
-            self.assertEqual(current.returncode, 0, current.stdout + current.stderr)
-            # Idempotent: a second write changes nothing.
-            self.run_gen("--write", "--status", str(status),
-                         "--release", missing_release)
-            self.assertEqual(status.read_text(encoding="utf-8"), text)
+            before = status.read_text(encoding="utf-8")
+            missing = str(Path(tmp) / "release.json")
+            for mode in ("--write", "--check"):
+                result = self.run_gen(mode, "--status", str(status),
+                                      "--release", missing)
+                self.assertEqual(result.returncode, 1,
+                                 result.stdout + result.stderr)
+                self.assertEqual(status.read_text(encoding="utf-8"), before)
 
-    def test_release_json_scalars_are_reported(self):
+    def test_failing_or_mismatched_release_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             status = Path(tmp) / "STATUS.md"
-            release = Path(tmp) / "release.json"
-            release.write_text(json.dumps(
-                {"ok": True, "verdict": "pass", "nested": {"secret": "x"}}),
-                encoding="utf-8")
-            result = self.run_gen("--write", "--status", str(status),
-                                  "--release", str(release))
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            status.write_text("# حالة\n", encoding="utf-8")
+            for overrides in ({"ok": False, "verdict": "fail"},
+                              {"version": "9.9.9"},
+                              {"kind": "something-else"}):
+                release = self._release(tmp, **overrides)
+                result = self.run_gen("--write", "--status", str(status),
+                                      "--release", str(release))
+                self.assertEqual(result.returncode, 1, overrides)
+                self.assertEqual(status.read_text(encoding="utf-8"),
+                                 "# حالة\n")
+
+    def test_write_then_check_from_release_json_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status = Path(tmp) / "STATUS.md"
+            status.write_text("# حالة\n\nنص يدوي يبقى.\n", encoding="utf-8")
+            release = self._release(tmp)
+            written = self.run_gen("--write", "--status", str(status),
+                                   "--release", str(release))
+            self.assertEqual(written.returncode, 0,
+                             written.stdout + written.stderr)
             text = status.read_text(encoding="utf-8")
-            self.assertIn('"verdict": "pass"', text)
-            self.assertNotIn("secret", text)
+            self.assertIn("نص يدوي يبقى.", text)
+            self.assertIn("4242", text)  # Ran N from the report, not AST
+            self.assertIn("mutations=25, survived=0", text)
+            current = self.run_gen("--check", "--status", str(status),
+                                   "--release", str(release))
+            self.assertEqual(current.returncode, 0,
+                             current.stdout + current.stderr)
+            self.run_gen("--write", "--status", str(status),
+                         "--release", str(release))
+            self.assertEqual(status.read_text(encoding="utf-8"), text)
 
 
 class BenchTests(unittest.TestCase):

@@ -71,8 +71,152 @@
       "mutant": "            if False:",
       "original": "            if recomputed != event.event_digest:",
       "why_ar": "تجاهل إعادة حساب بصمة الحدث يجعل عبث سجل التدقيق غير مكشوف"
+    },
+    {
+      "file": "src/uao/security.py",
+      "id": "ducktype-verified",
+      "killer_test": "tests.adversarial.test_round2.Round2Tests.test_r1_duck_verified_approver_refused",
+      "mutant": "        if False:",
+      "original": "        if not isinstance(approver, Identity):",
+      "why_ar": "قبول كائن فاعل من المستدعي في الإنتاج يعيد ثغرة verified بالبطة R1"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "mac-check-off",
+      "killer_test": "tests.adversarial.test_round2.Round2Tests.test_r6_grants_table_tamper_detected_on_open",
+      "mutant": "        if False:",
+      "original": "        if not hmac.compare_digest(expected, mac or \"\"):",
+      "why_ar": "تخطي فحص MAC عند التحميل يقبل عبث جدول المنح R6"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "resource-free-fallback",
+      "killer_test": "tests.adversarial.test_round2.Round2Tests.test_r7_resource_touched_equals_authorised",
+      "mutant": "            if False:",
+      "original": "            if resource is not None and derived is not None:",
+      "why_ar": "إلغاء فحص تطابق المورد المقدم مع المشتق يعيد المورد الحر R7"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "grant-proof-bypass",
+      "killer_test": "tests.adversarial.test_round2.Round2Tests.test_r3b_rogue_authority_grant_denied",
+      "mutant": "        grant = grant if grant is not None else self.authority.verify(reference) if reference else None",
+      "original": "        grant = self.authority.verify(reference) if reference else None",
+      "why_ar": "استخدام كائن منحة المستدعي بدل حلّها في دفتر النواة يقبل المنح المزورة"
+    },
+    {
+      "file": "src/uao/security.py",
+      "id": "sod-same-controller",
+      "killer_test": "tests.adversarial.test_round2.Round2Tests.test_r3c_sod_same_controller_refused",
+      "mutant": "                    if False:",
+      "original": "                    if other and other == controller:",
+      "why_ar": "مقارنة معرّفات المعتمدين فقط دون المتحكِّم تلغي فصل الواجبات الحقيقي"
+    },
+    {
+      "file": "src/uao/orchestrator.py",
+      "id": "kernel-client-bypass",
+      "killer_test": "tests.invariants.test_invariants.Invariants.test_client_files_never_import_kernel_internals",
+      "mutant": "from .gateway import ToolGateway\nfrom .catalog import AdapterSpec, CatalogView",
+      "original": "from .catalog import AdapterSpec, CatalogView",
+      "why_ar": "استيراد المنسّق للبوابة مباشرة يتجاوز عميل النواة وحد العملية Q5"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "handler-replace-audit-off",
+      "killer_test": "tests.adversarial.test_round2.Round2Tests.test_r8_handler_replacement_is_audited",
+      "mutant": "                \"tool_call.handler_registered\" if replaced",
+      "original": "                \"tool_call.handler_replaced\" if replaced",
+      "why_ar": "إخفاء حدث استبدال handler في التدقيق يعيد R8 بلا أثر"
+    },
+    {
+      "file": "src/uao/kernel/bootstrap.py",
+      "id": "bootstrap-signature-off",
+      "killer_test": "tests.adversarial.test_round2.Round2Tests.test_r10_no_test_only_bypass_or_bootstrap_promote",
+      "mutant": "        if False:",
+      "original": "        if not hmac.compare_digest(expected, str(envelope.get(\"signature\", \"\"))):",
+      "why_ar": "تعطيل التحقق من توقيع bootstrap يقبل مستندًا مزوّرًا Q6"
+    },
+    {
+      "file": "src/uao/orchestrator.py",
+      "id": "orchestrator-provider-guard-off",
+      "killer_test": "tests.test_mutation_killers.Q7MutationKillerTests.test_orchestrator_provider_guard_refuses_human_mode",
+      "mutant": "        if False and approval_provider is not None and approval_mode != \"simulated\":",
+      "original": "        if approval_provider is not None and approval_mode != \"simulated\":",
+      "why_ar": "تعطيل حارس approval_provider يعيد موافقة آلية في وضع human (R12)"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "probe-contradiction-off",
+      "killer_test": "tests.test_mutation_killers.Q7MutationKillerTests.test_probe_contradiction_refused",
+      "mutant": "            if False:",
+      "original": "            if happened != (resolution == \"succeeded\"):",
+      "why_ar": "تجاهل تناقض probe مع قرار المصالحة يقبل مصالحة كاذبة"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "fingerprint-block-off",
+      "killer_test": "tests.test_mutation_killers.Q7MutationKillerTests.test_fingerprint_block_stops_key_rotation",
+      "mutant": "            if False:",
+      "original": "            if other.status == \"unknown_outcome\" and getattr(other, \"action_fingerprint\", \"\") == fingerprint:",
+      "why_ar": "حذف حظر بصمة الفعل يسمح بتجاوز نتيجة مجهولة مفتوحة بتدوير المفتاح"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "result-digest-off",
+      "killer_test": "tests.test_mutation_killers.Q7MutationKillerTests.test_result_digest_mismatch_refuses_replay",
+      "mutant": "                if False:",
+      "original": "                if recorded is not None and digest(previous.result) != recorded:",
+      "why_ar": "تخطي مقارنة بصمة النتيجة المسجلة يعيد نتيجة معدّلة في replay"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "anchor-check-off",
+      "killer_test": "tests.test_mutation_killers.Q7MutationKillerTests.test_anchor_check_refuses_truncated_audit_on_open",
+      "mutant": "                pass  # anchor-check-off mutant",
+      "original": "                self._setup_default_anchor()",
+      "why_ar": "تخطي إعداد/فحص المرساة عند الفتح الكتابي يقبل حذف ذيل التدقيق"
+    },
+    {
+      "file": "src/uao/service.py",
+      "id": "nonce-quota-global",
+      "killer_test": "tests.test_nonce_quota.NonceQuotaIsolationTests.test_viewer_fills_own_quota_operator_unaffected",
+      "mutant": "            live_for_identity = sum(\n                1 for key in records\n                if True\n            )",
+      "original": "            live_for_identity = sum(\n                1 for key in records\n                if key.startswith(prefix) or (\n                    not key.startswith(\"v2:\")\n                    and key.startswith(legacy_prefix)\n                )\n            )",
+      "why_ar": "إعادة سقف nonce العام تجعل هوية واحدة تغرق الجميع (M4)"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "input-schema-off",
+      "killer_test": "tests.test_mutation_killers.Q7MutationKillerTests.test_input_schema_enforced_at_execution",
+      "mutant": "        if False:",
+      "original": "        if operation_obj is not None and operation_obj.input_schema:",
+      "why_ar": "تخطي فرض input_schema وقت التنفيذ يمرر وسائط مخالفة للعقد"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "known-failure-default",
+      "killer_test": "tests.test_mutation_killers.Q7MutationKillerTests.test_unknown_failure_is_not_known_by_default",
+      "mutant": "                known = True",
+      "original": "                known = is_read or bool(getattr(exc, \"before_send\", False))",
+      "why_ar": "اعتبار كل فشل معروفًا افتراضيًا يلغي unknown_outcome ويفتح إعادة عمياء"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
-  "schema_version": 1
+  "schema_version": 1,
+  "security_raise_baseline": {
+    "src/uao/connectors.py": 4,
+    "src/uao/gateway.py": 15,
+    "src/uao/kernel/bootstrap.py": 14,
+    "src/uao/kernel/client.py": 5,
+    "src/uao/kernel/principals.py": 14,
+    "src/uao/kernel/server.py": 3,
+    "src/uao/kernel_host.py": 2,
+    "src/uao/ops.py": 11,
+    "src/uao/orchestrator.py": 2,
+    "src/uao/security.py": 24,
+    "src/uao/storage.py": 79,
+    "src/uao/vault.py": 20
+  },
+  "security_raise_exceptions": [],
+  "security_raise_rule_ar": "قاعدة دائمة (Q7): كل رفع PolicyDenied/ApprovalError/IdentityError/StorageError في src/uao محسوب في security_raise_baseline؛ أي زيادة عن خط الأساس تُفشل release-check حتى تُضاف طفرة تحرس الفحص الجديد ويُرفع خط الأساس في التغيير نفسه، أو يُضاف استثناء صريح في security_raise_exceptions بصيغة {file, max_raises, reason_ar} مبرر ومراجَع. لا استثناءات حاليًا."
 }

@@ -86,7 +86,8 @@ class OpenAICompatibleAdapter(Adapter):
             )
         )
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         forbidden = {"model", "options", "temperature", "max_tokens", "top_p"} & set(arguments)
         if forbidden:
             raise AdapterError(f"model option override refused: {sorted(forbidden)}")
@@ -162,7 +163,8 @@ class McpSubprocessAdapter(Adapter):
         )
         self.policy.validate_argv(self.argv)
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         secret_env = self.secret_env_provider() if self.secret_env_provider else None
         method, params = _mcp_params(self.spec, self.tool_name, arguments)
         call_id = f"uao-{uuid.uuid4().hex[:12]}"
@@ -221,7 +223,8 @@ class McpHttpAdapter(Adapter):
             )
         )
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         headers = self.header_provider() if self.header_provider else None
         init = {
             "jsonrpc": "2.0",
@@ -308,7 +311,8 @@ class WebhookSenderAdapter(Adapter):
             )
         )
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         event_id = str(arguments.get("event_id", f"evt-{uuid.uuid4().hex[:16]}"))
         event_type = str(arguments.get("event_type", "uao.event"))
         for label, value in (("event_id", event_id), ("event_type", event_type)):
@@ -508,7 +512,8 @@ class HumanCompanyHttpAdapter(Adapter):
         )
         return result
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
         op = self.spec.operation_id
         if "actor" in arguments and str(arguments["actor"]) != self.trusted_actor:
             raise AdapterError("actor override refused")

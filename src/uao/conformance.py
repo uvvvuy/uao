@@ -45,6 +45,9 @@ Checks (each reported separately; ``skipped`` is never silently a pass)
    effect (probe/counter returns to the pre-effect state).
 7. ``safety_envelope_rejects_out_of_bounds``  out-of-envelope arguments
    are rejected and apply no effect.
+8. ``resource_binding``  the effect lands exactly on the resource
+   derived from the arguments via resource_template (R7), observed
+   through the subject's resource_reader.
 
 Honest limits: the kit runs the handler in-process with synthetic
 arguments.  It proves contract behaviour of the adapter callable, not
@@ -62,7 +65,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from .canonical import contains_secret_field, scrub_text, scrub_value
-from .domain_packs import DomainOperation, enforce_safety_envelope
+from .domain_packs import (
+    DomainOperation, enforce_safety_envelope, render_resource,
+)
 from .errors import UnknownOutcomeError, ValidationError
 from .schema_validation import schema_errors
 
@@ -141,6 +146,9 @@ class ConformanceSubject:
     # Direct effect observation, when the test rig can provide it.  This
     # is the strongest evidence for the replay/compensation checks.
     effect_counter: Callable[[], int] | None = None
+    # Direct resource observation: reader(resource) -> state/None.
+    # Proves the effect landed on the derived resource, not another.
+    resource_reader: Callable[[str], Any] | None = None
 
 
 def guard_operation(operation: DomainOperation, handler: Handler) -> Handler:
@@ -165,9 +173,18 @@ def guard_operation(operation: DomainOperation, handler: Handler) -> Handler:
                 f"{operation.operation_key} input_schema: " + "; ".join(errors)
             )
         enforce_safety_envelope(operation, arguments)
-        result = handler(
-            dict(arguments), idempotency_key=idempotency_key, fault=fault
-        )
+        try:
+            resource = render_resource(operation, arguments)
+        except Exception:
+            resource = None
+        try:
+            result = handler(
+                dict(arguments), idempotency_key=idempotency_key,
+                fault=fault, resource=resource)
+        except TypeError:
+            result = handler(
+                dict(arguments), idempotency_key=idempotency_key,
+                fault=fault)
         if not isinstance(result, dict):
             raise ValidationError(
                 f"{operation.operation_key} handler must return a dict"
@@ -423,6 +440,57 @@ class _Kit:
             "result equality only (weaker)",
         )
 
+
+    def check_resource_binding(self) -> CheckResult:
+        """Effect must land on the derived resource, not another (R7)."""
+        name = "resource_binding"
+        if self.op.is_read:
+            return CheckResult(
+                name, SKIPPED, "read operation: no effect to bind")
+        if self.subject.resource_reader is None:
+            return CheckResult(
+                name, FAIL,
+                "no resource_reader supplied; the kit cannot prove the "
+                "effect landed on the derived resource")
+        # Unique placeholder values so earlier checks cannot mask this.
+        arguments = dict(self.subject.sample_arguments)
+        token = uuid.uuid4().hex[:8]
+        import re as _re
+        for placeholder in _re.findall(r"\{([^{}]+)\}",
+                                       self.op.resource_template):
+            if placeholder in arguments:
+                arguments[placeholder] = f"{arguments[placeholder]}-{token}"
+        try:
+            derived = render_resource(self.op, arguments)
+        except Exception as exc:
+            return CheckResult(
+                name, FAIL, f"cannot derive resource: {exc}")
+        other = derived + "-other"
+        try:
+            if self.subject.resource_reader(derived):
+                return CheckResult(
+                    name, FAIL,
+                    f"derived resource {derived!r} already had state "
+                    "before the call; binding unprovable")
+            self.call(self.subject.handler, arguments,
+                      self.key("resource-binding"))
+        except Exception as exc:
+            return CheckResult(
+                name, FAIL,
+                f"handler rejected derived-resource call: "
+                f"{type(exc).__name__}: {exc}")
+        if not self.subject.resource_reader(derived):
+            return CheckResult(
+                name, FAIL,
+                f"effect did not land on derived resource {derived!r}")
+        if self.subject.resource_reader(other):
+            return CheckResult(
+                name, FAIL,
+                f"effect also landed on non-authorised resource {other!r}")
+        return CheckResult(
+            name, PASS,
+            f"effect landed exactly on derived resource {derived!r}")
+
     def check_secrets(self) -> CheckResult:
         name = "no_secrets_in_output_or_errors"
         canary = self.subject.secret_canary
@@ -568,6 +636,7 @@ class _Kit:
         checks.append(self.check_idempotent_replay())
         checks.append(self.check_compensation())
         checks.append(self.check_envelope())
+        checks.append(self.check_resource_binding())
         checks.append(self.check_secrets())  # last: scans everything captured
         return ConformanceReport(
             operation_key=self.op.operation_key,

@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from .adapters import AdapterCatalog
+from .catalog import CatalogView
 from .canonical import digest, redact
 from .errors import OrchestrationError, ValidationError
 from .models import SideEffect
@@ -120,7 +120,7 @@ class CompiledGoal:
 
 
 class GoalPlanner:
-    def __init__(self, catalog: AdapterCatalog) -> None:
+    def __init__(self, catalog: CatalogView) -> None:
         self.catalog = catalog
 
     def compile(self, spec: GoalSpec) -> CompiledGoal:

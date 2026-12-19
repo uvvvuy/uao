@@ -898,6 +898,27 @@
           "maximum": 86400,
           "minimum": 1,
           "type": "integer"
+        },
+        "resource_template": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "effect_class": {
+          "enum": [
+            "read",
+            "idempotent_keyed",
+            "non_idempotent",
+            "compensable",
+            "irreversible",
+            "physical"
+          ]
+        },
+        "outcome_probe": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "safety_envelope": {
+          "type": "object"
         }
       },
       "required": [

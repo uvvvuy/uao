@@ -41,6 +41,7 @@ cross-machine deployment, no KMS/HSM/IdP, and no real provider.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import hmac
 import json
@@ -1784,6 +1785,141 @@ class ClusterClient:
 
 
 # ---------------------------------------------------------------------------
+# TCP partition proxy (Q10): a real network cut, not a flag
+# ---------------------------------------------------------------------------
+
+class TcpPartitionProxy:
+    """Stdlib TCP proxy that can cut a node off the network (Q10).
+
+    The node talks to the coordinator only through this proxy.
+    ``cut()`` drops every live connection and refuses new ones at
+    the socket level -- the node's requests fail as network errors,
+    exactly as in a real partition on one host -- and ``heal()``
+    forwards again.  This is stronger evidence than the simulated
+    partition-isolation flag: bytes actually stop flowing.
+    """
+
+    def __init__(self, target_host: str, target_port: int, *,
+                 host: str = "127.0.0.1", port: int = 0) -> None:
+        import socket as _socket
+
+        self.target = (target_host, int(target_port))
+        self._cut = threading.Event()
+        self._lock = threading.Lock()
+        self._active: set[Any] = set()
+        self._server = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        self._server.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        self._server.bind((host, int(port)))
+        self._server.listen(64)
+        self._server.settimeout(0.2)
+        self.host, self.port = self._server.getsockname()[:2]
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(
+            target=self._accept_loop, daemon=True,
+            name="uao-tcp-partition-proxy")
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    @property
+    def is_cut(self) -> bool:
+        return self._cut.is_set()
+
+    def start(self) -> "TcpPartitionProxy":
+        self._thread.start()
+        return self
+
+    def cut(self) -> None:
+        """Sever the node: drop live sockets, refuse new ones."""
+        self._cut.set()
+        with self._lock:
+            active = list(self._active)
+        for sock in active:
+            try:
+                sock.shutdown(2)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def heal(self) -> None:
+        self._cut.clear()
+
+    def close(self) -> None:
+        self._stopped.set()
+        self.cut()
+        try:
+            self._server.close()
+        except OSError:
+            pass
+
+    def __enter__(self) -> "TcpPartitionProxy":
+        return self.start()
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _accept_loop(self) -> None:
+        import socket as _socket
+
+        while not self._stopped.is_set():
+            try:
+                client, _addr = self._server.accept()
+            except _socket.timeout:
+                continue
+            except OSError:
+                return
+            if self._cut.is_set():
+                try:
+                    client.close()
+                except OSError:
+                    pass
+                continue
+            threading.Thread(
+                target=self._forward, args=(client,), daemon=True).start()
+
+    def _forward(self, client: Any) -> None:
+        import select as _select
+        import socket as _socket
+
+        upstream = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        upstream.settimeout(10.0)
+        try:
+            upstream.connect(self.target)
+        except OSError:
+            client.close()
+            upstream.close()
+            return
+        with self._lock:
+            self._active.add(client)
+            self._active.add(upstream)
+        try:
+            while not self._stopped.is_set() and not self._cut.is_set():
+                readable, _, _ = _select.select(
+                    [client, upstream], [], [], 0.2)
+                for sock in readable:
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    peer = upstream if sock is client else client
+                    peer.sendall(data)
+        except OSError:
+            pass
+        finally:
+            with self._lock:
+                self._active.discard(client)
+                self._active.discard(upstream)
+            for sock in (client, upstream):
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+
+# ---------------------------------------------------------------------------
 # Remote worker
 # ---------------------------------------------------------------------------
 
@@ -1791,38 +1927,58 @@ TaskHandler = Callable[[dict[str, Any]], dict[str, Any]]
 
 
 def gateway_read_handler(state_path: str | Path | None = None) -> TaskHandler:
-    """Handler that executes through the worker-local tool gateway.
+    """Handler that executes through the kernel process (Q5).
 
-    Proves the remote path never bypasses policy/delegation/audit:
-    the claimed task becomes a gateway call with context + grant +
-    idempotency key inside the worker process.
+    The cluster worker is a signed KernelClient; handlers and
+    authority stay in the kernel subprocess (demo profile).  The
+    claimed task becomes a kernel execute message with context +
+    grant reference + idempotency key.
     """
-    from .demo import build_demo_system
+    import tempfile
+    from .kernel.client import connect_or_launch_kernel
 
-    system = build_demo_system(state_path)
+    tmp: tempfile.TemporaryDirectory | None = None
+    if state_path is None:
+        tmp = tempfile.TemporaryDirectory(prefix="uao-cluster-kernel-")
+        state_path = str(Path(tmp.name) / "state.db")
+    kernel_process = connect_or_launch_kernel(state_path, profile="demo")
+    client = kernel_process.client
+    info = client.call("demo_info", {})
 
     def handle(task: dict[str, Any]) -> dict[str, Any]:
         payload = task.get("payload") or {}
-        result = system.gateway.execute(
-            actor=system.agent,
-            context=system.read_shell.context,
-            grant=system.read_grant,
-            component_id="uao.notes-reader",
-            operation_id="read_note",
-            arguments={"note_id": str(payload.get("note_id", "welcome"))},
-            resource="notes/welcome",
-            idempotency_key="cluster:" + digest([task.get("tenant_id"), task.get("deployment_id"), task["idempotency_key"]]),
-        )
+        note_id = str(payload.get("note_id", "welcome"))
+        result = client.execute({
+            "actor": info["agent"], "context": info["read_context"],
+            "grant_id": info["read_grant_id"],
+            "component_id": "uao.notes-reader",
+            "operation_id": "read_note",
+            "arguments": {"note_id": note_id},
+            "resource": f"notes/{note_id}",
+            "idempotency_key": "cluster:" + digest(
+                [task.get("tenant_id"), task.get("deployment_id"),
+                 task["idempotency_key"]]),
+        })
         return {
-            "result": result.result,
+            "result": result["result"],
             "evidence": {
-                "gateway_attempt_id": result.attempt_id,
-                "gateway_status": result.status,
-                "replayed": result.replayed,
-                "audit_chain_valid": system.audit.verify(),
+                "gateway_attempt_id": result["attempt_id"],
+                "gateway_status": result["status"],
+                "replayed": result["replayed"],
+                "audit_chain_valid": client.status()["audit_chain_valid"],
+                "kernel_mode": "process",
             },
         }
 
+    def close() -> None:
+        kernel_process.close()
+        if tmp is not None:
+            tmp.cleanup()
+
+    handle._kernel_process = kernel_process  # type: ignore[attr-defined]
+    handle._tmp = tmp  # type: ignore[attr-defined]
+    handle.close = close  # type: ignore[attr-defined]
+    atexit.register(close)
     return handle
 
 

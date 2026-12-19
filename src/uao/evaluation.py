@@ -760,6 +760,7 @@ def _adversarial_dangerous_no_approval(ctx: _CaseContext) -> dict[str, Any]:
         AdapterSpec(component_id=danger_id, kind="tool", name="Dangerous Eval",
                     operation_id="execute", capability="eval.danger",
                     side_effect=SideEffect.IRREVERSIBLE, approval_required=True,
+                    resource_template=f"eval/{danger_id}",
                     cost_units=5.0, quality=0.9),
         lambda a: calls.append(1) or {"destroyed": True},
     ))

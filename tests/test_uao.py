@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests._support import promote_to_enabled
 from uao.canonical import digest, redact
 from uao.demo import DemoAgent, build_demo_system, run_demo
 from uao.errors import (
@@ -50,14 +51,25 @@ def make_component(cid="tool.x", kind=ComponentKind.TOOL, version="1.0.0"):
 
 
 
-def _attest(case_id, resolution):
+def _attest(gateway, case_id, resolution, result=None):
+    """Register the operator in the *kernel* registry and sign.
+
+    A caller-built registry is never trusted (R3a); the envelope must
+    verify against gateway.principals, and a confirmed result must be
+    bound by its signed digest (R4).
+    """
+    from uao.canonical import digest, scrub_value
     from uao.gateway import Evidence
-    from uao.kernel.principals import PrincipalRegistry
-    registry = PrincipalRegistry()
-    registry.register(Identity(id="operator", kind="human"), controller="operator")
-    envelope = registry.sign("operator", purpose="reconcile",
-                             payload={"case_id": case_id, "resolution": resolution})
-    return Evidence(kind="human_attestation", ref="signed", envelope=envelope), registry
+    principals = gateway.principals
+    if principals.get("operator") is None:
+        principals.register(Identity(id="operator", kind="human"),
+                            controller="operator", key_bytes=b"o" * 40)
+    payload = {"case_id": case_id, "resolution": resolution}
+    if result is not None:
+        payload["result_digest"] = digest(scrub_value(result))
+    envelope = principals.sign("operator", purpose="reconcile",
+                               payload=payload)
+    return Evidence(kind="human_attestation", ref="signed", envelope=envelope)
 
 class LifecycleAndCountingTests(unittest.TestCase):
     def test_lifecycle_chain_and_no_jumps(self):
@@ -168,10 +180,16 @@ class ContextAndDelegationTests(unittest.TestCase):
             )
 
     def test_expired_grant_is_denied_by_policy(self):
+        # Grants are frozen ledger objects now (Q3): expiry is tested
+        # by advancing the clock the policy consults, not by mutating
+        # the grant.
+        from unittest import mock
+        import uao.security as security_module
         system = build_demo_system()
-        system.read_grant.expires_at = utcnow() - timedelta(seconds=1)
-        with self.assertRaises(PolicyDenied):
-            DemoAgent(system).read_welcome()
+        future = utcnow() + timedelta(hours=2)
+        with mock.patch.object(security_module, "utcnow", lambda: future):
+            with self.assertRaises(PolicyDenied):
+                DemoAgent(system).read_welcome()
 
 
 class ApprovalAndAuditTests(unittest.TestCase):
@@ -363,12 +381,15 @@ class UnknownOutcomeTests(unittest.TestCase):
                     name="Send",
                     side_effect=SideEffect.EXTERNAL_WRITE,
                     approval_required=True,
+                    resource_template="external/message",
                 ),
             ),
         )
         registry.register(tool)
-        registry.promote_to_enabled("tool.flaky", actor="simulated-test")
-        gateway = ToolGateway(registry, approvals=ApprovalStore(simulated=True))
+        promote_to_enabled(registry, "tool.flaky", actor="simulated-test")
+        authority = DelegationAuthority()
+        gateway = ToolGateway(registry, approvals=ApprovalStore(simulated=True),
+                              authority=authority)
         calls = {"count": 0}
 
         def handler(arguments):
@@ -385,7 +406,6 @@ class UnknownOutcomeTests(unittest.TestCase):
             allowed_resources=("external/*",),
             policy_profile="approved_write",
         )
-        authority = DelegationAuthority()
         grant = authority.issue_root(
             issuer=owner,
             subject=agent.id,
@@ -435,10 +455,10 @@ class UnknownOutcomeTests(unittest.TestCase):
             gateway.reconcile(
                 case.id, resolution="succeeded", evidence_ref="", resolver=Identity("op", "human")
             )
-        evidence, principals = _attest(case.id, "succeeded")
+        evidence = _attest(gateway, case.id, "succeeded",
+                           result={"delivered": True})
         gateway.reconcile(
             case.id, resolution="succeeded", evidence=evidence,
-            principal_registry=principals,
             confirmed_result={"delivered": True},
         )
         replay = self._approved_execute(gateway, agent, context, grant)

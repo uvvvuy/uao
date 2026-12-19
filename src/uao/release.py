@@ -319,8 +319,11 @@ def run_release_check(
     stages.append(_stage("hardening_gates", _hardening_gates))
 
     ok = bool(stages) and all(stage["ok"] is True for stage in stages)
+    from datetime import datetime, timezone
+
     return {
         "kind": "uao_release_check",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
         "version": __version__,
         "ok": ok,
         "passed": ok,
@@ -343,8 +346,19 @@ def _hardening_gates() -> dict[str, Any]:
     import hashlib
 
     problems: list[str] = []
-    if os.environ.get("UAO_IN_PROCESS_KERNEL") == "1":
-        problems.append("UAO_IN_PROCESS_KERNEL=1 is refused in release-check")
+    # Q6/R10: no bypass keys in production, in env or in source text.
+    # Name assembled so the bypass variable itself never appears in
+    # src text (rg-clean gate, Q6); the check is over the environment.
+    for var in ("UAO_TEST_" + "ONLY", "UAO_IN_PROCESS_KERNEL"):
+        if var in os.environ:
+            problems.append(f"{var} is refused in release-check")
+    for path in sorted((PROJECT_ROOT / "src").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        _pat = "os.environ.get(" + chr(34) + "UAO_TEST"
+        _pat2 = "os.environ.get(" + chr(39) + "UAO_TEST"
+        if _pat in text or _pat2 in text:
+            problems.append(
+                f"bypass env read in {path.relative_to(PROJECT_ROOT)}")
     adversarial = PROJECT_ROOT / "tests" / "adversarial"
     for path in sorted(adversarial.glob("test_*.py")):
         if "expectedFailure" in path.read_text():
@@ -368,6 +382,50 @@ def _hardening_gates() -> dict[str, Any]:
     except Exception as exc:
         problems.append(f"claims.json unreadable: {type(exc).__name__}")
     mutation_ok = False
+    mutations_count = None
+    mutations_survived = None
+    # Q7 permanent rule: at least 23 mutations, and every security
+    # raise site is accounted for.  A new PolicyDenied/ApprovalError/
+    # IdentityError/StorageError raise above the recorded baseline
+    # fails release-check until a mutation guards the new check (and
+    # the baseline is raised in the same change) or a justified
+    # exception {file, max_raises, reason_ar} is recorded.
+    try:
+        mutation_data = json.loads(
+            (PROJECT_ROOT / "tests" / "mutations.json").read_text(
+                encoding="utf-8"))
+        entries = mutation_data.get("mutations", [])
+        if len(entries) < 23:
+            problems.append(
+                f"mutation gate has {len(entries)} mutations; Q7 "
+                "requires at least 23")
+        baseline = mutation_data.get("security_raise_baseline", {})
+        exceptions = {
+            str(item.get("file")): item
+            for item in mutation_data.get("security_raise_exceptions", [])
+            if isinstance(item, dict) and item.get("reason_ar")
+        }
+        import re as _re
+
+        raise_re = _re.compile(
+            r"raise (?:PolicyDenied|ApprovalError|IdentityError|"
+            r"StorageError)\b")
+        for path in sorted((PROJECT_ROOT / "src" / "uao").rglob("*.py")):
+            rel = str(path.relative_to(PROJECT_ROOT))
+            count = len(raise_re.findall(path.read_text(encoding="utf-8")))
+            allowed = baseline.get(rel, 0)
+            exception = exceptions.get(rel)
+            if exception is not None and isinstance(
+                    exception.get("max_raises"), int):
+                allowed = max(allowed, exception["max_raises"])
+            if count > allowed:
+                problems.append(
+                    f"new security raise(s) in {rel}: {count} > "
+                    f"baseline {allowed}; add a guarding mutation in "
+                    "tests/mutations.json (and raise the baseline in "
+                    "the same change) or a justified exception")
+    except Exception as exc:
+        problems.append(f"mutations.json unreadable: {type(exc).__name__}")
     gate = PROJECT_ROOT / "scripts" / "mutation-gate.py"
     if gate.exists():
         proc = subprocess.run(
@@ -375,12 +433,24 @@ def _hardening_gates() -> dict[str, Any]:
             capture_output=True, text=True, timeout=1200,
         )
         mutation_ok = proc.returncode == 0
+        for line in (getattr(proc, "stdout", None) or "").splitlines():
+            if line.startswith("mutations:"):
+                # "mutations: N, survived: M"
+                try:
+                    mutations_count = int(
+                        line.split("mutations:")[1].split(",")[0])
+                    mutations_survived = int(
+                        line.split("survived:")[1].split()[0].strip("()"))
+                except (IndexError, ValueError):
+                    pass
         if not mutation_ok:
             problems.append("mutation gate failed or a mutant survived")
     else:
         problems.append("mutation gate script missing")
     return {"ok": not problems, "problems": problems,
-            "mutation_gate_ok": mutation_ok}
+            "mutation_gate_ok": mutation_ok,
+            "mutations": mutations_count,
+            "mutations_survived": mutations_survived}
 
 
 def _evaluation_summary() -> dict[str, Any]:

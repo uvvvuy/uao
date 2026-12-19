@@ -16,8 +16,11 @@ class Invariants(unittest.TestCase):
 
     def test_inv02_authority_proof(self):
         # covered adversarially in tests/adversarial/test_c2_forged_grant.py
-        from uao.security import resolve_grant_proof
-        self.assertIsNone(resolve_grant_proof("never-issued"))
+        from uao.demo import build_demo_system
+        s = build_demo_system()
+        self.assertIsNone(s.authority.verify("never-issued"))
+        import uao.security as security
+        self.assertFalse(hasattr(security, "resolve_grant_proof"))
 
     def test_inv03_resource_derived(self):
         from uao.models import Operation
@@ -62,16 +65,18 @@ class Invariants(unittest.TestCase):
         self.assertTrue(result["audit_chain_valid"])
 
     def test_inv10_principals(self):
-        from uao.kernel.principals import PrincipalRegistry, VerifiedPrincipal
+        from uao.kernel import principals as principals_module
+        from uao.kernel.principals import PrincipalRegistry
         from uao.models import Identity
-        with self.assertRaises(TypeError):
-            VerifiedPrincipal(id="x", kind="human")
+        # No seal, no verified-principal type to construct (R2).
+        self.assertFalse(hasattr(principals_module, "VerifiedPrincipal"))
+        self.assertFalse(hasattr(principals_module, "_SEAL"))
         r = PrincipalRegistry()
         r.register(Identity("a", "human"), controller="a")
         r.register(Identity("a2", "human"), controller="a")
         pa, _ = r.verify(r.sign("a", purpose="approval", payload={}), purpose="approval")
         pa2, _ = r.verify(r.sign("a2", purpose="approval", payload={}), purpose="approval")
-        self.assertFalse(r.distinct_humans(pa, pa2))
+        self.assertFalse(r.distinct_humans(pa.id, pa2.id))
 
     def test_inv11_nonce_quota_per_identity(self):
         src = (ROOT / "src/uao/service.py").read_text()
@@ -82,37 +87,76 @@ class Invariants(unittest.TestCase):
         for rel, expected in lock["files"].items():
             actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
             self.assertEqual(actual, expected, f"kernel file changed: {rel}")
+        # Layering over EVERY file in kernel.lock (R17), not only
+        # kernel/*.py: kernel files never import outer client layers.
         forbidden = {"service", "orchestrator", "adapters", "connectors",
-                     "cluster", "planner", "scenarios", "demo"}
-        for path in (ROOT / "src/uao/kernel").glob("*.py"):
+                     "cluster", "planner", "scenarios", "demo", "workers",
+                     "cli", "kernel_host"}
+        for rel in lock["files"]:
+            path = ROOT / rel
             tree = ast.parse(path.read_text())
             for node in ast.walk(tree):
+                modules = []
                 if isinstance(node, ast.ImportFrom) and node.module:
-                    parts = node.module.split(".")
-                    self.assertFalse(forbidden.intersection(parts),
-                                     f"{path.name} imports {node.module}")
+                    modules.append(node.module)
+                elif isinstance(node, ast.Import):
+                    modules.extend(alias.name for alias in node.names)
+                for module in modules:
+                    parts = set(module.split("."))
+                    # kernel/server.py is the process composition root:
+                    # it alone may import kernel_host to build the
+                    # hosted system inside the kernel process.
+                    allowed = {"kernel_host"} if rel.endswith(
+                        "kernel/server.py") else set()
+                    self.assertFalse(
+                        forbidden.intersection(parts) - allowed,
+                        f"{rel} imports {module}")
+
+    def test_client_files_never_import_kernel_internals(self):
+        # Q5: orchestrator/service/workers/cluster/cli are kernel
+        # clients; none may import gateway/security/kernel.core (or
+        # the kernel-side host) directly, at any nesting level.
+        client_files = ["orchestrator.py", "service.py", "workers.py",
+                        "cluster.py", "cli.py"]
+        forbidden = {"gateway", "security", "kernel_host"}
+        for name in client_files:
+            path = ROOT / "src/uao" / name
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                modules = []
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    modules.append(node.module)
+                elif isinstance(node, ast.Import):
+                    modules.extend(alias.name for alias in node.names)
+                for module in modules:
+                    parts = module.split(".")
+                    self.assertFalse(
+                        forbidden.intersection(parts),
+                        f"{name} imports {module}")
+                    self.assertNotEqual(
+                        parts[-2:], ["kernel", "core"],
+                        f"{name} imports kernel.core")
+                    # `from .kernel import Kernel` is kernel.core too.
+                    if isinstance(node, ast.ImportFrom) and \
+                            parts[-1] == "kernel":
+                        imported = {alias.name for alias in node.names}
+                        self.assertNotIn(
+                            "Kernel", imported,
+                            f"{name} imports Kernel from kernel package")
 
 class KernelBoundary(unittest.TestCase):
     def test_signed_ipc_status_and_forgery_refused(self):
-        from uao.demo import build_demo_system
-        from uao.kernel.principals import PrincipalRegistry
-        from uao.kernel.server import KernelClient, KernelServer
-        from uao.models import Identity
-        s = build_demo_system()
-        principals = PrincipalRegistry()
-        principals.register(Identity("op", "human"), controller="op")
+        from uao.kernel.client import KernelClient, launch_kernel
         with tempfile.TemporaryDirectory() as tmp:
-            sock = Path(tmp) / "kernel.sock"
-            server = KernelServer(socket_path=sock, gateway=s.gateway,
-                                  principals=principals)
-            server.serve_forever()
-            try:
-                client = KernelClient(socket_path=sock, principals=principals,
-                                      principal_id="op")
+            state = str(Path(tmp) / "state.db")
+            with launch_kernel(state, profile="demo") as kernel_process:
+                client = kernel_process.client
                 reply = client.status()
                 self.assertTrue(reply["ok"])
+                self.assertEqual(reply["kernel_mode"], "process")
                 self.assertTrue(reply["audit_chain_valid"])
+                rogue = KernelClient(
+                    socket_path=client.socket_path,
+                    principal_id="mallory", key_bytes=b"m" * 32)
                 with self.assertRaises(Exception):
-                    server.handle({"message": "status", "signer_id": "op"})
-            finally:
-                server.close()
+                    rogue.status()

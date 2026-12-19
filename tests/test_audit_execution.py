@@ -18,6 +18,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tests._support import simulated_kernel_client
 from uao.adapters import (
     AdapterCatalog, AdapterSpec, CallableAdapter, HumanTaskAdapter,
     HumanTaskService, ModelAdapter, SQLiteDataSourceAdapter,
@@ -59,12 +60,12 @@ def make_system(*, approval_provider=None):
     registry = CapabilityRegistry()
     approvals = ApprovalStore(simulated=True)
     audit = AuditLog()
-    gateway = ToolGateway(registry, approvals=approvals, audit=audit)
-    catalog = AdapterCatalog(registry, gateway)
+    authority = DelegationAuthority()
+    gateway = ToolGateway(registry, approvals=approvals, audit=audit,
+                          authority=authority)
+    catalog = AdapterCatalog(registry, gateway, simulated=True)
     orchestrator = Orchestrator(
-        registry=registry, gateway=gateway, catalog=catalog,
-        authority=DelegationAuthority(), approvals=approvals,
-        owner=Identity(id="owner", kind="user"),
+        kernel_client=simulated_kernel_client(registry=registry, gateway=gateway, catalog=catalog, authority=authority, approvals=approvals, audit=audit), registry=registry, catalog=catalog, owner=Identity(id="owner", kind="user"),
         actor=Identity(id="orchestrator", kind="agent"),
         approver=Identity(id="approver", kind="human"),
         approval_provider=approval_provider, approval_mode="simulated" if approval_provider else "human",
@@ -347,7 +348,8 @@ class OrchestratorTests(unittest.TestCase):
         calls = []
         catalog.register(CallableAdapter(
             spec("tool.writer", "notes.write", operation_id="write",
-                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                 resource_template="notes/one"),
             lambda a: calls.append(a) or {"ok": True}))
         catalog.register(CallableAdapter(
             spec("tool.other", "other"), lambda a: {"ok": True}))
@@ -357,10 +359,13 @@ class OrchestratorTests(unittest.TestCase):
         status = orchestrator.run("p")
         self.assertEqual(status["status"], "waiting")
         self.assertEqual(calls, [])
-        root = orchestrator.authority.grants[plan.root_grant_id]
-        self.assertEqual(root.operations, frozenset({"tool.writer:write"}))
-        self.assertEqual(root.resources, ("notes/one",))
-        self.assertLessEqual(root.max_calls, 3)
+        # Q5: orchestrator is a kernel client; grant terms come back
+        # as a kernel record, not a reachable authority object.
+        root = orchestrator.kernel.call(
+            "grant_status", {"grant_id": plan.root_grant_id})["grant"]
+        self.assertEqual(set(root["operations"]), {"tool.writer:write"})
+        self.assertEqual(tuple(root["resources"]), ("notes/one",))
+        self.assertLessEqual(root["max_calls"], 3)
         self.assertEqual(len(approvals.approvals), 1)
         approval = next(iter(approvals.approvals.values()))
         self.assertEqual(approval.status, "pending")
@@ -376,7 +381,8 @@ class OrchestratorTests(unittest.TestCase):
             calls.append(1)
             raise RuntimeError("Bearer abcdefghijklmnop failed")
         catalog.register(CallableAdapter(
-            spec("tool.writer", "write", side_effect=SideEffect.REVERSIBLE_WRITE),
+            spec("tool.writer", "write", side_effect=SideEffect.REVERSIBLE_WRITE,
+                 resource_template="notes/one"),
             fail))
         plan = Plan(id="p", goal="g", tasks=(
             PlanTask(id="w", capability="write", resource="notes/one", retries=3),))
@@ -531,7 +537,8 @@ class WebhookAndHumanTests(unittest.TestCase):
         registry, _, catalog, _, _ = make_system()
         catalog.register(CallableAdapter(
             spec("tool.a", "work", side_effect=SideEffect.REVERSIBLE_WRITE,
-                 approval_required=True), lambda a: {}))
+                 approval_required=True,
+                 resource_template="notes/one"), lambda a: {}))
         with self.assertRaises(ValidationError):
             catalog.register(CallableAdapter(spec("tool.a", "work"), lambda a: {}))
 
@@ -540,7 +547,7 @@ class WebhookAndHumanTests(unittest.TestCase):
         component = registry2.get("tool.b")
         component.state = LifecycleState.QUARANTINED
         # A fresh catalog (reopen) must not promote the quarantined component.
-        catalog3 = AdapterCatalog(registry2, catalog2.gateway)
+        catalog3 = AdapterCatalog(registry2, catalog2.gateway, simulated=True)
         with self.assertRaises(ValidationError):
             catalog3.register(CallableAdapter(spec("tool.b", "work"), lambda a: {}))
         self.assertEqual(component.state, LifecycleState.QUARANTINED)

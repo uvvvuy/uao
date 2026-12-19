@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
+from tests._support import simulated_kernel_client
 from uao.adapters import (
     AdapterCatalog,
     AdapterSpec,
@@ -32,16 +33,12 @@ def make_system(store=None):
     registry = CapabilityRegistry(store)
     approvals = ApprovalStore(store, simulated=True)
     audit = AuditLog(store)
-    gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
-    catalog = AdapterCatalog(registry, gateway, store=store)
     authority = DelegationAuthority(store)
+    gateway = ToolGateway(registry, approvals=approvals, audit=audit,
+                          store=store, authority=authority)
+    catalog = AdapterCatalog(registry, gateway, store=store, simulated=True)
     orchestrator = Orchestrator(
-        registry=registry,
-        gateway=gateway,
-        catalog=catalog,
-        authority=authority,
-        approvals=approvals,
-        owner=Identity(id="owner", kind="user"),
+        kernel_client=simulated_kernel_client(registry=registry, gateway=gateway, catalog=catalog, authority=authority, approvals=approvals, audit=audit, store=store), registry=registry, catalog=catalog, owner=Identity(id="owner", kind="user"),
         actor=Identity(id="orchestrator", kind="agent"),
         approver=Identity(id="approver", kind="human"),
         # Explicit external-approval simulation: approver identity alone
@@ -64,14 +61,25 @@ def spec(cid, capability, **kwargs):
 
 
 
-def _attest(case_id, resolution):
+def _attest(gateway, case_id, resolution, result=None):
+    """Register the operator in the *kernel* registry and sign.
+
+    A caller-built registry is never trusted (R3a); the envelope must
+    verify against gateway.principals, and a confirmed result must be
+    bound by its signed digest (R4).
+    """
+    from uao.canonical import digest, scrub_value
     from uao.gateway import Evidence
-    from uao.kernel.principals import PrincipalRegistry
-    registry = PrincipalRegistry()
-    registry.register(Identity(id="operator", kind="human"), controller="operator")
-    envelope = registry.sign("operator", purpose="reconcile",
-                             payload={"case_id": case_id, "resolution": resolution})
-    return Evidence(kind="human_attestation", ref="signed", envelope=envelope), registry
+    principals = gateway.principals
+    if principals.get("operator") is None:
+        principals.register(Identity(id="operator", kind="human"),
+                            controller="operator", key_bytes=b"o" * 40)
+    payload = {"case_id": case_id, "resolution": resolution}
+    if result is not None:
+        payload["result_digest"] = digest(scrub_value(result))
+    envelope = principals.sign("operator", purpose="reconcile",
+                               payload=payload)
+    return Evidence(kind="human_attestation", ref="signed", envelope=envelope)
 
 class AdapterTests(unittest.TestCase):
     def test_subprocess_allowlist_no_shell_and_json(self):
@@ -167,11 +175,13 @@ class OrchestratorTests(unittest.TestCase):
         shared = {}
         catalog.register(CallableAdapter(
             spec("tool.writer", "notes.write", operation_id="write",
-                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                 resource_template="notes/{id}"),
             lambda a: shared.update({a["id"]: a["text"]}) or {"id": a["id"]}))
         catalog.register(CallableAdapter(
             spec("tool.writer", "notes.rollback", operation_id="rollback",
-                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                 resource_template="notes/{id}"),
             lambda a: {"rolled_back": shared.pop(a["id"], None) is not None}))
         catalog.register(CallableAdapter(
             spec("tool.fail", "fail"),
@@ -197,7 +207,8 @@ class OrchestratorTests(unittest.TestCase):
         calls = []
         catalog.register(CallableAdapter(
             spec("tool.writer", "notes.write",
-                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                     resource_template="notes/w"),
             lambda a: calls.append(1) or {}))
         # No approver/provider configured -> waiting_approval, never a bypass.
         orchestrator.approver = None
@@ -224,10 +235,9 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(status["tasks"][0]["status"], "blocked_unknown")
         self.assertEqual(len(gateway.reconciliation_cases), 1)
         case = next(iter(gateway.reconciliation_cases.values()))
-        evidence, principals = _attest(case.id, "failed")
+        evidence = _attest(gateway, case.id, "failed")
         gateway.reconcile(
             case.id, resolution="failed", evidence=evidence,
-            principal_registry=principals,
         )
         self.assertEqual(case.status, "resolved_failed")
 
@@ -247,7 +257,8 @@ class OrchestratorTests(unittest.TestCase):
 
         catalog.register(CallableAdapter(
             spec("tool.writer", "notes.write",
-                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                 side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                     resource_template="notes/shared"),
             writer))
         plan = Plan(id="p6", goal="g", max_parallel=4, tasks=tuple(
             PlanTask(id=f"w{i}", capability="notes.write",
@@ -289,7 +300,8 @@ class OrchestratorTests(unittest.TestCase):
             _, _, catalog, orchestrator, _ = make_system(store)
             catalog.register(CallableAdapter(
                 spec("tool.writer", "notes.write",
-                     side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                     side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                     resource_template="notes/{id}"),
                 lambda a: effects.append(a["id"]) or {"id": a["id"]}))
             plan = Plan(id="p9", goal="g", tasks=(
                 PlanTask(id="w", capability="notes.write",
@@ -304,7 +316,8 @@ class OrchestratorTests(unittest.TestCase):
             _, _, catalog2, orchestrator2, audit2 = make_system(store2)
             catalog2.register(CallableAdapter(
                 spec("tool.writer", "notes.write",
-                     side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True),
+                     side_effect=SideEffect.REVERSIBLE_WRITE, approval_required=True,
+                     resource_template="notes/{id}"),
                 lambda a: effects.append("duplicate") or {"id": a["id"]}))
             self.assertEqual(orchestrator2.run("p9")["status"], "succeeded")
             self.assertEqual(effects, ["n1"])
@@ -332,7 +345,7 @@ class AcceptanceAndScaleTests(unittest.TestCase):
             self.assertEqual(report["final_status"], "succeeded")
             with SQLiteStore(path, read_only=True) as store:
                 summary = store.summary()
-            self.assertEqual(summary["schema_version"], 3)
+            self.assertEqual(summary["schema_version"], 4)
             self.assertGreaterEqual(summary["orchestration_plans"], 2)
             self.assertGreaterEqual(summary["human_tasks"], 1)
 

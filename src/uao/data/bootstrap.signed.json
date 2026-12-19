@@ -1,0 +1,23 @@
+{
+  "payload": {
+    "kind": "uao-embedded-bootstrap",
+    "version": 1,
+    "components": [
+      "uao.demo-agent",
+      "uao.notes-reader",
+      "uao.notes-writer",
+      "uao.algorithm-stats",
+      "uao.library-text",
+      "uao.agent-planner",
+      "uao.model-local",
+      "uao.notes-writer2",
+      "uao.programming-tool",
+      "uao.local-service",
+      "uao.data-facts",
+      "company.example-ops",
+      "uao.workflow-verify"
+    ]
+  },
+  "signatures": [],
+  "note_ar": "غير موقّع عمدًا: مفاتيح المالك الحقيقية قرار المالك ولا توجد في المستودع. على حالة جديدة تمامًا تجري تهيئة محلية موسومة simulated_local_init بمفاتيح مولّدة محليًا لإثبات الآلية فقط. بعد تسجيل فاعلين حقيقيين يُرفض هذا الملف حتى يوقّعه مالك ومعتمِد مختلفان مسجلان عبر uao bootstrap sign."
+}

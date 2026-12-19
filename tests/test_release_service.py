@@ -70,6 +70,66 @@ def call(port, method, path, identity=None, payload=None, headers=None,
         conn.close()
 
 
+
+APPROVER_PRINCIPAL_KEY = b"approver-principal-key-distinct-from-api-key-0123"
+ADMIN_PRINCIPAL_KEY = b"admin-principal-key-fixture-0123456789abcdef"
+
+
+def enroll_approver(state_path: str) -> None:
+    """Enroll admin + approver-1 in the kernel registry (Q2/R11).
+
+    The approver's principal key is distinct from its API identity
+    key; the service verifies envelopes against this enrollment and
+    never derives a principal from the API key.
+    """
+    from uao.canonical import digest
+    from uao.kernel import Kernel
+    from uao.kernel.principals import PrincipalRegistry
+    from uao.models import Identity
+    from uao.storage import SQLiteStore
+
+    store = SQLiteStore(state_path)
+    try:
+        kernel = Kernel(store)
+        if kernel.principals.get("approver-1") is not None:
+            return
+        kernel.enroll_first_admin(
+            "admin-1", controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY)
+        signer = PrincipalRegistry()
+        signer.register(Identity(id="admin-1", kind="human"),
+                        controller="admin-1", key_bytes=ADMIN_PRINCIPAL_KEY)
+        envelope = signer.sign(
+            "admin-1", purpose="principal_enroll",
+            payload={"principal_id": "approver-1", "kind": "human",
+                     "controller": "approver-1",
+                     "key_fingerprint": digest(
+                         {"key": APPROVER_PRINCIPAL_KEY.hex()})})
+        kernel.enroll_principal(
+            envelope=envelope, principal_id="approver-1", kind="human",
+            controller="approver-1", key_bytes=APPROVER_PRINCIPAL_KEY,
+            roles=frozenset({"approver"}))
+        # Q6: embedded components activate only from a bootstrap
+        # document signed by the enrolled owner+approver (distinct
+        # controllers); sign it beside the state like `uao bootstrap sign`.
+        import json as _json
+        from pathlib import Path as _Path
+        from uao.kernel.bootstrap import (
+            load_bootstrap_document, sign_bootstrap_payload)
+        _doc = load_bootstrap_document()
+        _payload = _doc["payload"]
+        _signed = {"payload": _payload, "signatures": [
+            sign_bootstrap_payload(
+                _payload, signer_id="admin-1", signer_kind="human",
+                key_bytes=ADMIN_PRINCIPAL_KEY, role="owner"),
+            sign_bootstrap_payload(
+                _payload, signer_id="approver-1", signer_kind="human",
+                key_bytes=APPROVER_PRINCIPAL_KEY, role="approver")]}
+        _Path(str(state_path) + ".bootstrap.json").write_text(
+            _json.dumps(_signed), encoding="utf-8")
+    finally:
+        store.close()
+
+
 class RunningServer:
     def __init__(self, config: ServiceConfig):
         self.service = UaoService(config)
@@ -125,6 +185,7 @@ class RbacTest(unittest.TestCase):
             "company.example-ops": identity("company.example-ops", "company"),
             "human-viewer": identity("human-viewer", "viewer", "human"),
         }
+        enroll_approver(str(root / "state.db"))
         cls.running = RunningServer(base_config(
             root, identities, cors_origins=("https://app.example",)
         ))
@@ -155,7 +216,6 @@ class RbacTest(unittest.TestCase):
         assert status == 202, body
         # C1: service mode has no auto-approver.  A registered approver
         # signs each pending approval envelope, then the plan resumes.
-        import hashlib
         from uao.kernel.principals import PrincipalRegistry
         from uao.models import Identity
         for _round in range(10):
@@ -167,7 +227,7 @@ class RbacTest(unittest.TestCase):
             registry = PrincipalRegistry()
             registry.register(
                 Identity(id="approver-1", kind="human"), controller="approver-1",
-                key_bytes=hashlib.sha256(key_for("approver-1")).digest())
+                key_bytes=APPROVER_PRINCIPAL_KEY)
             for approval in pending:
                 envelope = registry.sign(
                     "approver-1", purpose="approval",

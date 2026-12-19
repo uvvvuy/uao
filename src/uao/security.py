@@ -6,16 +6,17 @@ is denied rather than guessed at.
 
 from __future__ import annotations
 
-import os
 import threading
 import uuid
-import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
 from .canonical import digest, redact, scrub_text
-from .errors import ApprovalError, AuthorizationError, StorageError, ValidationError
+from .errors import (
+    ApprovalError, AuthorizationError, IdentityError, StorageError,
+    ValidationError,
+)
 from .models import (
     ContextPack, Identity, LifecycleState, Operation, SideEffect,
     resource_allowed, resource_pattern_is_narrower, resource_pattern_matches, utcnow,
@@ -38,12 +39,13 @@ def _patterns_narrower(child: tuple[str, ...], parent: tuple[str, ...]) -> bool:
     )
 
 
-def grant_chain(grant: "DelegationGrant") -> list["DelegationGrant"] | None:
-    """[grant, parent, ..., root] or None if the ancestry is unprovable.
+def grant_chain(grant: "DelegationGrant",
+                authority: "DelegationAuthority") -> list["DelegationGrant"] | None:
+    """[grant, parent, ..., root] resolved in the authority's own ledger.
 
-    A child whose parent object is not linked (e.g. loaded standalone
-    without DelegationAuthority relinking) fails closed: its ancestor
-    revocation/expiry/budget state cannot be verified.
+    Ancestry is by parent_grant_id only, looked up in the issuing
+    authority (the kernel's ledger), never via an object link a caller
+    could fabricate.  A missing ancestor fails closed.
     """
     chain: list[DelegationGrant] = []
     seen: set[str] = set()
@@ -55,8 +57,8 @@ def grant_chain(grant: "DelegationGrant") -> list["DelegationGrant"] | None:
         chain.append(current)
         if current.parent_grant_id is None:
             return chain
-        parent = current.parent_grant
-        if parent is None or parent.id != current.parent_grant_id:
+        parent = authority.grants.get(current.parent_grant_id)
+        if parent is None or authority.verify(parent.id) is None:
             return None
         current = parent
     return chain
@@ -66,8 +68,15 @@ def _valid_positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-@dataclass
+@dataclass(frozen=True)
 class DelegationGrant:
+    """Immutable authority terms of a grant (Q3/R5).
+
+    Live ledger state (status, calls_used, budget_used) is NOT a field
+    here: it lives in the issuing authority's grant_state table, so no
+    reachable object can undo a revocation or reset a quota.
+    """
+
     id: str
     issuer: str
     subject: str
@@ -82,24 +91,27 @@ class DelegationGrant:
     context_pack_id: str = ""
     parent_grant_id: str | None = None
     budget_units: int = 100
-    status: str = "active"
     issued_at: datetime = field(default_factory=utcnow)
-    calls_used: int = 0
-    budget_used: int = 0
-    # In-memory ancestry link (not persisted as an object; storage keeps
-    # only parent_grant_id and DelegationAuthority relinks on load).
-    parent_grant: Any = field(default=None, repr=False, compare=False)
 
     def is_expired(self, now: datetime | None = None) -> bool:
         return (now or utcnow()) >= self.expires_at
 
     def allows(self, operation_key: str, resource: str, scopes: frozenset[str]) -> bool:
         return (
-            self.status == "active"
-            and (operation_key in self.operations or "*" in self.operations)
+            (operation_key in self.operations or "*" in self.operations)
             and _resource_allowed(self.resources, resource)
             and scopes.issubset(self.scopes)
         )
+
+
+@dataclass
+class GrantState:
+    """Kernel-side live state for one grant; never handed to callers
+    as authority (read via DelegationAuthority.state())."""
+
+    status: str = "active"  # active | revoked | exhausted
+    calls_used: int = 0
+    budget_used: int = 0
 
 
 def grant_digest(grant: "DelegationGrant") -> str:
@@ -121,47 +133,107 @@ def grant_digest(grant: "DelegationGrant") -> str:
     })
 
 
-# Authority ledger of issued grant proofs: grant_id -> (digest, authority).
-# The gateway resolves a grant *reference* against this ledger and uses
-# the authority's own object; a caller-fabricated DelegationGrant whose
-# id was never issued (or whose fields were mutated) is denied (C2).
-_ISSUED_GRANTS: dict[str, tuple[str, Any]] = {}
-_ISSUED_LOCK = threading.RLock()
-
-
-def _register_issued_grant(grant: "DelegationGrant", authority: Any) -> None:
-    with _ISSUED_LOCK:
-        _ISSUED_GRANTS[grant.id] = (grant_digest(grant), authority)  # ledger holds authority
-
-
-def resolve_grant_proof(grant_id: str) -> "DelegationGrant | None":
-    """Return the authority's grant object iff its proof still verifies."""
-    with _ISSUED_LOCK:
-        entry = _ISSUED_GRANTS.get(grant_id)
-    if entry is None:
-        return None
-    expected_digest, authority = entry
-    grant = authority.grants.get(grant_id)
-    if grant is None or grant_digest(grant) != expected_digest:
-        return None
-    return grant
-
-
 class DelegationAuthority:
-    """Issues root grants and strictly narrower child grants."""
+    """Issues root grants and strictly narrower child grants.
+
+    One authority instance is one trust root (Q2/R3): its ledger is
+    instance state, never a process-global registry, so a grant issued
+    by any other DelegationAuthority is simply unknown here.  The
+    kernel owns the only authority its gateway consults.
+    """
 
     def __init__(self, store: Any | None = None) -> None:
         self.store = store
         self._lock = threading.RLock()
         self.grants: dict[str, DelegationGrant] = {}
+        self._states: dict[str, GrantState] = {}
+        self._digests: dict[str, str] = {}
         if store is not None:
-            for grant in store.load_grants():
+            for grant, state in store.load_grants():
                 self.grants[grant.id] = grant
-            for grant in self.grants.values():
-                if grant.parent_grant_id is not None:
-                    grant.parent_grant = self.grants.get(grant.parent_grant_id)
-            for grant in self.grants.values():
-                _register_issued_grant(grant, self)
+                self._states[grant.id] = GrantState(
+                    status=str(state.get("status", "active")),
+                    calls_used=int(state.get("calls_used", 0)),
+                    budget_used=int(state.get("budget_used", 0)),
+                )
+                self._digests[grant.id] = grant_digest(grant)
+
+    # -- ledger queries (references in, kernel objects out) -----------
+    def verify(self, grant_id: str) -> DelegationGrant | None:
+        """The authority's own grant iff issued here and unmutated."""
+        grant = self.grants.get(grant_id)
+        if grant is None or grant_digest(grant) != self._digests.get(grant_id):
+            return None
+        return grant
+
+    def state(self, grant_id: str) -> GrantState | None:
+        """Copy of live state; mutating it changes nothing."""
+        state = self._states.get(grant_id)
+        if state is None:
+            return None
+        return GrantState(state.status, state.calls_used, state.budget_used)
+
+    def chain(self, grant_id: str) -> list[DelegationGrant] | None:
+        grant = self.verify(grant_id)
+        if grant is None:
+            return None
+        return grant_chain(grant, self)
+
+    def is_active(self, grant_id: str) -> bool:
+        state = self._states.get(grant_id)
+        grant = self.verify(grant_id)
+        return bool(
+            state is not None and state.status == "active"
+            and grant is not None and not grant.is_expired()
+            and state.calls_used < grant.max_calls)
+
+    def _record(self, grant: DelegationGrant) -> GrantState:
+        """Insert into the ledger (caller holds the lock).
+
+        Persistence happens *outside* the authority lock: the gateway
+        charges grants while holding the store transaction, so holding
+        this lock while waiting for the store lock deadlocks against
+        a concurrent charge.  Insert-first keeps sibling reservations
+        atomic; a failed persist removes the insert again.
+        """
+        state = GrantState()
+        self.grants[grant.id] = grant
+        self._states[grant.id] = state
+        self._digests[grant.id] = grant_digest(grant)
+        return state
+
+    def _persist_new(self, grant: DelegationGrant, state: GrantState) -> None:
+        if self.store is None:
+            return
+        try:
+            self.store.save_grant(grant, state)
+        except BaseException:
+            with self._lock:
+                self.grants.pop(grant.id, None)
+                self._states.pop(grant.id, None)
+                self._digests.pop(grant.id, None)
+            raise
+
+    def charge(self, chain: list[DelegationGrant], budget_cost: int) -> None:
+        """Charge every ancestor; persisted before any effect (gateway)."""
+        with self._lock:
+            for grant in chain:
+                state = self._states[grant.id]
+                state.calls_used += 1
+                state.budget_used += budget_cost
+                if self.store is not None:
+                    self.store.save_grant_state(grant.id, state)
+
+    def snapshot_states(
+            self, chain: list[DelegationGrant]) -> list[tuple[str, GrantState]]:
+        return [(g.id, self.state(g.id)) for g in chain]  # type: ignore[misc]
+
+    def restore_states(
+            self, snapshot: list[tuple[str, GrantState]]) -> None:
+        with self._lock:
+            for grant_id, state in snapshot:
+                self._states[grant_id] = GrantState(
+                    state.status, state.calls_used, state.budget_used)
 
     def issue_root(
         self,
@@ -177,7 +249,7 @@ class DelegationAuthority:
         context_pack_id: str = "",
         budget_units: int = 100,
     ) -> DelegationGrant:
-        if issuer.kind not in {"user", "human", "system"}:
+        if not isinstance(issuer, Identity) or issuer.kind not in {"user", "human", "system"}:
             raise AuthorizationError("only a user/human/system authority may issue a root grant")
         if not _valid_positive_int(ttl_seconds) or not _valid_positive_int(max_calls) \
                 or not isinstance(depth_remaining, int) or isinstance(depth_remaining, bool) \
@@ -200,10 +272,9 @@ class DelegationAuthority:
             context_pack_id=context_pack_id,
             budget_units=budget_units,
         )
-        if self.store is not None:
-            self.store.save_grant(grant)
-        self.grants[grant.id] = grant
-        _register_issued_grant(grant, self)
+        with self._lock:
+            state = self._record(grant)
+        self._persist_new(grant, state)
         return grant
 
     def issue_child(
@@ -220,11 +291,13 @@ class DelegationAuthority:
         context_pack_id: str = "",
     ) -> DelegationGrant:
         with self._lock:
-            return self._issue_child_locked(
+            child, state = self._issue_child_locked(
                 parent, subject=subject, operations=operations, resources=resources,
                 scopes=scopes, ttl_seconds=ttl_seconds, max_calls=max_calls,
                 budget_units=budget_units, context_pack_id=context_pack_id,
             )
+        self._persist_new(child, state)
+        return child
 
     def _issue_child_locked(
         self, parent: DelegationGrant, *, subject: str,
@@ -232,11 +305,15 @@ class DelegationAuthority:
         scopes: frozenset[str], ttl_seconds: int, max_calls: int,
         budget_units: int, context_pack_id: str = "",
     ) -> DelegationGrant:
-        if self.grants.get(parent.id) is not parent:
+        # Only the reference is taken from the caller; the parent terms
+        # are this authority's own object.
+        verified_parent = self.verify(parent.id) if parent is not None else None
+        if verified_parent is None:
             raise AuthorizationError("parent grant is not issued by this authority")
-        chain = grant_chain(parent)
+        parent = verified_parent
+        chain = grant_chain(parent, self)
         if chain is None or any(
-            g.status != "active" or g.is_expired() for g in chain
+            self._states[g.id].status != "active" or g.is_expired() for g in chain
         ):
             raise AuthorizationError("parent grant or an ancestor is not active")
         if parent.depth_remaining <= 0:
@@ -263,16 +340,21 @@ class DelegationAuthority:
         # children's remaining calls/budget may never exceed what the
         # parent itself has left.  (Gateway charging of every ancestor
         # additionally bounds actual consumption.)
+        parent_state = self._states[parent.id]
         siblings = [
             g for g in self.grants.values()
-            if g.parent_grant_id == parent.id and g.status == "active"
+            if g.parent_grant_id == parent.id
+            and self._states[g.id].status == "active"
             and not g.is_expired()
         ]
-        reserved_calls = sum(max(0, g.max_calls - g.calls_used) for g in siblings)
-        reserved_budget = sum(max(0, g.budget_units - g.budget_used) for g in siblings)
-        if max_calls > parent.max_calls - parent.calls_used - reserved_calls:
+        reserved_calls = sum(
+            max(0, g.max_calls - self._states[g.id].calls_used) for g in siblings)
+        reserved_budget = sum(
+            max(0, g.budget_units - self._states[g.id].budget_used)
+            for g in siblings)
+        if max_calls > parent.max_calls - parent_state.calls_used - reserved_calls:
             raise AuthorizationError("child grants would exceed parent call budget in total")
-        if budget_units > parent.budget_units - parent.budget_used - reserved_budget:
+        if budget_units > parent.budget_units - parent_state.budget_used - reserved_budget:
             raise AuthorizationError("child grants would exceed parent budget in total")
         child = DelegationGrant(
             id=f"grant-{uuid.uuid4().hex[:16]}",
@@ -289,39 +371,38 @@ class DelegationAuthority:
             context_pack_id=context_pack_id or parent.context_pack_id,
             parent_grant_id=parent.id,
             budget_units=budget_units,
-            parent_grant=parent,
         )
-        if self.store is not None:
-            self.store.save_grant(child)
-        self.grants[child.id] = child
-        _register_issued_grant(child, self)
-        return child
+        return child, self._record(child)
 
     def revoke(self, grant_id: str) -> None:
         """Revoke a grant and every descendant (ancestor revocation stops all)."""
         with self._lock:
-            grant = self.grants.get(grant_id)
-            if grant is None:
+            if grant_id not in self.grants:
                 raise AuthorizationError("unknown grant")
-            affected = [grant]
+            affected = [grant_id]
             frontier = [grant_id]
             while frontier:
                 current_id = frontier.pop()
                 for candidate in self.grants.values():
-                    if candidate.parent_grant_id == current_id and candidate not in affected:
-                        affected.append(candidate)
+                    if candidate.parent_grant_id == current_id \
+                            and candidate.id not in affected:
+                        affected.append(candidate.id)
                         frontier.append(candidate.id)
-            previous = [(g, g.status) for g in affected]
-            for item in affected:
-                item.status = "revoked"
-            if self.store is not None:
-                try:
-                    for item in affected:
-                        self.store.save_grant(item)
-                except Exception:
-                    for item, status in previous:
-                        item.status = status
-                    raise
+            previous = [(gid, self._states[gid].status) for gid in affected]
+            for gid in affected:
+                self._states[gid].status = "revoked"
+            states = [(gid, GrantState(
+                self._states[gid].status, self._states[gid].calls_used,
+                self._states[gid].budget_used)) for gid in affected]
+        if self.store is not None:
+            try:
+                for gid, state in states:
+                    self.store.save_grant_state(gid, state)
+            except Exception:
+                with self._lock:
+                    for gid, status in previous:
+                        self._states[gid].status = status
+                raise
 
 
 @dataclass(frozen=True)
@@ -345,6 +426,7 @@ class PolicyEngine:
         actor: Identity,
         context: ContextPack,
         grant: DelegationGrant | None,
+        authority: DelegationAuthority | None = None,
         component_id: str,
         operation_id: str,
         resource: str,
@@ -377,21 +459,26 @@ class PolicyEngine:
             effect, reasons = "deny", ["grant outside context tenant/deployment"]
         elif grant.context_pack_id and grant.context_pack_id != context.id:
             effect, reasons = "deny", ["grant bound to a different context pack"]
-        elif grant.is_expired() or grant.status != "active":
+        elif authority is None or authority.verify(grant.id) is None:
+            effect, reasons = "deny", ["grant is not issued by the kernel authority"]
+        elif grant.is_expired() or (authority.state(grant.id) is None
+                                    or authority.state(grant.id).status != "active"):  # type: ignore[union-attr]
             effect, reasons = "deny", ["grant expired or revoked"]
-        elif grant_chain(grant) is None:
+        elif grant_chain(grant, authority) is None:
             effect, reasons = "deny", ["grant ancestry cannot be verified"]
         elif any(
-            ancestor.status != "active" or ancestor.is_expired()
-            for ancestor in (grant_chain(grant) or [])
+            authority.state(ancestor.id) is None
+            or authority.state(ancestor.id).status != "active"  # type: ignore[union-attr]
+            or ancestor.is_expired()
+            for ancestor in (grant_chain(grant, authority) or [])
         ):
             effect, reasons = "deny", ["an ancestor grant is expired or revoked"]
         elif not _valid_positive_int(budget_cost):
             effect, reasons = "deny", ["invalid budget cost"]
         elif any(
-            ancestor.calls_used >= ancestor.max_calls
-            or ancestor.budget_used + budget_cost > ancestor.budget_units
-            for ancestor in (grant_chain(grant) or [])
+            authority.state(ancestor.id).calls_used >= ancestor.max_calls  # type: ignore[union-attr]
+            or authority.state(ancestor.id).budget_used + budget_cost > ancestor.budget_units  # type: ignore[union-attr]
+            for ancestor in (grant_chain(grant, authority) or [])
         ):
             effect, reasons = "deny", ["grant/ancestor call or budget units exhausted"]
         elif not grant.allows(operation_key, resource, operation.required_scopes):
@@ -481,17 +568,33 @@ class Approval:
 
 
 class ApprovalStore:
-    def __init__(self, store: Any | None = None, *, simulated: bool = False) -> None:
-        # simulated=True is the honest label for demo/reference systems
-        # whose approver is code, not a registered human (C1).  Real
-        # approvals arrive only via approve_signed / VerifiedPrincipal.
+    """Digest-bound approvals.
+
+    Production path (Q1/R1): ``approve(approval_id, envelope=...)`` only.
+    The envelope is verified against the kernel's own principal
+    registry, bound to approval_id + action_digest, and separation of
+    duties compares controllers, not just ids.  No caller-supplied
+    actor object is ever authority.
+
+    ``approver=Identity`` exists only for explicitly simulated stores
+    (demo/reference scenario, honestly labelled); it is refused in
+    every other store with no environment exception.
+    """
+
+    def __init__(self, store: Any | None = None, *, simulated: bool = False,
+                 principals: Any | None = None) -> None:
         self.simulated = simulated
         self.store = store
+        self.principals = principals
         self._lock = threading.RLock()
         self.approvals: dict[str, Approval] = {}
         if store is not None:
             for approval in store.load_approvals():
                 self.approvals[approval.id] = approval
+
+    def bind_principals(self, principals: Any) -> None:
+        """Kernel wiring: the registry envelopes are verified against."""
+        self.principals = principals
 
     def request(
         self, *, action_digest: str, requested_by: str, summary: str,
@@ -514,60 +617,122 @@ class ApprovalStore:
         self.approvals[approval.id] = approval
         return approval
 
-    def approve(self, approval_id: str, *, approver: Identity) -> Approval:
+    def approve(self, approval_id: str, *, envelope: dict[str, Any] | None = None,
+                approver: Identity | None = None) -> Approval:
+        if (envelope is None) == (approver is None):
+            raise ApprovalError(
+                "approve takes exactly one of envelope= (production) or "
+                "approver= (simulated stores only)")
         with self._lock:
             approval = self._get(approval_id)
             if approval.status != "pending":
                 raise ApprovalError(f"approval is {approval.status}")
             if utcnow() >= approval.expires_at:
                 raise ApprovalError("approval expired")
-            if approver.id == approval.requested_by:
-                raise ApprovalError("self-approval is forbidden")
-            if approver.kind not in {"user", "human"}:
-                raise ApprovalError("only a human/user identity may approve")
-            if not getattr(approver, "verified", False) and not self.simulated \
-                    and os.environ.get("UAO_TEST_ONLY") != "1":
-                raise ApprovalError(
-                    "self-asserted identity cannot approve; a signed "
-                    "envelope from a registered human is required (H1/C1)"
-                )
+            if envelope is not None:
+                approver_id, controller = self._verify_envelope(
+                    approval, envelope)
+            else:
+                approver_id, controller = self._simulated_approver(
+                    approval, approver)
             existing = tuple(approval.approvers) or (
                 (approval.approver,) if approval.approver else ()
             )
-            if approver.id in existing:
+            if approver_id in existing:
                 raise ApprovalError("dual approval requires a different second approver")
+            # Separation of duties by controller (Q2): a second approver
+            # under the same controller as an existing approver, or as
+            # the requester, is not an independent human.
+            if controller:
+                for other_id in existing:
+                    other = self._controller_of(other_id)
+                    if other and other == controller:
+                        raise ApprovalError(
+                            "separation of duties: approvers share controller "
+                            f"{controller!r}; distinct controllers required")
+                requester_controller = self._controller_of(
+                    approval.requested_by)
+                if requester_controller and requester_controller == controller:
+                    raise ApprovalError(
+                        "separation of duties: approver shares controller "
+                        f"{controller!r} with the requester")
             snapshot = (approval.approver, approval.approvers, approval.status)
-            approval.approvers = (*existing, approver.id)
-            approval.approver = approver.id
+            approval.approvers = (*existing, approver_id)
+            approval.approver = approver_id
             if len(set(approval.approvers)) >= max(1, approval.required_approvals):
                 approval.status = "approved"
-            if self.store is not None:
-                try:
-                    self.store.save_approval(approval)
-                except Exception:
+        # Persist outside the lock (lock-ordering vs the gateway's
+        # store transaction, which consumes approvals).
+        if self.store is not None:
+            try:
+                self.store.save_approval(approval)
+            except Exception:
+                with self._lock:
                     approval.approver, approval.approvers, approval.status = snapshot
-                    raise
-            return approval
+                raise
+        return approval
 
-    def approve_signed(self, approval_id: str, *, keyring: Any, envelope: dict[str, Any]) -> Approval:
-        """Approve only with a verified HMAC envelope from another identity."""
-        approval = self._get(approval_id)
-        payload = keyring.verify(
-            envelope, purpose="approval", different_from=approval.requested_by
-        )
-        if payload.get("approval_id") != approval_id:
+    def _controller_of(self, principal_id: str) -> str:
+        if self.principals is None:
+            return ""
+        record = self.principals.records.get(principal_id)
+        return record.controller if record is not None else ""
+
+    def _verify_envelope(self, approval: Approval,
+                         envelope: dict[str, Any]) -> tuple[str, str]:
+        if self.principals is None:
+            raise ApprovalError(
+                "no kernel principal registry bound; signed approvals "
+                "cannot be verified here")
+        if not isinstance(envelope, dict):
+            raise ApprovalError("approval envelope must be an object")
+        try:
+            record, payload = self.principals.verify(
+                envelope, purpose="approval",
+                different_from=approval.requested_by)
+        except IdentityError as exc:
+            raise ApprovalError(str(exc)) from None
+        if payload.get("approval_id") != approval.id:
             raise ApprovalError("signed approval is for a different approval")
         if payload.get("action_digest") != approval.action_digest:
             raise ApprovalError("signed approval digest mismatch")
-        # signer_kind in the envelope is validated against the key
-        # registry inside keyring.verify(); it is not self-asserted.
-        approver = Identity(
-            id=str(envelope["signer_id"]),
-            kind=str(envelope.get("signer_kind", "human")),
-            tenant_id=str(envelope.get("tenant_id", "tenant-local")),
-            deployment_id=str(envelope.get("deployment_id", "deployment-local")),
-        )
-        return self.approve(approval_id, approver=approver)
+        if record.kind not in {"user", "human"}:
+            raise ApprovalError("only a registered human/user may approve")
+        return record.id, record.controller
+
+    def _simulated_approver(self, approval: Approval,
+                            approver: Identity | None) -> tuple[str, str]:
+        if not self.simulated:
+            raise ApprovalError(
+                "self-asserted identity cannot approve; a signed "
+                "envelope from a registered human is required (R1)")
+        if not isinstance(approver, Identity):
+            raise ApprovalError(
+                "simulated approval takes a labelled Identity, "
+                "never a duck-typed actor object")
+        if approver.id == approval.requested_by:
+            raise ApprovalError("self-approval is forbidden")
+        if approver.kind not in {"user", "human"}:
+            raise ApprovalError("only a human/user identity may approve")
+        return approver.id, ""
+
+    def reject(self, approval_id: str, *, envelope: dict[str, Any]) -> Approval:
+        """Reject with the same signed-envelope discipline as approve."""
+        with self._lock:
+            approval = self._get(approval_id)
+            if approval.status != "pending":
+                raise ApprovalError(f"approval is {approval.status}")
+            self._verify_envelope(approval, envelope)
+            snapshot = approval.status
+            approval.status = "rejected"
+        if self.store is not None:
+            try:
+                self.store.save_approval(approval)
+            except Exception:
+                with self._lock:
+                    approval.status = snapshot
+                raise
+        return approval
 
     def consume(
         self, approval_id: str, *, action_digest: str,
@@ -591,16 +756,25 @@ class ApprovalStore:
                 raise ApprovalError(
                     "approval lacks the required distinct human approver(s)"
                 )
+            # Distinct controllers, rechecked at consumption time: two
+            # approver ids under one controller never satisfy dual.
+            controllers = [self._controller_of(a) for a in approvers]
+            known = [c for c in controllers if c]
+            if len(known) != len(set(known)):
+                raise ApprovalError(
+                    "approval approvers share a controller; "
+                    "distinct controllers required")
             snapshot = (approval.status, approval.consumed_at)
             approval.status = "consumed"
             approval.consumed_at = utcnow()
-            if self.store is not None:
-                try:
-                    self.store.consume_approval_row(approval)
-                except Exception:
+        if self.store is not None:
+            try:
+                self.store.consume_approval_row(approval)
+            except Exception:
+                with self._lock:
                     approval.status, approval.consumed_at = snapshot
-                    raise
-            return approval
+                raise
+        return approval
 
     def _get(self, approval_id: str) -> Approval:
         approval = self.approvals.get(approval_id)

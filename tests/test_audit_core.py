@@ -22,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests._support import promote_to_enabled
 from uao import audit_anchor as aa
 from uao.canonical import digest, redact
 from uao.errors import (
@@ -76,17 +77,19 @@ def make_gateway(operation=None, handler=None, budget_units=10):
     operation = operation or Operation(
         id="run", component_id="tool.x", name="Run",
         side_effect=SideEffect.EXTERNAL_WRITE, approval_required=True,
+        resource_template="notes/a",
     )
     component = Component(
         id="tool.x", kind=ComponentKind.TOOL, name="X", version="1.0.0",
         operations=(operation,),
     )
     registry.register(component)
-    registry.promote_to_enabled("tool.x", actor="simulated-test")
+    promote_to_enabled(registry, "tool.x", actor="simulated-test")
     from uao.security import ApprovalStore as _AS
-    gateway = ToolGateway(registry, approvals=_AS(simulated=True))
-    gateway.register_handler("tool.x:run", handler or (lambda args: {"ok": True}))
     authority = DelegationAuthority()
+    gateway = ToolGateway(registry, approvals=_AS(simulated=True),
+                          authority=authority)
+    gateway.register_handler("tool.x:run", handler or (lambda args: {"ok": True}))
     agent = Identity("agent-1", "agent")
     grant = authority.issue_root(
         issuer=Identity("owner", "user"), subject="agent-1",
@@ -210,7 +213,7 @@ class ChildGrantTests(unittest.TestCase):
     def test_ancestor_revocation_cascades(self):
         child = self.child()
         self.authority.revoke(self.parent.id)
-        self.assertEqual(child.status, "revoked")
+        self.assertEqual(self.authority.state(child.id).status, "revoked")
 
     def test_budget_units_enforced_by_policy(self):
         operation = Operation(id="run", component_id="tool.x", name="Run")
@@ -410,6 +413,7 @@ class DualApprovalTests(unittest.TestCase):
             side_effect=SideEffect.REVERSIBLE_WRITE, reversible=True,
             approval_mode="policy_based",
             manifest_side_effect="write_reversible",
+            resource_template="notes/a",
         )
         _, gateway, _, agent, grant, context = make_gateway(operation)
         with self.assertRaises(ApprovalError):
@@ -449,7 +453,7 @@ class RegistryStorageSchemaTests(unittest.TestCase):
         with self.assertRaises(RegistryError):
             registry.register(component)
         with self.assertRaises(RegistryError):
-            registry.promote_to_enabled("tool.x", actor="simulated-test")
+            promote_to_enabled(registry, "tool.x", actor="simulated-test")
         with self.assertRaises(RegistryError):
             registry.transition(
                 "tool.x", LifecycleState.QUARANTINED, actor="simulated-test"

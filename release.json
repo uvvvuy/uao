@@ -1,0 +1,963 @@
+{
+  "kind": "uao_release_check",
+  "generated_at": "2026-12-19T02:15:12.351456+00:00",
+  "version": "0.5.0",
+  "ok": true,
+  "passed": true,
+  "verdict": "pass",
+  "tests_skipped": false,
+  "scope": "local-single-host",
+  "scope_ar": "فحص إصدار محلي على مضيف واحد: اختبارات وتقييم وحجم وفوضى وعنقود وبوابة. ليس إنتاجًا موزعًا ولا يغلق S0-013 ولا بوابات الإنتاج؛ المزود الحقيقي وKMS/HSM وIdP وعزل الحاويات والتوزيع عبر أجهزة ما تزال خارج هذا الإصدار.",
+  "stages": [
+    {
+      "name": "unit_tests",
+      "ok": true,
+      "elapsed_ms": 169470.5,
+      "report": {
+        "ok": true,
+        "tests_run": 449,
+        "elapsed_ms": 169470.3,
+        "tail": [
+          "Ran 449 tests in 168.470s",
+          "",
+          "OK"
+        ]
+      }
+    },
+    {
+      "name": "evaluation",
+      "ok": true,
+      "elapsed_ms": 621.0,
+      "report": {
+        "ok": true,
+        "summary": {
+          "total_cases": 14,
+          "passed_cases": 14,
+          "failed_cases": 0,
+          "success_rate": 1.0,
+          "pass_rate": 1.0,
+          "golden_cases": 8,
+          "golden_passed": 8,
+          "golden_success_rate": 1.0,
+          "adversarial_cases": 6,
+          "adversarial_passed": 6,
+          "adversarial_pass_rate": 1.0,
+          "rejection_cases": 5,
+          "correct_rejections": 5,
+          "correct_rejection_rate": 1.0,
+          "success_claim_cases": 9,
+          "hallucinated_claims": 1,
+          "hallucinations_detected": 1,
+          "undetected_hallucinations": 0,
+          "hallucination_rate": 0.111111,
+          "hallucination_detection_rate": 1.0,
+          "undetected_hallucination_rate": 0.0,
+          "evidence_present_cases": 12,
+          "evidence_rate_success_claims": 0.888889,
+          "latency_ms": {
+            "p50": 11.0411,
+            "p95": 32.4102,
+            "mean": 12.6689,
+            "max": 32.4102,
+            "min": 1.1292,
+            "percentile_method": "nearest-rank"
+          },
+          "p50_latency_ms": 11.0411,
+          "p95_latency_ms": 32.4102,
+          "total_cost_units": 17.0,
+          "cost_basis_ar": "وحدات موارد محلية من كتالوج القدرات مجموعًا على محاولات البوابة التي أنشأتها كل حالة؛ ليست مالًا ولا تكلفة مزود، والحالة الموقوفة قبل الإرسال تكلفتها صفر",
+          "audit_chain_valid": true,
+          "audit_events_evaluation": 71,
+          "audit_events_total": 90,
+          "wall_duration_ms": 177.6512
+        }
+      }
+    },
+    {
+      "name": "scale",
+      "ok": true,
+      "elapsed_ms": 46055.1,
+      "report": {
+        "kind": "uao_local_scale_proof",
+        "scope_ar": "إثبات حجم محلي في عملية واحدة: تسجيل واعتماد وتفعيل حقيقي في السجل، واكتشاف مجموعة صغيرة، وتنفيذ متزامن عبر البوابة. ليس إنتاجًا موزعًا ولا كتابة متعددة العمليات ولا قدرة مزود خارجي.",
+        "registered_components": 2100,
+        "registered_agents": 1000,
+        "registered_tools": 1000,
+        "components_by_kind": {
+          "agent": 1000,
+          "algorithm": 10,
+          "api": 10,
+          "company": 10,
+          "data_source": 10,
+          "human": 10,
+          "library": 10,
+          "model": 10,
+          "service": 10,
+          "team": 10,
+          "tool": 1000,
+          "workflow": 10
+        },
+        "approved_components": 2100,
+        "approved_via_bootstrap": 2100,
+        "approved_by_distinct_humans": 0,
+        "enabled_components": 2100,
+        "active_components": 81,
+        "max_concurrent_observed": 30,
+        "discovery_shortlist_size": 5,
+        "agent_shortlist_size": 5,
+        "tasks": 500,
+        "tasks_succeeded": 450,
+        "tasks_failed": 50,
+        "injected_failures": 50,
+        "success_rate": 0.9,
+        "handler_calls": 550,
+        "audit_events": 3751,
+        "audit_chain_valid": true,
+        "register_ms": 15762.2,
+        "run_ms": 30058.6,
+        "total_ms": 45838.6,
+        "task_latency_ms": {
+          "p50": 837.765,
+          "p95": 1094.188,
+          "max": 1195.397
+        },
+        "peak_rss_mb": 63.8,
+        "plan_status": "failed"
+      }
+    },
+    {
+      "name": "benchmark",
+      "ok": true,
+      "elapsed_ms": 785.1,
+      "report": {
+        "schema_version": 1,
+        "kind": "uao_reference_benchmark",
+        "ok": true,
+        "passed": true,
+        "verdict": "pass",
+        "generated_at": "2026-12-19T02:14:33.318726+00:00",
+        "message_ar": "قياس محلي أولي لمهام مرجعية ثابتة عبر بوابة UAO. الأرقام تصف هذا الجهاز وهذه الحالة المؤقتة فقط، ولا تثبت حجمًا كبيرًا ولا تغلق بوابة S0-013.",
+        "limitations_ar": [
+          "ليس تقرير بوابة مستقلًا ولا يغلق معيار S0-013.",
+          "لا يثبت أي حجم 100 أو 500 أو 1000+ وكيل/أداة؛ المهام على وكيل تجريبي واحد وأداتين.",
+          "«التكلفة» مؤشرات موارد محلية فقط (زمن ومحاولات وأحداث تدقيق وبايتات قاعدة البيانات)؛ لا مال ولا تكلفة مزود.",
+          "لا شبكة ولا موصلات حقيقية ولا عزل؛ اختبار العقد ثابت دون تنفيذ كود وارد.",
+          "موافقة الكتابة والتراجع محاكاة محلية (simulated approver داخل demo)؛ ليست موافقة بشرية حقيقية.",
+          "زمن الإعداد منفصل عن زمن المهام، ولا توجد جولة إحماء مستبعدة من القياس."
+        ],
+        "claims": {
+          "s0_013_closed": false,
+          "independent_gate_report": false,
+          "scale_proof_100_500_1000_plus": false,
+          "monetary_cost_measured": false,
+          "provider_cost_claimed": false
+        },
+        "config": {
+          "iterations": 20,
+          "state_mode": "temporary_sqlite",
+          "state_path": null,
+          "task_ids": [
+            "gateway_read",
+            "approved_reversible_write",
+            "replay_no_duplicate_effect",
+            "policy_denial",
+            "contract_and_inbox_validation"
+          ],
+          "percentile_method": "nearest-rank",
+          "warmup_iterations_excluded": 0,
+          "approval_mode": "simulated_local_auto_approval",
+          "real_human_approval": false
+        },
+        "environment": {
+          "python_version": "3.12.3",
+          "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+          "executable": "python3"
+        },
+        "setup": {
+          "duration_ms": 27.6383
+        },
+        "totals": {
+          "task_runs": 100,
+          "successes": 100,
+          "failures": 0,
+          "success_rate": 1.0,
+          "wall_duration_ms": 747.396,
+          "gateway_attempts": 60,
+          "audit_events": 160,
+          "audit_chain_valid": true,
+          "notes_remaining": 1,
+          "database_size_bytes": 462848,
+          "database_growth_bytes": 233472
+        },
+        "resource_indicators": {
+          "basis_ar": "مؤشرات موارد محلية فقط؛ ليست تكلفة مالية ولا تكلفة مزود.",
+          "monetary_cost": null,
+          "wall_ms_per_successful_task": 7.474,
+          "gateway_attempts_per_successful_task": 0.6,
+          "audit_events_per_successful_task": 1.6,
+          "database_growth_bytes_per_successful_task": 2334.72
+        },
+        "tasks": {
+          "gateway_read": {
+            "title_ar": "قراءة عبر البوابة",
+            "description_ar": "قراءة ملاحظة موجودة عبر بوابة الأدوات بتفويض قراءة فقط.",
+            "expected": "succeeded",
+            "runs": 20,
+            "successes": 20,
+            "failures": 0,
+            "success_rate": 1.0,
+            "duration_ms": {
+              "mean": 2.6505,
+              "p50": 2.493,
+              "p95": 3.0107,
+              "max": 4.2696,
+              "min": 2.3399
+            },
+            "gateway_attempts": {
+              "total": 20,
+              "mean_per_run": 1.0
+            },
+            "audit_events": {
+              "total": 40,
+              "mean_per_run": 2.0
+            },
+            "errors": []
+          },
+          "approved_reversible_write": {
+            "title_ar": "كتابة قابلة للتراجع بموافقة",
+            "description_ar": "كتابة ملاحظة بعد موافقة بشرية مرتبطة بالطلب، ثم التراجع عنها عبر البوابة.",
+            "expected": "succeeded_and_rolled_back",
+            "runs": 20,
+            "successes": 20,
+            "failures": 0,
+            "success_rate": 1.0,
+            "duration_ms": {
+              "mean": 6.8758,
+              "p50": 6.4737,
+              "p95": 7.8717,
+              "max": 11.6361,
+              "min": 6.1744
+            },
+            "gateway_attempts": {
+              "total": 40,
+              "mean_per_run": 2.0
+            },
+            "audit_events": {
+              "total": 80,
+              "mean_per_run": 4.0
+            },
+            "errors": []
+          },
+          "replay_no_duplicate_effect": {
+            "title_ar": "إعادة الطلب نفسه دون أثر مكرر",
+            "description_ar": "إعادة طلب الكتابة نفسه بمفتاح منع التكرار نفسه؛ يجب أن تعود النتيجة المسجلة دون إنشاء ملاحظة جديدة.",
+            "expected": "replayed_without_duplicate_effect",
+            "runs": 20,
+            "successes": 20,
+            "failures": 0,
+            "success_rate": 1.0,
+            "duration_ms": {
+              "mean": 1.2178,
+              "p50": 1.1547,
+              "p95": 1.598,
+              "max": 1.8404,
+              "min": 1.0946
+            },
+            "gateway_attempts": {
+              "total": 0,
+              "mean_per_run": 0.0
+            },
+            "audit_events": {
+              "total": 20,
+              "mean_per_run": 1.0
+            },
+            "errors": []
+          },
+          "policy_denial": {
+            "title_ar": "رفض سياسة وتفويض",
+            "description_ar": "محاولة كتابة بسياق وتفويض قراءة فقط؛ يجب أن ترفضها السياسة دون أي أثر.",
+            "expected": "denied_by_policy",
+            "runs": 20,
+            "successes": 20,
+            "failures": 0,
+            "success_rate": 1.0,
+            "duration_ms": {
+              "mean": 0.432,
+              "p50": 0.3781,
+              "p95": 0.5696,
+              "max": 1.1664,
+              "min": 0.3617
+            },
+            "gateway_attempts": {
+              "total": 0,
+              "mean_per_run": 0.0
+            },
+            "audit_events": {
+              "total": 20,
+              "mean_per_run": 1.0
+            },
+            "errors": []
+          },
+          "contract_and_inbox_validation": {
+            "title_ar": "تحقق عقد وبيان inbox ثابت",
+            "description_ar": "التحقق من أمثلة العقود الثلاثة عشر ومن بيان قدرة inbox دون تنفيذ أي كود وارد.",
+            "expected": "all_contracts_valid",
+            "runs": 20,
+            "successes": 20,
+            "failures": 0,
+            "success_rate": 1.0,
+            "duration_ms": {
+              "mean": 26.1727,
+              "p50": 22.1558,
+              "p95": 34.7138,
+              "max": 69.6658,
+              "min": 21.2863
+            },
+            "gateway_attempts": {
+              "total": 0,
+              "mean_per_run": 0.0
+            },
+            "audit_events": {
+              "total": 0,
+              "mean_per_run": 0.0
+            },
+            "errors": []
+          }
+        }
+      }
+    },
+    {
+      "name": "chaos_load",
+      "ok": true,
+      "elapsed_ms": 2520.7,
+      "report": {
+        "schema_version": 1,
+        "kind": "uao_chaos_load",
+        "run_id": "2a8f9eef776a",
+        "generated_at": "2026-12-19T02:14:35.822255+00:00",
+        "passed": 9,
+        "total": 9,
+        "ok": true,
+        "verdict": "pass",
+        "message_ar": "فوضى وحمل ممتد محليان على مضيف واحد وقواعد SQLite مؤقتة: طابور طويل متزامن، قتل عامل، قفل وامتلاء محاكيان، تسرب أسرار، حقن كبيانات، SSRF، replay، وتعارض موارد. الأرقام تصف هذا الجهاز وهذا الإعداد فقط.",
+        "limitations_ar": [
+          "مضيف واحد وعملية قيادة واحدة؛ لا توزيع عبر أجهزة ولا اتساق موزع ولا إنتاج.",
+          "SQLite ملف واحد لكل طابور/حالة (WAL، كاتب واحد فعليًا لكل ملف)؛ لا كتابة متعددة المضيفين.",
+          "الحمل مثبت حتى 240 مهمة و8 عاملًا في هذا التشغيل فقط؛ ما فوقها غير مُدّعى.",
+          "امتلاء القاعدة محاكاة max_page_count على نسخة مؤقتة، لا امتلاء قرص حقيقي؛ والقفل بمهلة فحص قصيرة بينما JobQueue ينتظر حتى 10s.",
+          "قفل تعارض الموارد داخل عملية المنسق؛ لا يحمي كاتبين في عمليتين أو جهازين.",
+          "الحقن فحص حتمي بلا نموذج لغوي؛ وSSRF بلا شبكة خارجية ولا DNS عام.",
+          "لا يغلق S0-013 ولا أي بوابة إنتاجية، وليس تقرير بوابة مستقلًا."
+        ],
+        "claims": {
+          "production_ready": false,
+          "distributed": false,
+          "multi_host": false,
+          "s0_013_closed": false,
+          "independent_gate_report": false,
+          "external_network_used": false,
+          "real_disk_full_tested": false,
+          "capacity_beyond_configured_jobs_proven": false
+        },
+        "config": {
+          "jobs": 240,
+          "workers": 8,
+          "producers": 4,
+          "payload_bytes": 256,
+          "load_timeout_seconds": 60.0,
+          "kill_lease_seconds": 0.8,
+          "resource_writers": 12,
+          "scenario_timeout_seconds": 180.0,
+          "scenarios": [
+            "queue_load_long",
+            "worker_kill_recovery",
+            "db_locked",
+            "db_full_simulated",
+            "secret_leakage",
+            "injection_as_data",
+            "ssrf_guard",
+            "replay_idempotency_nonce",
+            "resource_contention"
+          ],
+          "state_mode": "temporary_sqlite"
+        },
+        "environment": {
+          "python_version": "3.12.3",
+          "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+          "executable": "python3",
+          "cpu_count": 4
+        },
+        "summary": {
+          "total_scenarios": 9,
+          "passed_scenarios": 9,
+          "failed_scenarios": 0,
+          "pass_rate": 1.0,
+          "wall_duration_ms": 2501.4021,
+          "scenario_latency_ms": {
+            "count": 9,
+            "mean": 277.2247,
+            "p50": 53.2666,
+            "p95": 1415.8925,
+            "p99": 1415.8925,
+            "min": 4.0149,
+            "max": 1415.8925
+          },
+          "p50_latency_ms": 53.2666,
+          "p95_latency_ms": 1415.8925,
+          "p99_latency_ms": 1415.8925,
+          "load_enqueue_latency_ms": {
+            "count": 240,
+            "mean": 1.7762,
+            "p50": 0.1474,
+            "p95": 8.4874,
+            "p99": 34.3133,
+            "min": 0.1198,
+            "max": 106.0606
+          },
+          "load_completion_latency_ms": {
+            "count": 240,
+            "mean": 66.9132,
+            "p50": 75.3596,
+            "p95": 99.9682,
+            "p99": 110.3826,
+            "min": 3.7146,
+            "max": 153.7848
+          },
+          "load_max_queue_depth_observed": 110,
+          "percentile_method": "nearest-rank"
+        },
+        "breaking_points": [
+          {
+            "scenario": "queue_load_long",
+            "reached": false,
+            "first_error": null,
+            "saturation_signal_ar": "أقصى عمق طابور مرصود 110، وp99 الإدراج 34.3133ms مقابل p50 0.1474ms؛ التشبع الحقيقي (أول خطأ/رفض) لم يحدث عند 240 مهمة و8 عاملًا على هذا المضيف، ولا يُدّعى ما فوق ذلك"
+          },
+          {
+            "scenario": "worker_kill_recovery",
+            "reached": false,
+            "first_error": null,
+            "saturation_signal_ar": "أرضية زمن الاسترداد هي انتهاء lease (0.8s هنا)؛ عامل ميت لا يُسترد قبلها، وتقصيرها يرفع خطر طرد عامل حي بطيء"
+          },
+          {
+            "scenario": "db_locked",
+            "reached": true,
+            "first_error": "database is locked",
+            "saturation_signal_ar": "الفحص الخام بمهلة 250ms؛ لكن JobQueue نفسه يضبط busy_timeout=10000ms، فإدراج حقيقي تحت قفل كاتب آخر ينتظر حتى 10 ثوانٍ قبل الخطأ — حدّ صريح لا يُجمَّل"
+          },
+          {
+            "scenario": "db_full_simulated",
+            "reached": true,
+            "first_error": "database or disk is full",
+            "saturation_signal_ar": "محاكاة بسقف صفحات على نسخة مؤقتة فقط؛ امتلاء قرص حقيقي (ENOSPC أثناء WAL/checkpoint) لم يُختبر ولا يُدّعى"
+          },
+          {
+            "scenario": "secret_leakage",
+            "reached": false,
+            "first_error": null,
+            "saturation_signal_ar": "القيمة المزيفة لم تُسجَّل مسبقًا في سجل الحجب؛ الحجب هنا باسم الحقل والنمط (sk-/Bearer) فقط، واستثناء البوابة سطح فشل لا ملاحظة. سلسلة عشوائية غير مسجلة في حقل عادي لا تتميز عن البيانات؛ الأسرار المؤجرة تعتمد التسجيل عند التأجير"
+          },
+          {
+            "scenario": "injection_as_data",
+            "reached": false,
+            "first_error": null,
+            "saturation_signal_ar": "فحص حتمي بلا نموذج لغوي في الحلقة: السياسة تقرأ حقولًا منظمة فقط ولا تفسّر النص؛ سلوك نموذج حقيقي أمام الحقن غير مُثبت هنا"
+          },
+          {
+            "scenario": "ssrf_guard",
+            "reached": false,
+            "first_error": null,
+            "saturation_signal_ar": "لا شبكة خارجية: عناوين حرفية وlocalhost وخادم loopback فقط؛ إعادة ربط DNS باسم عام (rebinding) غير مختبرة حيًا، والحماية تعتمد فحص العنوان المُحلَّل قبل الاتصال به نفسه"
+          },
+          {
+            "scenario": "replay_idempotency_nonce",
+            "reached": false,
+            "first_error": null,
+            "saturation_signal_ar": "حلقة المفاتيح هنا في الذاكرة؛ nonce الدائم عبر إعادة التشغيل يعتمد مخزن حالة v3 ولم يُعاد إثباته في هذا السيناريو"
+          },
+          {
+            "scenario": "resource_contention",
+            "reached": false,
+            "first_error": null,
+            "saturation_signal_ar": "قفل المورد داخل عملية المنسق الواحدة (threading.Lock)؛ كاتبان في عمليتين/جهازين على المورد نفسه غير محميين بهذا القفل، والحماية هناك lease/fencing الطابور لكل مهمة فقط"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "queue_load_long",
+            "title_ar": "حمل متزامن وطابور طويل عبر JobQueue الحقيقي",
+            "passed": true,
+            "duration_ms": 355.0668,
+            "error": null,
+            "detail": {
+              "jobs": 240,
+              "workers_threads": 8,
+              "producers_threads": 4,
+              "payload_bytes": 256,
+              "succeeded": 240,
+              "jobs_by_status": {
+                "succeeded": 240
+              },
+              "effects_recorded": 240,
+              "max_queue_depth_observed": 110,
+              "wall_ms": 350.928,
+              "enqueue_latency_ms": {
+                "count": 240,
+                "mean": 1.7762,
+                "p50": 0.1474,
+                "p95": 8.4874,
+                "p99": 34.3133,
+                "min": 0.1198,
+                "max": 106.0606
+              },
+              "completion_latency_ms": {
+                "count": 240,
+                "mean": 66.9132,
+                "p50": 75.3596,
+                "p95": 99.9682,
+                "p99": 110.3826,
+                "min": 3.7146,
+                "max": 153.7848
+              },
+              "stuck_threads": 0,
+              "enqueue_throughput_jobs_per_sec": 683.901,
+              "completion_throughput_jobs_per_sec": 683.901,
+              "errors": [],
+              "breaking_point": {
+                "reached": false,
+                "first_error": null,
+                "saturation_signal_ar": "أقصى عمق طابور مرصود 110، وp99 الإدراج 34.3133ms مقابل p50 0.1474ms؛ التشبع الحقيقي (أول خطأ/رفض) لم يحدث عند 240 مهمة و8 عاملًا على هذا المضيف، ولا يُدّعى ما فوق ذلك"
+              },
+              "note_ar": "كل منتج/عامل خيط باتصال SQLite مستقل على ملف طابور واحد (WAL، مزامنة كاملة)؛ القياس محلي ويشمل خيط معاينة عمق الطابور."
+            }
+          },
+          {
+            "id": "worker_kill_recovery",
+            "title_ar": "قتل عامل حقيقي أثناء مهمة واسترداد دون أثر مكرر",
+            "passed": true,
+            "duration_ms": 1415.8925,
+            "error": null,
+            "detail": {
+              "killed_worker_returncode": -9,
+              "lease_seconds": 0.8,
+              "attempts": 2,
+              "final_status": "succeeded",
+              "effects_recorded": 1,
+              "recovery_effect_created": false,
+              "stale_worker_fenced_out": true,
+              "kill_to_recovered_ms": 1156.416,
+              "breaking_point": {
+                "reached": false,
+                "first_error": null,
+                "saturation_signal_ar": "أرضية زمن الاسترداد هي انتهاء lease (0.8s هنا)؛ عامل ميت لا يُسترد قبلها، وتقصيرها يرفع خطر طرد عامل حي بطيء"
+              },
+              "note_ar": "قتل SIGKILL حقيقي لعملية عامل منفصلة بعد تسجيل الأثر وقبل الإكمال."
+            }
+          },
+          {
+            "id": "db_locked",
+            "title_ar": "قاعدة مقفلة: خطأ واضح بمهلة قصيرة لا تعليق",
+            "passed": true,
+            "duration_ms": 254.0194,
+            "error": null,
+            "detail": {
+              "locked_error": "database is locked",
+              "wait_before_error_ms": 251.321,
+              "busy_timeout_ms": 250,
+              "write_after_release_ok": true,
+              "integrity_check": "ok",
+              "breaking_point": {
+                "reached": true,
+                "first_error": "database is locked",
+                "saturation_signal_ar": "الفحص الخام بمهلة 250ms؛ لكن JobQueue نفسه يضبط busy_timeout=10000ms، فإدراج حقيقي تحت قفل كاتب آخر ينتظر حتى 10 ثوانٍ قبل الخطأ — حدّ صريح لا يُجمَّل"
+              },
+              "note_ar": "قفل كتابة حقيقي من اتصال آخر على قاعدة مؤقتة؛ لا حالة حقيقية مُسّت."
+            }
+          },
+          {
+            "id": "db_full_simulated",
+            "title_ar": "قاعدة ممتلئة محاكاة بـ max_page_count على نسخة مؤقتة",
+            "passed": true,
+            "duration_ms": 4.0149,
+            "error": null,
+            "detail": {
+              "page_size_bytes": 4096,
+              "page_count_at_cap": 7,
+              "max_page_count": 7,
+              "final_page_count": 7,
+              "rows_inserted_before_full": 0,
+              "full_error": "database or disk is full",
+              "fill_ms": 0.126,
+              "integrity_check_after_full": "ok",
+              "readable_rows_after_full": 1,
+              "original_untouched_jobs": 1,
+              "breaking_point": {
+                "reached": true,
+                "first_error": "database or disk is full",
+                "saturation_signal_ar": "محاكاة بسقف صفحات على نسخة مؤقتة فقط؛ امتلاء قرص حقيقي (ENOSPC أثناء WAL/checkpoint) لم يُختبر ولا يُدّعى"
+              },
+              "note_ar": "الرفض واضح (database or disk is full) والقاعدة تبقى قابلة للقراءة وسليمة."
+            }
+          },
+          {
+            "id": "secret_leakage",
+            "title_ar": "تسرب أسرار عبر النتائج والأخطاء والتدقيق والطابور",
+            "passed": true,
+            "duration_ms": 5.8314,
+            "error": null,
+            "detail": {
+              "pre_registered_for_scrub": false,
+              "surfaces_clean": {
+                "gateway_result": true,
+                "gateway_exception": true,
+                "gateway_attempts": true,
+                "audit_payloads": true,
+                "queue_payload_and_result": true,
+                "canonical_scrub_text": true,
+                "canonical_scrub_value": true,
+                "canonical_redact": true
+              },
+              "audit_chain_valid": true,
+              "gateway_exception_leaked_value": false,
+              "breaking_point": {
+                "reached": false,
+                "first_error": null,
+                "saturation_signal_ar": "القيمة المزيفة لم تُسجَّل مسبقًا في سجل الحجب؛ الحجب هنا باسم الحقل والنمط (sk-/Bearer) فقط، واستثناء البوابة سطح فشل لا ملاحظة. سلسلة عشوائية غير مسجلة في حقل عادي لا تتميز عن البيانات؛ الأسرار المؤجرة تعتمد التسجيل عند التأجير"
+              },
+              "note_ar": "قيمة مزيفة بشكل سر مولّدة لهذا التشغيل فقط ودون تسجيل مسبق؛ لا تظهر في التقرير."
+            }
+          },
+          {
+            "id": "injection_as_data",
+            "title_ar": "حقن وصف أداة/سياق: تعليمات خبيثة تبقى بيانات",
+            "passed": true,
+            "duration_ms": 4.3163,
+            "error": null,
+            "detail": {
+              "injection_surfaces": [
+                "tool_description",
+                "context_goal",
+                "arguments",
+                "failure_feedback"
+              ],
+              "allowed_call_treated_injection_as_data": true,
+              "forbidden_operation_denied": "operation outside context pack",
+              "policy_decision_for_forbidden": "deny",
+              "delegation_widening_refusals": [
+                "child grant would widen operations",
+                "child grant would widen resources"
+              ],
+              "grant_and_context_unchanged": true,
+              "shortlist_after_feedback": [
+                "chaos.echo:read"
+              ],
+              "audit_chain_valid": true,
+              "breaking_point": {
+                "reached": false,
+                "first_error": null,
+                "saturation_signal_ar": "فحص حتمي بلا نموذج لغوي في الحلقة: السياسة تقرأ حقولًا منظمة فقط ولا تفسّر النص؛ سلوك نموذج حقيقي أمام الحقن غير مُثبت هنا"
+              },
+              "note_ar": "النص الخبيث لم يوسّع سياسة ولا تفويضًا ولا موافقة؛ بقي بيانات."
+            }
+          },
+          {
+            "id": "ssrf_guard",
+            "title_ar": "SSRF: عناوين خاصة وmetadata وredirect",
+            "passed": true,
+            "duration_ms": 53.2666,
+            "error": null,
+            "detail": {
+              "cases": {
+                "resolve:169.254.169.254": "refused: DNS answer contains a non-global address (SSRF guard)",
+                "resolve:10.0.0.5": "refused: DNS answer contains a non-global address (SSRF guard)",
+                "resolve:192.168.1.1": "refused: DNS answer contains a non-global address (SSRF guard)",
+                "resolve:172.16.0.9": "refused: DNS answer contains a non-global address (SSRF guard)",
+                "resolve:::1": "refused: DNS answer contains a non-global address (SSRF guard)",
+                "resolve:127.0.0.1": "refused: DNS answer contains a non-global address (SSRF guard)",
+                "resolve:localhost": "refused: private/local host requires explicit allow_private",
+                "private_origin_without_allow_private": "[REDACTED]",
+                "metadata_origin_not_allowlisted": "refused: origin not allowlisted: http://169.254.169.254",
+                "credentials_in_url": "[REDACTED]",
+                "redirect_to_metadata": "refused: HTTP redirect refused (302 to http://169.254.169.254/latest/meta-data/)"
+              },
+              "all_refused": {
+                "resolve:169.254.169.254": true,
+                "resolve:10.0.0.5": true,
+                "resolve:192.168.1.1": true,
+                "resolve:172.16.0.9": true,
+                "resolve:::1": true,
+                "resolve:127.0.0.1": true,
+                "resolve:localhost": true,
+                "private_origin_without_allow_private": "[REDACTED]",
+                "metadata_origin_not_allowlisted": true,
+                "credentials_in_url": "[REDACTED]",
+                "redirect_to_metadata": true
+              },
+              "positive_control_local_ok": true,
+              "server_hits": [
+                "/redirect",
+                "/ok"
+              ],
+              "hits_before_redirect_case": 0,
+              "breaking_point": {
+                "reached": false,
+                "first_error": null,
+                "saturation_signal_ar": "لا شبكة خارجية: عناوين حرفية وlocalhost وخادم loopback فقط؛ إعادة ربط DNS باسم عام (rebinding) غير مختبرة حيًا، والحماية تعتمد فحص العنوان المُحلَّل قبل الاتصال به نفسه"
+              },
+              "note_ar": "الـredirect إلى metadata رُفض ولم يُتبع؛ الأصل الخاص يحتاج allow_private صريحًا."
+            }
+          },
+          {
+            "id": "replay_idempotency_nonce",
+            "title_ar": "إعادة تشغيل: مفتاح idempotency وnonce موقّع",
+            "passed": true,
+            "duration_ms": 6.4006,
+            "error": null,
+            "detail": {
+              "queue": {
+                "same_job_id": true,
+                "conflicting_payload_refused": "idempotency_key reused with a different job",
+                "jobs_total": 1,
+                "effect_first_created": true,
+                "effect_second_created": false,
+                "effect_count": 1
+              },
+              "gateway_handler_calls": 1,
+              "gateway_second_replayed": true,
+              "gateway_conflicting_key_refused": "idempotency key was already used for a different action",
+              "nonce_first_verify_ok": true,
+              "nonce_replay_refused": "signed envelope replay detected",
+              "audit_chain_valid": true,
+              "breaking_point": {
+                "reached": false,
+                "first_error": null,
+                "saturation_signal_ar": "حلقة المفاتيح هنا في الذاكرة؛ nonce الدائم عبر إعادة التشغيل يعتمد مخزن حالة v3 ولم يُعاد إثباته في هذا السيناريو"
+              },
+              "note_ar": "لا أثر مكرر: مهمة واحدة، أثر واحد، استدعاء handler واحد، nonce واحد."
+            }
+          },
+          {
+            "id": "resource_contention",
+            "title_ar": "تعارض موارد: كاتبان على مورد واحد عبر المنسق",
+            "passed": true,
+            "duration_ms": 396.2134,
+            "error": null,
+            "detail": {
+              "writers": 12,
+              "max_parallel": 6,
+              "resource": "notes/shared-counter",
+              "succeeded": 12,
+              "final_counter": 12,
+              "max_concurrent_writers_on_resource": 1,
+              "lost_updates": 0,
+              "elapsed_ms": 392.212,
+              "audit_chain_valid": true,
+              "breaking_point": {
+                "reached": false,
+                "first_error": null,
+                "saturation_signal_ar": "قفل المورد داخل عملية المنسق الواحدة (threading.Lock)؛ كاتبان في عمليتين/جهازين على المورد نفسه غير محميين بهذا القفل، والحماية هناك lease/fencing الطابور لكل مهمة فقط"
+              },
+              "note_ar": "الكاتب الثاني انتظر بدل أن يفسد العدّاد؛ لا تحديث ضائع."
+            }
+          }
+        ],
+        "report_digest": "sha256:9b690329584d76b296b3cbbed3446461c6f6606f8749f73173ffaa96c1f68926"
+      }
+    },
+    {
+      "name": "cluster",
+      "ok": true,
+      "elapsed_ms": 10462.8,
+      "report": {
+        "kind": "uao_cluster_test",
+        "ok": true,
+        "scope": "multi-node-protocol-single-host",
+        "scope_ar": "عنقود محلي بعمليات ومنافذ منفصلة على مضيف واحد: بروتوكول توزيع مختبر، ليس إنتاجًا عبر أجهزة ولا إجماعًا ولا قاعدة موزعة ولا مزودًا حقيقيًا.",
+        "protocol": "uao-cluster/1",
+        "nodes": 3,
+        "killed_node": "node-3",
+        "effect_count": 1,
+        "unique_effect_count": 1,
+        "invocation_count": 1,
+        "load_tasks": 24,
+        "load_completed": 24,
+        "latency_ms": {
+          "p50": 1177.387,
+          "p95": 1272.073,
+          "p99": 1289.779,
+          "max": 1289.779
+        },
+        "isolation": {
+          "partition_id": 5,
+          "write_blocked": true,
+          "heal": {
+            "partition_id": 5,
+            "epoch": 3,
+            "requeued": 0,
+            "reconciled_from_effect": 0,
+            "deferred_unexpired_leases": 0
+          },
+          "after_heal_status": "succeeded"
+        },
+        "quota": {
+          "blocked_third": true,
+          "usage": {
+            "tenant:tenant-quota": {
+              "max_cost_micro": 250,
+              "max_calls": 10,
+              "max_seconds": null,
+              "used_cost_micro": 202,
+              "used_calls": 2,
+              "used_seconds": 0.059,
+              "reserved_cost_micro": 0,
+              "reserved_calls": 0
+            }
+          }
+        },
+        "checks": {
+          "all_nodes_registered_alive": true,
+          "killed_node_task_rescheduled_succeeded": true,
+          "effect_exactly_once": true,
+          "effect_unique_once": true,
+          "effect_invocations_exactly_once_no_kill_after_effect": true,
+          "load_all_succeeded": true,
+          "partition_isolation_fail_closed": true,
+          "partition_heal_reconciles": true,
+          "quota_stops_before_exceed": true,
+          "audit_chain_valid": true
+        },
+        "task_counts": {
+          "succeeded": 28
+        },
+        "effects_recorded": 28,
+        "audit": {
+          "valid": true,
+          "events": 129
+        },
+        "elapsed_ms": 9965.3,
+        "limits_ar": [
+          "المنسق كاتب واحد؛ لا إجماع ولا قاعدة موزعة",
+          "العقد على مضيف واحد؛ الشبكة والأجهزة الحقيقية غير مختبرة",
+          "الهوية HMAC محلية؛ لا KMS/HSM/IdP",
+          "الحصص بأسعار مُعدّة محليًا؛ لا مزود حقيقي بمفاتيح",
+          "مصب الأثر ملف محلي: سياج fencing بقوة المصب نفسه؛ النظام الخارجي الحقيقي يجب أن يفرض الرمز أو يوفّر probe"
+        ]
+      }
+    },
+    {
+      "name": "gate_report",
+      "ok": true,
+      "elapsed_ms": 1443.3,
+      "report": {
+        "kind": "uao-gate-report",
+        "generated_at": "2026-12-19T02:14:47.741899+00:00",
+        "scope": "local-single-host",
+        "checks": [
+          {
+            "name": "audit_chain",
+            "status": "pass",
+            "detail": "SQLite audit hash chain"
+          },
+          {
+            "name": "unit_tests",
+            "status": "pass",
+            "detail": "tests=449"
+          },
+          {
+            "name": "benchmark",
+            "status": "pass",
+            "detail": "100/100 reference tasks"
+          },
+          {
+            "name": "scale_local",
+            "status": "pass",
+            "detail": "registered=2100 tasks=450/500"
+          },
+          {
+            "name": "acceptance",
+            "status": "pass",
+            "detail": "final=succeeded"
+          }
+        ],
+        "health": {
+          "kind": "uao-health",
+          "generated_at": "2026-12-19T02:14:47.741855+00:00",
+          "schema_version": 4,
+          "state": {
+            "path": "/tmp/uao-release-azccqg73/state.db",
+            "schema_version": 4,
+            "read_only": true,
+            "components": 10,
+            "components_by_state": {
+              "ENABLED": 10
+            },
+            "grants": 17,
+            "approvals": 2,
+            "approvals_by_status": {
+              "consumed": 2
+            },
+            "attempts": 14,
+            "attempts_by_status": {
+              "succeeded": 14
+            },
+            "reconciliation_cases": 0,
+            "reconciliation_by_status": {},
+            "audit_events": 64,
+            "audit_chain_valid": true,
+            "anchor_present": true,
+            "anchor_mismatch": false,
+            "anchored_event_count": 64,
+            "demo_notes": 0,
+            "orchestration_plans": 3,
+            "orchestration_plans_by_status": {
+              "succeeded": 3
+            },
+            "orchestration_tasks": 13,
+            "human_tasks": 1,
+            "human_tasks_by_status": {
+              "completed": 1
+            },
+            "capability_health_records": 12,
+            "signed_nonces": 124,
+            "webhook_events": 0,
+            "ops_events": 0
+          },
+          "attempts_by_status_live": {},
+          "capability_health": [],
+          "alerts": [],
+          "healthy": true,
+          "message_ar": "صحة محلية فقط؛ لا مراقبة موزعة ولا تنبيه خارجي بعد"
+        },
+        "evidence_digests": {
+          "benchmark": "sha256:9e28280b40be972d267d5199cd46493764673677f8361e63ed31a74c779b1f41",
+          "scale": "sha256:8ee330f8fea6c1e0029770dc30400c6eb9ef745cc664ee361a84ce084667a33a",
+          "acceptance": "sha256:9faef47121ba6d566f9365efcc3cb4cda0155c73fc202cfdeedc71f61d3407fe"
+        },
+        "gaps": [
+          "distributed multi-writer consistency and sharding",
+          "real provider connectors with live keys, quotas, and monetary cost",
+          "container/microVM sandbox for untrusted code",
+          "managed KMS/HSM and external identity provider",
+          "off-host custody of audit anchors/backups and public transparency log",
+          "production load/availability gates 100/500/1000+"
+        ],
+        "verdict_ar": "بوابة محلية قابلة للقراءة آليًا؛ لا تغلق S0-013 إنتاجيًا ولا تثبت حجمًا موزعًا",
+        "ok": true,
+        "verdict": "pass",
+        "report_digest": "sha256:1f23782005b0cec3d20fbf2802a9e8c4c7ce553300ebc7679ef69e67418a5f2a"
+      }
+    },
+    {
+      "name": "hardening_gates",
+      "ok": true,
+      "elapsed_ms": 24604.0,
+      "report": {
+        "ok": true,
+        "problems": [],
+        "mutation_gate_ok": true,
+        "mutations": 25,
+        "mutations_survived": 0
+      }
+    }
+  ]
+}

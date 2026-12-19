@@ -533,27 +533,53 @@ Handler = Callable[[dict[str, Any], JobContext], dict[str, Any]]
 
 
 def plan_run_handler(payload: dict[str, Any], ctx: JobContext) -> dict[str, Any]:
-    """Run a persisted plan through the orchestrator/gateway in-process."""
-    from .scenarios import build_universal_system
+    """Run a persisted plan as a kernel client (Q5).
 
+    Connects to the kernel subprocess owning the state (launched by
+    the service) or launches one; handlers stay in the kernel
+    process.  UAO_IN_PROCESS_KERNEL=1 is the warned dev fallback.
+    """
     state_path = payload.get("state_path")
     plan_id = str(payload.get("plan_id", ""))
     if not plan_id:
         raise QueueError("plan_run job requires plan_id")
-    system = build_universal_system(state_path, mode="service")
+    if not state_path:
+        raise QueueError("plan_run job requires state_path")
+    from .kernel.client import (
+        connect_or_launch_kernel, in_process_kernel_requested)
+    if in_process_kernel_requested():
+        from .scenarios import build_universal_system
+        system = build_universal_system(state_path, mode="service")
+        try:
+            status = system.orchestrator.run(plan_id)
+            return {
+                "plan_id": plan_id,
+                "plan_status": status["status"],
+                "tasks": [{"task_id": t["task_id"], "status": t["status"]}
+                          for t in status["tasks"]],
+                "audit_chain_valid": system.audit.verify(),
+                "kernel_mode": "in_process",
+            }
+        finally:
+            system.close()
+    from .orchestrator import client_orchestrator
+    kernel_process = connect_or_launch_kernel(
+        state_path, profile="universal-service")
     try:
-        status = system.orchestrator.run(plan_id)
+        orchestrator = client_orchestrator(
+            kernel_process.client, simulated=False)
+        status = orchestrator.run(plan_id)
         return {
             "plan_id": plan_id,
             "plan_status": status["status"],
-            "tasks": [
-                {"task_id": t["task_id"], "status": t["status"]}
-                for t in status["tasks"]
-            ],
-            "audit_chain_valid": system.audit.verify(),
+            "tasks": [{"task_id": t["task_id"], "status": t["status"]}
+                      for t in status["tasks"]],
+            "audit_chain_valid": kernel_process.client.status()[
+                "audit_chain_valid"],
+            "kernel_mode": "process",
         }
     finally:
-        system.close()
+        kernel_process.close()
 
 
 def effect_once_handler(payload: dict[str, Any], ctx: JobContext) -> dict[str, Any]:

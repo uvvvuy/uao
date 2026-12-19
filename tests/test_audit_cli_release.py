@@ -322,39 +322,29 @@ class CliSecurityTests(unittest.TestCase):
             self.assertEqual(code, 1)
 
     def test_inbox_approve_passes_second_approver_identity(self):
+        # Q5: CLI inbox is a signed kernel client; capture the
+        # inbox_stage message instead of an in-process pipeline.
         captured = {}
 
-        class FakeStore:
-            def __enter__(self):
-                return self
+        class FakeClient:
+            def call(self, message, payload):
+                if message == "inbox_status":
+                    return {"inbox": {"components": [{
+                        "id": "cap-1", "version": "1.0.0",
+                        "manifest_digest": "sha256:" + "0" * 64,
+                        "state_ar": "معتمدة", "next_step_ar": "فعّل"}],
+                        "count": 1}}
+                captured.update(payload)
+                return {"component": {"id": "cap-1"},
+                        "inbox": {"components": [{
+                            "id": "cap-1", "state_ar": "معتمدة",
+                            "next_step_ar": "فعّل"}], "count": 1}}
 
-            def __exit__(self, *args):
-                return False
+        class FakeKernelProcess:
+            client = FakeClient()
 
-            def load_records(self, kind):
-                return []
-
-        class FakeComponent:
-            id = "cap-1"
-            version = "1.0.0"
-            manifest_digest = "sha256:" + "0" * 64
-
-        class FakeRegistry:
-            def get(self, component_id, version=None):
-                return FakeComponent()
-
-        class FakePipeline:
-            def __init__(self, registry, keyring=None):
-                captured["keyring"] = keyring
-
-            def approve(self, component_id, *, approver, envelope=None,
-                        second_approver=None, second_envelope=None,
-                        version=None):
-                captured["approver"] = approver
-                captured["second"] = second_approver
-                captured["envelope"] = envelope
-                captured["second_envelope"] = second_envelope
-                return object()
+            def close(self):
+                pass
 
         with tempfile.TemporaryDirectory() as tmp:
             alice_key = Path(tmp) / "alice.key"
@@ -364,15 +354,8 @@ class CliSecurityTests(unittest.TestCase):
             os.chmod(alice_key, 0o600)
             os.chmod(bob_key, 0o600)
             with mock.patch.object(
-                cli_module, "SQLiteStore", lambda *a, **k: FakeStore()
-            ), mock.patch.object(
-                cli_module, "InboxPipeline", FakePipeline
-            ), mock.patch.object(
-                cli_module, "CapabilityRegistry", lambda store: FakeRegistry()
-            ), mock.patch.object(
-                cli_module, "_component_payload",
-                lambda component, pipeline: {"valid": True},
-            ):
+                    cli_module, "_kernel_for",
+                    lambda state, profile="bare": FakeKernelProcess()):
                 code, _, _ = run_cli([
                     "inbox", "approve", "--state", "s.db", "--id", "cap-1",
                     "--actor", "alice", "--actor-kind", "human",
@@ -381,9 +364,9 @@ class CliSecurityTests(unittest.TestCase):
                     "--second-key-file", str(bob_key),
                 ])
         self.assertEqual(code, 0)
-        self.assertEqual(captured["approver"].id, "alice")
-        self.assertEqual(captured["approver"].kind, "human")
-        self.assertEqual(captured["second"].id, "bob")
+        self.assertEqual(captured["actor"]["id"], "alice")
+        self.assertEqual(captured["actor"]["kind"], "human")
+        self.assertEqual(captured["second_actor"]["id"], "bob")
         # Signed envelopes, not bare names (P7).
         self.assertEqual(captured["envelope"]["signer_id"], "alice")
         self.assertEqual(captured["second_envelope"]["signer_id"], "bob")

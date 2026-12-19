@@ -403,6 +403,31 @@ class InboxPipelineTests(unittest.TestCase):
                         "inbox", "inspect", "--state", state,
                         "--id", component_id, "--actor", "inspector-1",
                     )
+            # Q2/R9: a self-made key with an unenrolled name is refused.
+            code, payload = run(
+                "inbox", "inspect", "--state", state, "--id", component_id,
+                "--actor", "inspector-1", "--key-file", str(key_file),
+            )
+            self.assertEqual(code, 1, payload)
+            self.assertIn("unknown principal", payload["errors"][0])
+            # Enroll: first admin via init, then the inspector by the
+            # admin's signed envelope; only then does inspect succeed.
+            admin_key = Path(tmp) / "admin.key"
+            admin_key.write_bytes(b"a" * 40)
+            admin_key.chmod(0o600)
+            code, payload = run(
+                "init", "--state", state, "--admin", "admin-1",
+                "--controller", "admin-1", "--key-file", str(admin_key),
+            )
+            self.assertEqual(code, 0, payload)
+            code, payload = run(
+                "principal", "enroll", "--state", state,
+                "--id", "inspector-1", "--kind", "human",
+                "--controller", "inspector-1", "--key-file", str(key_file),
+                "--roles", "inspector", "--by", "admin-1",
+                "--by-key", str(admin_key),
+            )
+            self.assertEqual(code, 0, payload)
             code, payload = run(
                 "inbox", "inspect", "--state", state, "--id", component_id,
                 "--actor", "inspector-1", "--key-file", str(key_file),

@@ -539,3 +539,72 @@ def format_benchmark_ar(report: dict[str, Any]) -> str:
     )
     lines.append("هذا لا يثبت 100/500/1000+ ولا يغلق S0-013؛ يلزم تقرير بوابة مستقل لاحقًا.")
     return "\n".join(lines)
+
+
+def run_kernel_benchmark(iterations: int = 50) -> dict[str, Any]:
+    """Gateway read latency: kernel subprocess vs in-process (Q5).
+
+    Same demo read operation, same durable state shape.  Reports
+    median/p95 for both and the ratio; >x3 must be documented with
+    numbers before any optimisation that could weaken security.
+    """
+    if isinstance(iterations, bool) or not 1 <= iterations <= 1000:
+        raise ValidationError("iterations must be in 1..1000")
+    from .kernel.client import launch_kernel
+
+    def _measure(fn: Any) -> list[float]:
+        durations = []
+        for index in range(iterations):
+            started = time.perf_counter()
+            fn(index)
+            durations.append((time.perf_counter() - started) * 1000)
+        return durations
+
+    with tempfile.TemporaryDirectory(prefix="uao-kernel-bench-") as tmp:
+        # In-process baseline (simulated demo system).
+        system = build_demo_system(Path(tmp) / "in-process.db")
+        try:
+            def in_process(index: int) -> None:
+                system.gateway.execute(
+                    actor=system.agent, context=system.read_shell.context,
+                    grant=system.read_grant,
+                    component_id="uao.notes-reader",
+                    operation_id="read_note",
+                    arguments={"note_id": "welcome"},
+                    resource="notes/welcome",
+                    idempotency_key=f"kernel-bench-in-{index}")
+            in_durations = _measure(in_process)
+        finally:
+            system.close()
+        # Kernel subprocess via signed KernelClient envelopes.
+        with launch_kernel(Path(tmp) / "kernel.db",
+                           profile="demo") as kernel_process:
+            client = kernel_process.client
+            info = client.call("demo_info", {})
+
+            def via_kernel(index: int) -> None:
+                client.execute({
+                    "actor": info["agent"], "context": info["read_context"],
+                    "grant_id": info["read_grant_id"],
+                    "component_id": "uao.notes-reader",
+                    "operation_id": "read_note",
+                    "arguments": {"note_id": "welcome"},
+                    "resource": "notes/welcome",
+                    "idempotency_key": f"kernel-bench-proc-{index}"})
+            proc_durations = _measure(via_kernel)
+    in_summary = _duration_summary(in_durations)
+    proc_summary = _duration_summary(proc_durations)
+    ratio = (proc_summary["p50"] / in_summary["p50"]
+             if in_summary["p50"] > 0 else None)
+    return {
+        "kind": "uao_kernel_benchmark",
+        "iterations": iterations,
+        "in_process": in_summary,
+        "kernel_process": proc_summary,
+        "median_ratio_process_over_in_process": (
+            round(ratio, 3) if ratio is not None else None),
+        "over_x3": bool(ratio is not None and ratio > 3),
+        "note_ar": (
+            "قياس محلي لقراءة demo عبر نواة فرعية موقّعة مقابل داخل "
+            "العملية؛ النسبة فوق ×3 تُوثّق بالأرقام ولا تُخفى."),
+    }

@@ -212,10 +212,13 @@ class DefaultAnchorTests(unittest.TestCase):
             conn.close()
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                # Read-only inspection still works (diagnosis path)...
+                # Read-only inspection still works (diagnosis path),
+                # but status tells the truth about the anchor (R16):
+                # the truncated chain is not reported valid.
                 with SQLiteStore(state, read_only=True) as store:
                     self.assertEqual(store.summary()["audit_events"], 3)
-                    self.assertTrue(store.summary()["audit_chain_valid"])
+                    self.assertFalse(store.summary()["audit_chain_valid"])
+                    self.assertTrue(store.summary()["anchor_mismatch"])
                 # ...but a writable open refuses.
                 with self.assertRaises(StorageError) as caught:
                     SQLiteStore(state)
