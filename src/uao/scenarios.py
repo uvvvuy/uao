@@ -115,11 +115,18 @@ def build_universal_system(
     state_path: str | Path | None = None,
     *,
     store: SQLiteStore | None = None,
+    mode: str = "reference_scenario",
 ) -> UniversalSystem:
+    """mode="service": no automatic approver (C1) — writes wait for a
+    signed human envelope.  mode="reference_scenario": simulated
+    approver, honestly labelled, for the acceptance demo only."""
+    if mode not in {"service", "reference_scenario"}:
+        raise ValueError(f"unknown universal system mode: {mode!r}")
+    simulated = mode == "reference_scenario"
     if store is None and state_path is not None:
         store = SQLiteStore(state_path)
     registry = CapabilityRegistry(store)
-    approvals = ApprovalStore(store)
+    approvals = ApprovalStore(store, simulated=simulated)
     audit = AuditLog(store)
     gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
     catalog = AdapterCatalog(registry, gateway, store=store)
@@ -137,10 +144,10 @@ def build_universal_system(
         owner=owner,
         actor=actor,
         approver=approver,
-        # Reference scenario only: this callback models the external
-        # human approver's per-action decision.  The orchestrator itself
-        # never self-approves from the approver identity alone.
-        approval_provider=lambda _operation, _digest: approver,
+        approval_provider=(
+            (lambda _operation, _digest: approver) if simulated else None
+        ),
+        approval_mode="simulated" if simulated else "human",
         store=store,
     )
     shared: dict[str, Any] = {"notes": {}, "http_calls": 0}
@@ -254,10 +261,13 @@ def build_universal_system(
     # Company/team/human component: assign/check/accept/complete/escalate.
     for operation_id, side_effect in (
         ("assign_task", SideEffect.EXTERNAL_WRITE),
-        ("accept_task", SideEffect.EXTERNAL_WRITE),
-        ("reject_task", SideEffect.EXTERNAL_WRITE),
-        ("complete_task", SideEffect.EXTERNAL_WRITE),
-        ("escalate_task", SideEffect.EXTERNAL_WRITE),
+        # Assignee state transitions are internal, audited, reversible
+        # records; requiring a second human approval for the assignee's
+        # own signed action would deadlock the human loop (C1).
+        ("accept_task", SideEffect.REVERSIBLE_WRITE),
+        ("reject_task", SideEffect.REVERSIBLE_WRITE),
+        ("complete_task", SideEffect.REVERSIBLE_WRITE),
+        ("escalate_task", SideEffect.REVERSIBLE_WRITE),
         ("check_task", SideEffect.READ_ONLY),
     ):
         catalog.register(
@@ -267,7 +277,11 @@ def build_universal_system(
                     name="Example Ops Company", operation_id=operation_id,
                     capability=f"human.{operation_id}",
                     side_effect=side_effect,
-                    approval_required=side_effect is not SideEffect.READ_ONLY,
+                    # Assigning work to a human/company needs approval;
+                    # the assignee accepting/completing their own task
+                    # is authorized by assignment + signed identity, not
+                    # by a second approval of their own action.
+                    approval_required=operation_id == "assign_task",
                 ),
                 human_tasks,
             )

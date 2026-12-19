@@ -71,7 +71,7 @@ from uao.vault import IdentityKeyring, SecretBroker
 KEY = b"audit-anchor-test-key-0123456789abcdef"
 
 
-def make_gateway(operation=None, handler=None):
+def make_gateway(operation=None, handler=None, budget_units=10):
     registry = CapabilityRegistry()
     operation = operation or Operation(
         id="run", component_id="tool.x", name="Run",
@@ -82,15 +82,16 @@ def make_gateway(operation=None, handler=None):
         operations=(operation,),
     )
     registry.register(component)
-    registry.promote_to_enabled("tool.x", actor="test")
-    gateway = ToolGateway(registry)
+    registry.promote_to_enabled("tool.x", actor="simulated-test")
+    from uao.security import ApprovalStore as _AS
+    gateway = ToolGateway(registry, approvals=_AS(simulated=True))
     gateway.register_handler("tool.x:run", handler or (lambda args: {"ok": True}))
     authority = DelegationAuthority()
     agent = Identity("agent-1", "agent")
     grant = authority.issue_root(
         issuer=Identity("owner", "user"), subject="agent-1",
         operations=frozenset({"tool.x:run"}), resources=("notes/*",),
-        max_calls=10, budget_units=10,
+        max_calls=10, budget_units=budget_units,
     )
     context = ContextPack(
         id="ctx", goal="g", allowed_operations=frozenset({"tool.x:run"}),
@@ -140,9 +141,9 @@ class DigestTests(unittest.TestCase):
 
     def test_approval_for_one_password_cannot_execute_another(self):
         _, gateway, _, agent, grant, context = make_gateway()
-        action = gateway.compute_action_digest(
+        action = gateway.action_digest_for(
             actor=agent, context=context, component_id="tool.x",
-            component_version="1.0.0", operation_id="run",
+            operation_id="run",
             resource="notes/a", arguments={"password": "first-secret"},
             idempotency_key="k1",
         )
@@ -213,8 +214,7 @@ class ChildGrantTests(unittest.TestCase):
 
     def test_budget_units_enforced_by_policy(self):
         operation = Operation(id="run", component_id="tool.x", name="Run")
-        _, gateway, _, agent, grant, context = make_gateway(operation)
-        grant.budget_units = 1
+        _, gateway, _, agent, grant, context = make_gateway(operation, budget_units=1)
         execute(gateway, agent, context, grant, arguments={})
         with self.assertRaises(PolicyDenied):
             execute(
@@ -391,7 +391,7 @@ class InboxSemanticTests(unittest.TestCase):
 
 class DualApprovalTests(unittest.TestCase):
     def test_approval_store_requires_two_distinct_humans(self):
-        store = ApprovalStore()
+        store = ApprovalStore(simulated=True)
         approval = store.request(
             action_digest="sha256:abc", requested_by="agent-1",
             summary="destroy", required_approvals=2,
@@ -449,10 +449,10 @@ class RegistryStorageSchemaTests(unittest.TestCase):
         with self.assertRaises(RegistryError):
             registry.register(component)
         with self.assertRaises(RegistryError):
-            registry.promote_to_enabled("tool.x", actor="test")
+            registry.promote_to_enabled("tool.x", actor="simulated-test")
         with self.assertRaises(RegistryError):
             registry.transition(
-                "tool.x", LifecycleState.QUARANTINED, actor="test"
+                "tool.x", LifecycleState.QUARANTINED, actor="simulated-test"
             )
 
     def test_storage_type_confusion_and_permissions(self):
@@ -506,6 +506,9 @@ class ServiceTests(unittest.TestCase):
         config = ServiceConfig(
             state_path=str(Path(tmp) / "state.db"),
             identities={"operator-1": identity},
+            # Ephemeral port: the fixed default (8765) collides when the
+            # suite runs in parallel, which was this test's flakiness.
+            port=0,
         )
         return UaoService(config), identity
 
@@ -560,7 +563,27 @@ class ServiceTests(unittest.TestCase):
                         b"Content-Length: 4\r\nConnection: close\r\n\r\n"
                         b"junkGET / HTTP/1.1\r\n\r\n"
                     )
-                    response = sock.recv(65536).decode("latin1")
+                    # Conditional wait (not one recv): under parallel load a
+                    # single recv may return a partial response.
+                    import time as _time
+
+                    chunks = []
+                    deadline = _time.monotonic() + 10
+                    sock.settimeout(1)
+                    while _time.monotonic() < deadline:
+                        try:
+                            chunk = sock.recv(65536)
+                        except TimeoutError:
+                            if b"\r\n\r\n" in b"".join(chunks):
+                                break
+                            continue
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        if b"\r\n\r\n" in b"".join(chunks):
+                            break
+                    response = b"".join(chunks).decode("latin1")
+                self.assertTrue(response, "empty response to smuggled GET body")
                 self.assertIn("400", response.splitlines()[0])
                 with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
                     sock.sendall(

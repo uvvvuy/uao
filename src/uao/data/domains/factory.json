@@ -1,0 +1,302 @@
+{
+  "description": "Production lines and controllers as device principals behind an out-of-kernel OT adapter (OPC-UA/MQTT). Every actuation is physical: safety envelope mandatory, dual-human approval, simulate before actuate, emergency stop always available and audited.",
+  "digest": "sha256:459a05d37782711cff55c337c4cecd4a26c7bdb33feb53594e7f0e875dfe609b",
+  "operations": [
+    {
+      "approval_mode": "none",
+      "capability": "factory.batch.simulate",
+      "component_id": "factory.line",
+      "component_kind": "service",
+      "cost_model": {
+        "price_per_unit": 2,
+        "provider": "factory-ot",
+        "unit": "simulation"
+      },
+      "effect_class": "read",
+      "evidence_type": "sensor_reading",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pressure_bar": {
+            "type": "number"
+          },
+          "temperature_c": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "line_id",
+          "temperature_c",
+          "pressure_bar"
+        ],
+        "type": "object"
+      },
+      "latency_class": "minutes",
+      "name": "Simulate a production batch",
+      "operation_id": "simulate_batch",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "predicted_ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "predicted_ok"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "factory:simulate"
+      ],
+      "resource_template": "lines/{line_id}",
+      "reversibility": "none",
+      "safety_envelope": {
+        "pressure_bar": {
+          "max": 6,
+          "min": 0,
+          "unit": "bar"
+        },
+        "temperature_c": {
+          "max": 180,
+          "min": 20,
+          "unit": "celsius"
+        }
+      }
+    },
+    {
+      "approval_mode": "dual_human_required",
+      "capability": "factory.batch.start",
+      "compensation_operation": "stop_line",
+      "component_id": "factory.line",
+      "component_kind": "service",
+      "cost_model": {
+        "price_per_unit": 50,
+        "provider": "factory-ot",
+        "unit": "batch"
+      },
+      "effect_class": "physical",
+      "evidence_type": "sensor_reading",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "line_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pressure_bar": {
+            "type": "number"
+          },
+          "temperature_c": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "line_id",
+          "temperature_c",
+          "pressure_bar",
+          "batch_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "hours",
+      "name": "Start a production batch",
+      "operation_id": "start_batch",
+      "outcome_probe": "read_sensors",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "started": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "batch_id",
+          "started"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "factory:actuate"
+      ],
+      "resource_template": "lines/{line_id}",
+      "reversibility": "compensable",
+      "safety_envelope": {
+        "pressure_bar": {
+          "max": 6,
+          "min": 0,
+          "unit": "bar"
+        },
+        "temperature_c": {
+          "max": 180,
+          "min": 20,
+          "unit": "celsius"
+        }
+      }
+    },
+    {
+      "approval_mode": "none",
+      "capability": "factory.line.stop",
+      "component_id": "factory.line",
+      "component_kind": "service",
+      "cost_model": {
+        "price_per_unit": 1,
+        "provider": "factory-ot",
+        "unit": "stop"
+      },
+      "effect_class": "physical",
+      "emergency_stop": true,
+      "evidence_type": "sensor_reading",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target_speed_rpm": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "line_id",
+          "target_speed_rpm"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Emergency stop of a line",
+      "operation_id": "stop_line",
+      "outcome_probe": "read_sensors",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stopped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "line_id",
+          "stopped"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "factory:actuate"
+      ],
+      "resource_template": "lines/{line_id}",
+      "reversibility": "none",
+      "safety_envelope": {
+        "target_speed_rpm": {
+          "max": 0,
+          "min": 0,
+          "unit": "rpm"
+        }
+      }
+    },
+    {
+      "approval_mode": "none",
+      "capability": "factory.line.sensors",
+      "component_id": "factory.line",
+      "component_kind": "service",
+      "cost_model": {
+        "price_per_unit": 0.1,
+        "provider": "factory-ot",
+        "unit": "call"
+      },
+      "effect_class": "read",
+      "evidence_type": "sensor_reading",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "line_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "line_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Read line sensors (outcome probe)",
+      "operation_id": "read_sensors",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "occurred": {
+            "type": "boolean"
+          },
+          "temperature_c": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "occurred",
+          "temperature_c"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "factory:read"
+      ],
+      "resource_template": "lines/{line_id}",
+      "reversibility": "none"
+    }
+  ],
+  "pack_id": "factory",
+  "principals": [
+    {
+      "id": "line-controller",
+      "kind": "device",
+      "name": "Production line controller"
+    },
+    {
+      "id": "safety-officer",
+      "kind": "human",
+      "name": "Safety officer",
+      "roles": [
+        "approver"
+      ]
+    },
+    {
+      "id": "ops-manager",
+      "kind": "human",
+      "name": "Operations manager",
+      "roles": [
+        "approver"
+      ]
+    }
+  ],
+  "title": "Factory / OT",
+  "version": "1.0.0"
+}

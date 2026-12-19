@@ -203,6 +203,12 @@ def _report_ok(name: str, report: Any, **expected: Any) -> bool:
             report, test_count=expected.get("test_count"),
             benchmark=expected.get("benchmark"), scale=expected.get("scale"),
         )
+    if name == "hardening_gates":
+        return bool(
+            report.get("ok") is True
+            and report.get("problems") == []
+            and report.get("mutation_gate_ok") is True
+        )
     return False  # unknown stage: never green by default
 
 
@@ -225,14 +231,10 @@ def _stage(name: str, fn: Any, **expected: Any) -> dict[str, Any]:
 
 
 def _version() -> str:
-    try:
-        import tomllib
+    # Single source of truth: uao.__version__ (pyproject is dynamic).
+    from . import __version__
 
-        data = tomllib.loads(
-            (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        return str(data["project"]["version"])
-    except Exception:
-        return "0.2.0"
+    return __version__
 
 
 def run_release_check(
@@ -314,6 +316,7 @@ def run_release_check(
         "gate_report", _gate, test_count=test_count,
         benchmark=benchmark.get("report"), scale=scale.get("report"),
     ))
+    stages.append(_stage("hardening_gates", _hardening_gates))
 
     ok = bool(stages) and all(stage["ok"] is True for stage in stages)
     return {
@@ -332,6 +335,52 @@ def run_release_check(
         ),
         "stages": stages,
     }
+
+
+def _hardening_gates() -> dict[str, Any]:
+    """P12 release gates: no expectedFailure left, mutation gate green,
+    kernel.lock intact, claims have evidence, no in-process kernel."""
+    import hashlib
+
+    problems: list[str] = []
+    if os.environ.get("UAO_IN_PROCESS_KERNEL") == "1":
+        problems.append("UAO_IN_PROCESS_KERNEL=1 is refused in release-check")
+    adversarial = PROJECT_ROOT / "tests" / "adversarial"
+    for path in sorted(adversarial.glob("test_*.py")):
+        if "expectedFailure" in path.read_text():
+            problems.append(f"expectedFailure remains in {path.name}")
+    lock_path = PROJECT_ROOT / "src" / "uao" / "kernel" / "kernel.lock"
+    try:
+        lock = json.loads(lock_path.read_text())
+        for rel, expected in lock.get("files", {}).items():
+            actual = hashlib.sha256((PROJECT_ROOT / rel).read_bytes()).hexdigest()
+            if actual != expected:
+                problems.append(f"kernel file changed without ABI bump: {rel}")
+    except Exception as exc:
+        problems.append(f"kernel.lock unreadable: {type(exc).__name__}")
+    claims_path = PROJECT_ROOT / "docs" / "claims.json"
+    try:
+        claims = json.loads(claims_path.read_text())
+        items = claims.get("claims", claims) if isinstance(claims, dict) else claims
+        for claim in items:
+            if not claim.get("evidence_tests"):
+                problems.append(f"claim without evidence: {claim.get('id')}")
+    except Exception as exc:
+        problems.append(f"claims.json unreadable: {type(exc).__name__}")
+    mutation_ok = False
+    gate = PROJECT_ROOT / "scripts" / "mutation-gate.py"
+    if gate.exists():
+        proc = subprocess.run(
+            [sys.executable, str(gate)], cwd=PROJECT_ROOT,
+            capture_output=True, text=True, timeout=1200,
+        )
+        mutation_ok = proc.returncode == 0
+        if not mutation_ok:
+            problems.append("mutation gate failed or a mutant survived")
+    else:
+        problems.append("mutation gate script missing")
+    return {"ok": not problems, "problems": problems,
+            "mutation_gate_ok": mutation_ok}
 
 
 def _evaluation_summary() -> dict[str, Any]:
@@ -366,6 +415,7 @@ def format_release_ar(report: dict[str, Any]) -> str:
         "chaos_load": "الفوضى والحمل",
         "cluster": "عنقود متعدد العقد محلي",
         "gate_report": "تقرير البوابة",
+        "hardening_gates": "بوابات التصليب (طفرات/نواة/ادعاءات)",
     }
     for stage in report["stages"]:
         mark = "✓" if stage["ok"] else "✗"

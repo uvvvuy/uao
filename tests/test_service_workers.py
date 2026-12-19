@@ -48,6 +48,7 @@ class ServiceWorkersTest(unittest.TestCase):
             "operator-1": b"operator-key-123",
             "viewer-1": b"viewer-key-123",
             "company.example-ops": b"company-key-123",
+            "approver-1": b"approver-key-123456",
         }
         config = ServiceConfig(
             state_path=self.state,
@@ -61,6 +62,10 @@ class ServiceWorkersTest(unittest.TestCase):
                 "company.example-ops": ApiIdentity(
                     "company.example-ops", self.keys["company.example-ops"],
                     frozenset({"company"}),
+                ),
+                "approver-1": ApiIdentity(
+                    "approver-1", self.keys["approver-1"],
+                    frozenset({"approver"}),
                 ),
             },
         )
@@ -124,7 +129,7 @@ class ServiceWorkersTest(unittest.TestCase):
                                "instructions": "Confirm with evidence",
                                "due_in_seconds": 3600}},
             ],
-            "budget": {"max_calls": 10, "max_cost_units": 10},
+            "budget": {"max_calls": 50, "max_cost_units": 50},
         }
         status, body = self.op("POST", "/api/goals/review", goal)
         self.assertEqual(status, 200, body)
@@ -154,6 +159,38 @@ class ServiceWorkersTest(unittest.TestCase):
             self.assertEqual(result["succeeded"], 1)
         finally:
             queue.close()
+
+        # C1: no auto-approver in service mode.  The worker run waits
+        # for a signed human approval; approve, then resume sync.
+        import hashlib
+        from uao.kernel.principals import PrincipalRegistry
+        from uao.models import Identity
+        for _round in range(5):
+            status, body = call(self.base, "GET", "/api/approvals",
+                                "approver-1", self.keys["approver-1"])
+            pending = [a for a in json.loads(body)["approvals"]
+                       if a["status"] == "pending"]
+            if not pending:
+                break
+            registry = PrincipalRegistry()
+            registry.register(
+                Identity(id="approver-1", kind="human"),
+                controller="approver-1",
+                key_bytes=hashlib.sha256(self.keys["approver-1"]).digest())
+            for approval in pending:
+                envelope = registry.sign(
+                    "approver-1", purpose="approval",
+                    payload={"approval_id": approval["id"],
+                             "action_digest": approval["action_digest"]})
+                status, body = call(
+                    self.base, "POST",
+                    f"/api/approvals/{approval['id']}/approve",
+                    "approver-1", self.keys["approver-1"],
+                    {"envelope": envelope})
+                self.assertEqual(status, 200, body)
+            status, body = self.op("POST", "/api/plans/api-plan-1/run",
+                                   {"mode": "sync"})
+            self.assertEqual(status, 202, body)
 
         status, body = self.op("GET", "/api/plans/api-plan-1")
         plan = json.loads(body)

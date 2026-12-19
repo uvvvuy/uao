@@ -326,40 +326,67 @@ class CliSecurityTests(unittest.TestCase):
 
         class FakeStore:
             def __enter__(self):
-                return object()
+                return self
 
             def __exit__(self, *args):
                 return False
 
-        class FakePipeline:
-            def __init__(self, registry):
-                pass
+            def load_records(self, kind):
+                return []
 
-            def approve(self, component_id, *, approver, second_approver=None,
+        class FakeComponent:
+            id = "cap-1"
+            version = "1.0.0"
+            manifest_digest = "sha256:" + "0" * 64
+
+        class FakeRegistry:
+            def get(self, component_id, version=None):
+                return FakeComponent()
+
+        class FakePipeline:
+            def __init__(self, registry, keyring=None):
+                captured["keyring"] = keyring
+
+            def approve(self, component_id, *, approver, envelope=None,
+                        second_approver=None, second_envelope=None,
                         version=None):
                 captured["approver"] = approver
                 captured["second"] = second_approver
+                captured["envelope"] = envelope
+                captured["second_envelope"] = second_envelope
                 return object()
 
-        with mock.patch.object(
-            cli_module, "SQLiteStore", lambda *a, **k: FakeStore()
-        ), mock.patch.object(
-            cli_module, "InboxPipeline", FakePipeline
-        ), mock.patch.object(
-            cli_module, "CapabilityRegistry", lambda store: object()
-        ), mock.patch.object(
-            cli_module, "_component_payload",
-            lambda component, pipeline: {"valid": True},
-        ):
-            code, _, _ = run_cli([
-                "inbox", "approve", "--state", "s.db", "--id", "cap-1",
-                "--actor", "alice", "--actor-kind", "human",
-                "--second-approver", "bob",
-            ])
+        with tempfile.TemporaryDirectory() as tmp:
+            alice_key = Path(tmp) / "alice.key"
+            bob_key = Path(tmp) / "bob.key"
+            alice_key.write_bytes(b"a" * 40)
+            bob_key.write_bytes(b"b" * 40)
+            os.chmod(alice_key, 0o600)
+            os.chmod(bob_key, 0o600)
+            with mock.patch.object(
+                cli_module, "SQLiteStore", lambda *a, **k: FakeStore()
+            ), mock.patch.object(
+                cli_module, "InboxPipeline", FakePipeline
+            ), mock.patch.object(
+                cli_module, "CapabilityRegistry", lambda store: FakeRegistry()
+            ), mock.patch.object(
+                cli_module, "_component_payload",
+                lambda component, pipeline: {"valid": True},
+            ):
+                code, _, _ = run_cli([
+                    "inbox", "approve", "--state", "s.db", "--id", "cap-1",
+                    "--actor", "alice", "--actor-kind", "human",
+                    "--key-file", str(alice_key),
+                    "--second-approver", "bob",
+                    "--second-key-file", str(bob_key),
+                ])
         self.assertEqual(code, 0)
         self.assertEqual(captured["approver"].id, "alice")
         self.assertEqual(captured["approver"].kind, "human")
         self.assertEqual(captured["second"].id, "bob")
+        # Signed envelopes, not bare names (P7).
+        self.assertEqual(captured["envelope"]["signer_id"], "alice")
+        self.assertEqual(captured["second_envelope"]["signer_id"], "bob")
 
 
 class DemoSimulationTests(unittest.TestCase):

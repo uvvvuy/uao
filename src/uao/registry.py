@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from collections import Counter
 from typing import Any
@@ -136,6 +137,16 @@ class CapabilityRegistry:
             )
         if not str(actor).strip():
             raise RegistryError("promote actor is required")
+        # Single-actor promotion is a bootstrap/test path only (P3):
+        # production components pass inbox gates with signed actors.
+        # The actor label must honestly say so.
+        if os.environ.get("UAO_TEST_ONLY") != "1" and not str(actor).startswith(
+            ("simulated-", "local-bootstrap", "bootstrap:")
+        ):
+            raise RegistryError(
+                "promote_to_enabled requires a labelled bootstrap actor "
+                "or UAO_TEST_ONLY=1; use inbox gates with signed actors"
+            )
         chain = [
             LifecycleState.DISCOVERED,
             LifecycleState.QUARANTINED,

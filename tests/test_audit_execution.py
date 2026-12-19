@@ -57,7 +57,7 @@ def spec(cid="tool.a", capability="work", **kwargs):
 
 def make_system(*, approval_provider=None):
     registry = CapabilityRegistry()
-    approvals = ApprovalStore()
+    approvals = ApprovalStore(simulated=True)
     audit = AuditLog()
     gateway = ToolGateway(registry, approvals=approvals, audit=audit)
     catalog = AdapterCatalog(registry, gateway)
@@ -67,7 +67,7 @@ def make_system(*, approval_provider=None):
         owner=Identity(id="owner", kind="user"),
         actor=Identity(id="orchestrator", kind="agent"),
         approver=Identity(id="approver", kind="human"),
-        approval_provider=approval_provider,
+        approval_provider=approval_provider, approval_mode="simulated" if approval_provider else "human",
     )
     return registry, gateway, catalog, orchestrator, approvals
 

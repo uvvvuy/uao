@@ -9,6 +9,15 @@ waiting, and SQLite checkpoints with replay-safe resume are built in.
 
 Feedback from failure re-ranks selection and annotates the next context;
 it can never widen policy, delegation, or approval.
+
+Selection is explainable (P9): ``score_candidate`` is a documented,
+deterministic function of quality, observed reliability, cost, latency
+and effect risk, and every choice records its breakdown and reason in
+the task state and the audit log.  Model output is data, never
+instructions: results from model-kind operations are marked untrusted
+before they can flow into a dependent task's arguments, and the
+resource/grant of the dependent task come from the plan, never from
+model text, so injected instructions cannot widen authority.
 """
 
 from __future__ import annotations
@@ -39,6 +48,127 @@ from .security import ApprovalStore, DelegationAuthority, DelegationGrant
 TERMINAL_TASK_STATES = frozenset(
     {"succeeded", "failed", "cancelled", "compensated", "blocked_unknown", "waiting_human", "waiting_approval"}
 )
+
+
+# ---------------------------------------------------------------------------
+# Explainable candidate scoring (P9.2).
+#
+#   score = W_QUALITY * quality
+#         + W_RELIABILITY * reliability
+#         - W_COST * min(cost_units, COST_CAP)
+#         - W_LATENCY * min(latency_ms_ema / 1000, LATENCY_CAP)
+#         - risk_penalty(effect)
+#         - W_LOAD * min(observations, LOAD_CAP)
+#
+# The function is deterministic: same spec + same health => same score,
+# and ties break by operation_key.  ``reliability`` is the observed
+# success ratio from CapabilityHealth (1.0 prior before any observation,
+# matching AdapterCatalog.score, whose weights these deliberately mirror
+# so explainable re-ranking cannot silently change established ordering
+# among equal-risk candidates).  The one deliberate addition is the risk
+# term: among otherwise equal candidates the orchestrator prefers the
+# operation whose effect is easier to undo.  Scoring only *orders* the
+# already-allowed shortlist; it can never admit a capability that
+# policy, delegation, or approval would refuse.
+# ---------------------------------------------------------------------------
+
+SCORE_WEIGHTS = {
+    "quality": 0.55,
+    "reliability": 0.45,
+    "cost": 0.05,
+    "latency": 1.0,
+    "load": 0.01,
+}
+_SCORE_COST_CAP = 10.0
+_SCORE_LATENCY_CAP = 0.5
+_SCORE_LOAD_CAP = 20
+
+# Risk penalty by kernel side-effect class and by universal effect_class
+# (domain-pack vocabulary); both spellings map to the same ladder.
+RISK_PENALTIES = {
+    "read_only": 0.0, "read": 0.0,
+    "reversible_write": 0.02, "compensable": 0.02,
+    "external_write": 0.05, "idempotent_keyed": 0.05, "non_idempotent": 0.05,
+    "irreversible": 0.10, "physical": 0.10,
+}
+
+
+@dataclass(frozen=True)
+class ScoreBreakdown:
+    operation_key: str
+    total: float
+    quality: float
+    reliability: float
+    cost_penalty: float
+    latency_penalty: float
+    risk_penalty: float
+    load_penalty: float
+    observations: int
+
+    @property
+    def reason(self) -> str:
+        return (
+            f"{self.operation_key} score={self.total:.4f} "
+            f"(quality={self.quality:.2f} reliability={self.reliability:.2f} "
+            f"cost_penalty={self.cost_penalty:.3f} "
+            f"latency_penalty={self.latency_penalty:.3f} "
+            f"risk_penalty={self.risk_penalty:.3f} "
+            f"load_penalty={self.load_penalty:.3f} "
+            f"observations={self.observations})"
+        )
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "operation_key": self.operation_key,
+            "score": round(self.total, 6),
+            "quality": self.quality,
+            "reliability": round(self.reliability, 6),
+            "cost_penalty": round(self.cost_penalty, 6),
+            "latency_penalty": round(self.latency_penalty, 6),
+            "risk_penalty": self.risk_penalty,
+            "load_penalty": round(self.load_penalty, 6),
+            "observations": self.observations,
+            "weights": dict(SCORE_WEIGHTS),
+            "reason": self.reason,
+        }
+
+
+def score_candidate(
+    spec: AdapterSpec, health: Any | None = None, *, effect_class: str = ""
+) -> ScoreBreakdown:
+    """Deterministic, documented candidate score (see formula above)."""
+    reliability = health.observed_quality if health is not None else 1.0
+    latency_ms = health.latency_ms_ema if health is not None else 0.0
+    observations = (health.successes + health.failures) if health is not None else 0
+    effect = effect_class or spec.side_effect.value
+    risk = RISK_PENALTIES.get(effect, 0.10)  # unknown effect: assume worst
+    cost_penalty = SCORE_WEIGHTS["cost"] * min(spec.cost_units, _SCORE_COST_CAP)
+    latency_penalty = SCORE_WEIGHTS["latency"] * min(
+        latency_ms / 1000.0, _SCORE_LATENCY_CAP
+    )
+    load_penalty = SCORE_WEIGHTS["load"] * min(observations, _SCORE_LOAD_CAP)
+    total = (
+        SCORE_WEIGHTS["quality"] * spec.quality
+        + SCORE_WEIGHTS["reliability"] * reliability
+        - cost_penalty - latency_penalty - risk - load_penalty
+    )
+    return ScoreBreakdown(
+        operation_key=spec.operation_key, total=total, quality=spec.quality,
+        reliability=reliability, cost_penalty=cost_penalty,
+        latency_penalty=latency_penalty, risk_penalty=risk,
+        load_penalty=load_penalty, observations=observations,
+    )
+
+
+def mark_untrusted(result: dict[str, Any], *, source_operation: str) -> dict[str, Any]:
+    """Tag model/tool output as data, never instructions (P9.6).
+
+    The copy flowing into dependent-task template resolution carries the
+    mark; the stored task result is left untouched for compatibility.
+    Nothing downstream may treat marked text as policy, a resource, or
+    a grant -- those come from the plan and DelegationAuthority only.
+    """
+    return {**result, "_untrusted": True, "_source_operation": source_operation}
 
 
 @dataclass
@@ -168,6 +298,8 @@ class TaskState:
     attempts: int = 0
     selected_operation: str = ""
     shortlist: list[str] = field(default_factory=list)
+    selection_reason: str = ""
+    result_trust: str = ""  # "untrusted" for model-kind output
     result: dict[str, Any] | None = None
     error: str = ""
     human_task_id: str = ""
@@ -188,6 +320,8 @@ class TaskState:
             "attempts": self.attempts,
             "selected_operation": self.selected_operation,
             "shortlist": self.shortlist,
+            "selection_reason": self.selection_reason,
+            "result_trust": self.result_trust,
             "result": self.result,
             "error": self.error,
             "human_task_id": self.human_task_id,
@@ -205,6 +339,8 @@ class TaskState:
             attempts=int(data.get("attempts", 0)),
             selected_operation=data.get("selected_operation", ""),
             shortlist=list(data.get("shortlist", [])),
+            selection_reason=data.get("selection_reason", ""),
+            result_trust=data.get("result_trust", ""),
             result=data.get("result"),
             error=data.get("error", ""),
             human_task_id=data.get("human_task_id", ""),
@@ -259,8 +395,19 @@ class Orchestrator:
         actor: Identity,
         approver: Identity | None = None,
         approval_provider: Callable[[str, str], Identity | None] | None = None,
+        approval_mode: str = "human",
         store: Any | None = None,
     ) -> None:
+        # No automatic approver in production (C1): a provider is only
+        # honoured in explicitly simulated reference/test systems.
+        import os
+        if approval_provider is not None and approval_mode != "simulated" \
+                and os.environ.get("UAO_TEST_ONLY") != "1":
+            raise ValueError(
+                "approval_provider requires approval_mode='simulated'; "
+                "real approvals arrive as signed human envelopes"
+            )
+        self.approval_mode = approval_mode
         self.registry = registry
         self.gateway = gateway
         self.catalog = catalog
@@ -416,6 +563,8 @@ class Orchestrator:
                     "attempts": state.attempts,
                     "selected_operation": state.selected_operation,
                     "shortlist": state.shortlist,
+                    "selection_reason": state.selection_reason,
+                    "result_trust": state.result_trust,
                     "error": state.error,
                     "human_task_id": state.human_task_id,
                     "result": state.result,
@@ -568,21 +717,21 @@ class Orchestrator:
                     if task.id in waiting_attempted:
                         waiting = True
                         continue
-                    waiting_attempted.add(task.id)
                 ready.append(task)
 
             if not ready:
                 break
 
-            results = {
-                task.id: (states[task.id].result or {})
-                for task in plan.tasks
-                if states[task.id].status == "succeeded"
-            }
+            results = self._results_snapshot(plan)
+            batch = ready[: plan.max_parallel]
+            # Only tasks actually submitted count as attempted this run;
+            # marking the whole ready list would strand waiting tasks
+            # beyond max_parallel until a later run() call.
+            waiting_attempted.update(task.id for task in batch)
             with ThreadPoolExecutor(max_workers=plan.max_parallel) as pool:
                 futures = [
                     pool.submit(self._run_task, plan, task, root, results)
-                    for task in ready[: plan.max_parallel]
+                    for task in batch
                 ]
                 for future in futures:
                     future.result()
@@ -603,6 +752,26 @@ class Orchestrator:
         self._save_plan(plan)
         return self.status(plan_id)
 
+
+    def _results_snapshot(
+        self, plan: Plan, *, include_compensated: bool = False
+    ) -> dict[str, dict[str, Any]]:
+        """Dependency results for template resolution, model output marked."""
+        wanted = {"succeeded", "compensated"} if include_compensated else {"succeeded"}
+        results: dict[str, dict[str, Any]] = {}
+        for task in plan.tasks:
+            state = self._state(plan, task)
+            if state.status not in wanted:
+                continue
+            result = dict(state.result or {})
+            spec = self.catalog.specs.get(state.selected_operation)
+            if state.result_trust == "untrusted" or (spec is not None and spec.kind == "model"):
+                result = mark_untrusted(
+                    result, source_operation=state.selected_operation
+                )
+            results[task.id] = result
+        return results
+
     def _check_budget(self, plan: Plan, spec: AdapterSpec) -> str | None:
         with self._lock:
             if plan.max_seconds is not None and plan.started_at_epoch:
@@ -620,11 +789,26 @@ class Orchestrator:
             self._save_plan(plan)
             return None
 
-    def _select(self, task: PlanTask, exclude: frozenset[str]) -> tuple[AdapterSpec | None, list[str]]:
+    def score(self, spec: AdapterSpec) -> ScoreBreakdown:
+        """Explainable score for one candidate (see score_candidate)."""
+        return score_candidate(spec, self.catalog.health.get(spec.operation_key))
+
+    def _select(
+        self, task: PlanTask, exclude: frozenset[str]
+    ) -> tuple[AdapterSpec | None, list[str], list[ScoreBreakdown]]:
+        """Pick from the allowed shortlist by documented deterministic score.
+
+        Returns the chosen spec, the shortlist keys in scored order, and
+        every candidate's breakdown so the caller can record *why* this
+        capability and not another.  A pinned component/operation is a
+        plan decision, scored for the record but never re-ranked away.
+        """
         if task.component_id and task.operation_id:
             key = f"{task.component_id}:{task.operation_id}"
             spec = self.catalog.specs.get(key)
-            return (spec, [key] if spec else [])
+            if spec is None:
+                return (None, [], [])
+            return (spec, [key], [self.score(spec)])
         shortlist = self.catalog.select(
             task.capability,
             kinds=task.kinds,
@@ -633,7 +817,40 @@ class Orchestrator:
             exclude=exclude,
             shortlist=5,
         )
-        return (shortlist[0] if shortlist else None, [s.operation_key for s in shortlist])
+        scored = sorted(
+            ((self.score(spec), spec) for spec in shortlist),
+            key=lambda pair: (-pair[0].total, pair[0].operation_key),
+        )
+        breakdowns = [breakdown for breakdown, _ in scored]
+        chosen = scored[0][1] if scored else None
+        return (chosen, [b.operation_key for b in breakdowns], breakdowns)
+
+    def _record_selection(
+        self, plan: Plan, task: PlanTask, state: TaskState,
+        breakdowns: list[ScoreBreakdown],
+    ) -> None:
+        """Persist the selection reason in state and in the audit log."""
+        if not breakdowns:
+            return
+        chosen = breakdowns[0]
+        alternatives = "; ".join(b.reason for b in breakdowns[1:])
+        state.selection_reason = (
+            f"chose {chosen.reason}"
+            + (f" over {alternatives}" if alternatives else " (only candidate)")
+        )
+        audit = getattr(self.gateway, "audit", None)
+        if audit is not None:
+            audit.append(
+                "orchestrator.selection",
+                actor=self.actor.id,
+                subject=chosen.operation_key,
+                payload={
+                    "plan_id": plan.id,
+                    "task_id": task.id,
+                    "chosen": chosen.to_record(),
+                    "alternatives": [b.to_record() for b in breakdowns[1:]],
+                },
+            )
 
     def _approval_for(
         self, *, context: ContextPack, spec: AdapterSpec, arguments: dict[str, Any],
@@ -656,11 +873,10 @@ class Orchestrator:
             idempotency_key=idempotency_key,
         ):
             return None  # replay path; gateway decides before approval
-        digest = self.gateway.compute_action_digest(
+        digest = self.gateway.action_digest_for(
             actor=self.actor,
             context=context,
             component_id=spec.component_id,
-            component_version=spec.version,
             operation_id=spec.operation_id,
             resource=resource,
             arguments=arguments,
@@ -751,10 +967,8 @@ class Orchestrator:
             operations=frozenset({operation_key}), resources=(resource,),
             scopes=spec.required_scopes, ttl_seconds=child_ttl,
             max_calls=1, budget_units=budget_units,
+            context_pack_id=context.id,
         )
-        child.context_pack_id = context.id
-        if self.store is not None:
-            self.store.save_grant(child)
         result = self.gateway.execute(
             actor=self.actor,
             context=context,
@@ -830,7 +1044,7 @@ class Orchestrator:
 
         exclude: set[str] = set()
         # Single-writer per resource for writes; reads run in parallel.
-        spec_peek, _ = self._select(task, frozenset())
+        spec_peek, _, _ = self._select(task, frozenset())
         is_write = spec_peek is not None and spec_peek.side_effect is not SideEffect.READ_ONLY
         lock = self._resource_lock(task.resource) if is_write else None
         if lock is not None:
@@ -868,7 +1082,7 @@ class Orchestrator:
                 state.status = "cancelled"
                 self._save_state(state)
                 return
-            spec, shortlist = self._select(task, frozenset(exclude))
+            spec, shortlist, breakdowns = self._select(task, frozenset(exclude))
             state.shortlist = shortlist
             if spec is None:
                 state.status = "failed"
@@ -883,6 +1097,7 @@ class Orchestrator:
                 self._save_state(state)
                 return
             state.selected_operation = spec.operation_key
+            self._record_selection(plan, task, state, breakdowns)
             state.attempts = attempt_number
             state.status = "running"
             state.context_id = f"ctx-{plan.id}-{task.id}-{attempt_number}"
@@ -983,6 +1198,11 @@ class Orchestrator:
             )
             state.latency_ms = latency
             state.result = redact(result)
+            # Model output is untrusted data (P9.6): mark it before it can
+            # flow into dependent arguments.  It can never change the
+            # dependent task's resource, grant, or policy -- those are
+            # fixed by the plan and DelegationAuthority.
+            state.result_trust = "untrusted" if spec.kind == "model" else ""
             state.error = ""
             if (
                 result.get("status") == "pending"
@@ -1009,15 +1229,48 @@ class Orchestrator:
             )
             self._save_plan(plan)
 
+    @staticmethod
+    def _topological_order(plan: Plan) -> list[PlanTask]:
+        """Deterministic topological order (plan order breaks ties)."""
+        index = {task.id: i for i, task in enumerate(plan.tasks)}
+        indegree = {task.id: len(task.depends_on) for task in plan.tasks}
+        dependents: dict[str, list[str]] = {task.id: [] for task in plan.tasks}
+        for task in plan.tasks:
+            for dep in task.depends_on:
+                dependents[dep].append(task.id)
+        ready = sorted(
+            (t for t in plan.tasks if indegree[t.id] == 0),
+            key=lambda t: index[t.id],
+        )
+        ordered: list[PlanTask] = []
+        by_id = {task.id: task for task in plan.tasks}
+        while ready:
+            current = ready.pop(0)
+            ordered.append(current)
+            for nxt in dependents[current.id]:
+                indegree[nxt] -= 1
+                if indegree[nxt] == 0:
+                    ready.append(by_id[nxt])
+            ready.sort(key=lambda t: index[t.id])
+        # _validate already rejects cycles; fall back to plan order rather
+        # than silently dropping a task from compensation.
+        return ordered if len(ordered) == len(plan.tasks) else list(plan.tasks)
+
     def _compensate(self, plan: Plan, root: DelegationGrant) -> None:
-        """Compensate succeeded reversible tasks in reverse dependency order."""
-        order = {task.id: index for index, task in enumerate(plan.tasks)}
+        """Saga compensation (P9.3): reverse dependency order, via gateway.
+
+        Each compensation is a fresh governed call -- its own narrowed
+        child grant, policy check, and approval -- never a direct handler
+        invocation, so undoing an effect cannot bypass the rules that
+        governed doing it.  A failed compensation is recorded and the
+        remaining compensations still run.
+        """
         succeeded = [
             task
-            for task in plan.tasks
+            for task in self._topological_order(plan)
             if self._state(plan, task).status == "succeeded" and task.compensation
         ]
-        for task in sorted(succeeded, key=lambda t: order[t.id], reverse=True):
+        for position, task in enumerate(reversed(succeeded)):
             state = self._state(plan, task)
             comp = task.compensation or {}
             component_id = str(comp.get("component_id", ""))
@@ -1025,9 +1278,7 @@ class Orchestrator:
             spec = self.catalog.specs.get(f"{component_id}:{operation_id}")
             if spec is None:
                 continue
-            results = {
-                t.id: (self._state(plan, t).result or {}) for t in plan.tasks
-            }
+            results = self._results_snapshot(plan, include_compensated=True)
             budget_error = self._check_budget(plan, spec)
             if budget_error:
                 state.error = scrub_text(f"compensation budget_exceeded: {budget_error}")
@@ -1048,6 +1299,19 @@ class Orchestrator:
             state.status = "compensated"
             state.result = {**(state.result or {}), "compensation": redact(result)}
             self._save_state(state)
+            audit = getattr(self.gateway, "audit", None)
+            if audit is not None:
+                audit.append(
+                    "orchestrator.compensation",
+                    actor=self.actor.id,
+                    subject=spec.operation_key,
+                    payload={
+                        "plan_id": plan.id,
+                        "task_id": task.id,
+                        "reverse_order_position": position,
+                        "resource": str(comp.get("resource", task.resource)),
+                    },
+                )
 
     # -- workflow adapter ---------------------------------------------------
     def workflow_handler(self, subplan: Plan) -> Callable[[dict[str, Any]], dict[str, Any]]:

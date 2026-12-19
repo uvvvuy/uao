@@ -299,10 +299,13 @@ def _pattern_is_safe(pattern: Any) -> bool:
     # (.*)*, ([a-z]+)+, (a|aa)+.  Separator-bounded groups such as
     # ([a-z0-9-]+\.)* / (\.[a-z][a-z0-9_]*)+ and bounded repeats
     # {1,7} are allowed (the UAO contracts use them).
-    for match in re.finditer(r"\(([^()]*)\)([+*])", pattern):
+    for match in re.finditer(r"\(([^()]*)\)([+*?]|\{\d+(?:,\d*)?\})", pattern):
         inner = match.group(1)
         without_classes = re.sub(r"\[[^\]]*\]", "C", inner)
-        if re.search(r"[+*]", without_classes) and not (
+        # Any inner quantifier (+, *, ?, {m,n}) under an outer quantifier
+        # is nested quantification: (a{1,10}){1,10}, (a?){n}, (a+){n}.
+        outer = match.group(2)
+        if outer != "?" and re.search(r"[+*?]|\{\d+(?:,\d*)?\}", without_classes) and not (
             inner.startswith("\\.") or inner.endswith("\\.")
         ):
             return False

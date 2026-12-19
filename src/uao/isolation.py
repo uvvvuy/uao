@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from .canonical import scrub_text
-from .errors import IsolationError, ValidationError
+from .errors import UnknownOutcomeError, IsolationError, ValidationError
 
 
 @dataclass(frozen=True)
@@ -334,6 +334,7 @@ class SafeHttpClient:
         for address in addresses:
             raw_sock: socket.socket | None = None
             sock: socket.socket | None = None
+            sent = False
             try:
                 raw_sock = socket.create_connection((address, port), timeout=remaining())
                 sock = raw_sock
@@ -343,6 +344,7 @@ class SafeHttpClient:
                         raw_sock, server_hostname=parsed.hostname
                     )
                 sock.settimeout(remaining())
+                sent = True  # first byte may leave from here (H4)
                 sock.sendall(request_bytes)
                 buffer = bytearray()
                 def recv_more() -> bool:
@@ -440,9 +442,17 @@ class SafeHttpClient:
                 if not isinstance(result, dict):
                     result = {"value": result}
                 return status, result, response_headers
-            except IsolationError:
+            except IsolationError as exc:
+                if sent and ("deadline" in str(exc) or "truncated" in str(exc)):
+                    raise UnknownOutcomeError(
+                        "HTTP outcome unknown after request was sent: " + str(exc)
+                    ) from None
                 raise
             except (OSError, ssl.SSLError, ValueError) as exc:
+                if sent:
+                    raise UnknownOutcomeError(
+                        "HTTP outcome unknown after request was sent"
+                    ) from None
                 if time.monotonic() >= deadline:
                     raise IsolationError("HTTP total deadline exceeded") from exc
                 last_error = exc

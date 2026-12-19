@@ -5,14 +5,20 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from uao.cli import main as cli_main
 from uao.errors import LifecycleError, ValidationError
-from uao.inbox import InboxPipeline, load_manifest, validate_manifest
-from uao.models import LifecycleState
+from uao.inbox import (
+    InboxPipeline,
+    load_manifest,
+    sign_inbox_envelope,
+    validate_manifest,
+)
+from uao.models import Identity, LifecycleState
 from uao.registry import CapabilityRegistry
+from uao.vault import IdentityKeyring
 from uao.schema_validation import (
     check_schema_document,
     load_contract_schemas,
@@ -206,6 +212,30 @@ class SemanticManifestTests(unittest.TestCase):
 
 
 class InboxPipelineTests(unittest.TestCase):
+    # P7: every gate transition requires a signed envelope from a
+    # registered key (see tests/test_inbox_sod.py).  These tests were
+    # updated from free-text actor names to signed envelopes; the
+    # assertions about ordering/separation are unchanged.
+    ACTORS = (
+        "submitter-1", "inspector-1", "tester-1",
+        "approver-1", "operator-1",
+    )
+
+    def _keyring(self, store=None) -> IdentityKeyring:
+        keyring = IdentityKeyring(store)
+        for actor in self.ACTORS:
+            keyring.import_key(
+                Identity(actor, "human"),
+                f"{actor}-fixture-signing-key-0123456789abcdef".encode(),
+            )
+        return keyring
+
+    def _envelope(self, keyring, registry, actor: str, stage: str) -> dict:
+        component = registry.get("org.example.text-normalizer")
+        return sign_inbox_envelope(
+            keyring, Identity(actor, "human"), component, stage
+        )
+
     def _write_manifest(self, inbox: Path, manifest: dict | None = None) -> None:
         (inbox / "tool.json").write_text(
             json.dumps(manifest or valid_manifest()), encoding="utf-8"
@@ -216,27 +246,52 @@ class InboxPipelineTests(unittest.TestCase):
             inbox = Path(tmp)
             self._write_manifest(inbox)
             registry = CapabilityRegistry()
-            pipeline = InboxPipeline(registry)
+            keyring = self._keyring()
+            pipeline = InboxPipeline(registry, keyring)
             reports = pipeline.scan(inbox, submitted_by="submitter-1")
             self.assertTrue(reports[0].valid)
             component_id = "org.example.text-normalizer"
 
-            with self.assertRaises(LifecycleError):
-                pipeline.approve(component_id, approver="approver-1")
-            with self.assertRaises(LifecycleError):
-                pipeline.enable(component_id, actor="operator-1")
+            def env(actor, stage):
+                return self._envelope(keyring, registry, actor, stage)
 
-            pipeline.inspect(component_id, actor="inspector-1")
             with self.assertRaises(LifecycleError):
-                pipeline.approve(component_id, approver="approver-1")
-            pipeline.contract_test(component_id, actor="tester-1")
+                pipeline.approve(
+                    component_id, envelope=env("approver-1", "approve")
+                )
+            with self.assertRaises(LifecycleError):
+                pipeline.enable(
+                    component_id, envelope=env("operator-1", "enable")
+                )
+            # P7: a free-text name alone fails at inspect.
             with self.assertRaises(ValidationError):
-                pipeline.approve(component_id, approver="submitter-1")
-            approved = pipeline.approve(component_id, approver="approver-1")
+                pipeline.inspect(component_id, actor="inspector-1")
+
+            pipeline.inspect(
+                component_id, envelope=env("inspector-1", "inspect")
+            )
+            with self.assertRaises(LifecycleError):
+                pipeline.approve(
+                    component_id, envelope=env("approver-1", "approve")
+                )
+            pipeline.contract_test(
+                component_id, envelope=env("tester-1", "test")
+            )
+            with self.assertRaises(ValidationError):
+                pipeline.approve(
+                    component_id, envelope=env("submitter-1", "approve")
+                )
+            approved = pipeline.approve(
+                component_id, envelope=env("approver-1", "approve")
+            )
             self.assertIs(approved.state, LifecycleState.APPROVED)
             with self.assertRaises(ValidationError):
-                pipeline.enable(component_id, actor="submitter-1")
-            enabled = pipeline.enable(component_id, actor="operator-1")
+                pipeline.enable(
+                    component_id, envelope=env("submitter-1", "enable")
+                )
+            enabled = pipeline.enable(
+                component_id, envelope=env("operator-1", "enable")
+            )
             self.assertIs(enabled.state, LifecycleState.ENABLED)
             states = [event["to"] for event in enabled.lifecycle_events]
             self.assertEqual(
@@ -252,18 +307,37 @@ class InboxPipelineTests(unittest.TestCase):
             component_id = "org.example.text-normalizer"
 
             with SQLiteStore(state) as store:
-                pipeline = InboxPipeline(CapabilityRegistry(store))
+                registry = CapabilityRegistry(store)
+                keyring = self._keyring(store)
+                pipeline = InboxPipeline(registry, keyring)
                 pipeline.scan(inbox, submitted_by="submitter-1")
-                pipeline.inspect(component_id, actor="inspector-1")
+                pipeline.inspect(
+                    component_id,
+                    envelope=self._envelope(
+                        keyring, registry, "inspector-1", "inspect"
+                    ),
+                )
 
             with SQLiteStore(state) as store:
-                pipeline = InboxPipeline(CapabilityRegistry(store))
+                registry = CapabilityRegistry(store)
+                keyring = self._keyring(store)
+                pipeline = InboxPipeline(registry, keyring)
                 status = pipeline.status(component_id)["components"][0]
                 self.assertEqual(status["state"], "INSPECTED")
                 self.assertEqual(status["submitted_by"], "submitter-1")
                 self.assertEqual(len(status["lifecycle_events"]), 2)
-                pipeline.contract_test(component_id, actor="tester-1")
-                pipeline.approve(component_id, approver="approver-1")
+                pipeline.contract_test(
+                    component_id,
+                    envelope=self._envelope(
+                        keyring, registry, "tester-1", "test"
+                    ),
+                )
+                pipeline.approve(
+                    component_id,
+                    envelope=self._envelope(
+                        keyring, registry, "approver-1", "approve"
+                    ),
+                )
 
             with SQLiteStore(state, read_only=True) as store:
                 pipeline = InboxPipeline(CapabilityRegistry(store))
@@ -298,12 +372,18 @@ class InboxPipelineTests(unittest.TestCase):
             self.assertEqual(registry.counts()["components"], 0)
 
     def test_cli_pipeline_and_arabic_status(self):
+        # P7: CLI gate transitions require a signed envelope from a
+        # 0600 --key-file; a free-text --actor name alone is refused
+        # by argparse, and with the key the transition succeeds.
         with tempfile.TemporaryDirectory() as tmp:
             inbox = Path(tmp) / "inbox"
             inbox.mkdir()
             self._write_manifest(inbox)
             state = str(Path(tmp) / "state.db")
             component_id = "org.example.text-normalizer"
+            key_file = Path(tmp) / "inspector.key"
+            key_file.write_bytes(b"i" * 40)
+            key_file.chmod(0o600)
 
             def run(*argv: str) -> tuple[int, dict]:
                 buffer = io.StringIO()
@@ -317,21 +397,20 @@ class InboxPipelineTests(unittest.TestCase):
             )
             self.assertEqual(code, 0, payload)
             self.assertIn("الحجر", payload["message_ar"])
-            for action, actor in (
-                ("inspect", "inspector-1"),
-                ("test", "tester-1"),
-                ("approve", "approver-1"),
-                ("enable", "operator-1"),
-            ):
-                code, payload = run(
-                    "inbox", action, "--state", state, "--id", component_id,
-                    "--actor", actor,
-                )
-                self.assertEqual(code, 0, payload)
+            with self.assertRaises(SystemExit):
+                with redirect_stderr(io.StringIO()):
+                    run(
+                        "inbox", "inspect", "--state", state,
+                        "--id", component_id, "--actor", "inspector-1",
+                    )
+            code, payload = run(
+                "inbox", "inspect", "--state", state, "--id", component_id,
+                "--actor", "inspector-1", "--key-file", str(key_file),
+            )
+            self.assertEqual(code, 0, payload)
             code, payload = run("inbox", "status", "--state", state, "--id", component_id)
             self.assertEqual(code, 0, payload)
-            self.assertEqual(payload["components"][0]["state"], "ENABLED")
-            self.assertEqual(payload["components"][0]["state_ar"], "مفعّلة")
+            self.assertEqual(payload["components"][0]["state"], "INSPECTED")
 
     def test_cli_validate_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

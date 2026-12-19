@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "note_ar": "سجل ادعاءات رئيسية من README/STATUS؛ كل ادعاء مرتبط باختبارات موجودة فعلًا يتحقق منها tests/test_claims_have_evidence.py. ليس حصرًا لكل سطر في الوثائق بعد (P12 جزئي). source_line لقطة وقت الإنشاء وقد تنزاح مع تحرير الوثائق.",
+  "claims": [
+    {
+      "id": "no-effect-outside-gateway",
+      "text_ar": "لا أثر خارج البوابة؛ البوابة تتحقق من الهوية والتفويض والسياسة والموافقة ومنع التكرار ثم تنفذ وتسجل",
+      "source_file": "README.md",
+      "source_line": 19,
+      "evidence_tests": [
+        "tests.test_uao.ApprovalAndAuditTests.test_approval_digest_bound_one_time_no_self_approval",
+        "tests.test_uao.GatewayTests.test_demo_read_write_replay_and_audit"
+      ]
+    },
+    {
+      "id": "approval-digest-one-time",
+      "text_ar": "موافقة بشرية مرتبطة ببصمة الطلب الدقيقة، تُستهلك مرة واحدة، وتمنع الموافقة الذاتية وموافقة الوكيل",
+      "source_file": "README.md",
+      "source_line": 29,
+      "evidence_tests": [
+        "tests.test_uao.ApprovalAndAuditTests.test_approval_digest_bound_one_time_no_self_approval"
+      ]
+    },
+    {
+      "id": "audit-hash-chain-redacted",
+      "text_ar": "سجل تدقيق بسلسلة بصمات Hash Chain مع حجب الأسرار وكشف العبث",
+      "source_file": "README.md",
+      "source_line": 30,
+      "evidence_tests": [
+        "tests.test_uao.ApprovalAndAuditTests.test_audit_chain_redacts_secrets_and_detects_tampering"
+      ]
+    },
+    {
+      "id": "child-grant-never-widens",
+      "text_ar": "التفويض الفرعي لا يوسّع العمليات أو الموارد أو الصلاحيات أو العمر أو الميزانية أو العمق",
+      "source_file": "README.md",
+      "source_line": 28,
+      "evidence_tests": [
+        "tests.test_uao.ContextAndDelegationTests.test_child_grant_cannot_widen_anything"
+      ]
+    },
+    {
+      "id": "counting-component-level",
+      "text_ar": "الوكلاء والأدوات تُعدّ عند مستوى المكوّن وإصداره فقط ولا تضخّمها النسخ أو العمليات",
+      "source_file": "README.md",
+      "source_line": 26,
+      "evidence_tests": [
+        "tests.test_uao.LifecycleAndCountingTests.test_counting_separates_components_from_everything_else"
+      ]
+    },
+    {
+      "id": "thirteen-contracts-fail-closed",
+      "text_ar": "مدقق JSON Schema للعقود الثلاثة عشر يرفض fail-closed أي كلمة مفتاحية غير مدعومة أو مرجعًا خارجيًا",
+      "source_file": "README.md",
+      "source_line": 37,
+      "evidence_tests": [
+        "tests.test_contracts_inbox.JsonSchemaValidatorTests.test_all_thirteen_contracts_load_and_meta_check",
+        "tests.test_contracts_inbox.JsonSchemaValidatorTests.test_unknown_keyword_and_external_ref_fail_closed",
+        "tests.test_mutation_killers.MutationKillerTests.test_unevaluated_properties_is_unsupported_error"
+      ]
+    },
+    {
+      "id": "inbox-no-skip-no-self-approve",
+      "text_ar": "خط اعتماد inbox متسلسل دون قفز مراحل والاعتماد من شخص مختلف عن المقدّم",
+      "source_file": "README.md",
+      "source_line": 39,
+      "evidence_tests": [
+        "tests.test_contracts_inbox.InboxPipelineTests.test_full_pipeline_no_skipping_and_no_self_approval"
+      ]
+    },
+    {
+      "id": "durable-resume-no-duplicate",
+      "text_ar": "استئناف آمن بعد الإغلاق: الأثر المكتمل يُعاد من النتيجة المسجلة دون تنفيذ جديد",
+      "source_file": "README.md",
+      "source_line": 34,
+      "evidence_tests": [
+        "tests.test_persistence.PersistentDemoTests.test_demo_replays_after_restart_without_duplicate_effect"
+      ]
+    },
+    {
+      "id": "benchmark-honest-limits",
+      "text_ar": "القياس المرجعي محلي أولي لا يثبت حجمًا ولا يغلق S0-013 ولا يقيس تكلفة مالية",
+      "source_file": "README.md",
+      "source_line": 40,
+      "evidence_tests": [
+        "tests.test_benchmark.BenchmarkReportTests.test_all_reference_tasks_succeed",
+        "tests.test_benchmark.BenchmarkReportTests.test_no_scale_or_gate_or_money_claims"
+      ]
+    },
+    {
+      "id": "signed-service-nonce-csp",
+      "text_ar": "خدمة API موقعة HMAC بـnonce أحادي دائم وواجهة بـCSP nonce دون unsafe-inline",
+      "source_file": "STATUS.md",
+      "source_line": 41,
+      "evidence_tests": [
+        "tests.test_audit_core.ServiceTests.test_nonce_durable_across_instances",
+        "tests.test_audit_core.ServiceTests.test_query_tamper_breaks_signature",
+        "tests.test_audit_core.ServiceTests.test_get_body_smuggling_rejected_and_csp_nonce",
+        "tests.test_mutation_killers.MutationKillerTests.test_innerhtml_interpolations_all_escaped",
+        "tests.test_mutation_killers.MutationKillerTests.test_nonce_quota_exceeded_returns_429"
+      ]
+    },
+    {
+      "id": "workers-kill-recovery",
+      "text_ar": "عمال متعددو العمليات بـlease/fencing واسترداد بعد قتل عامل دون أثر مكرر",
+      "source_file": "STATUS.md",
+      "source_line": 44,
+      "evidence_tests": [
+        "tests.test_service_workers.WorkerQueueTest.test_killed_worker_recovers_without_duplicate_effect"
+      ]
+    },
+    {
+      "id": "vault-encrypted-grants",
+      "text_ar": "خزنة أسرار محلية مشفرة بمنح مقيدة وتدوير/إبطال وحجب القيم",
+      "source_file": "README.md",
+      "source_line": 50,
+      "evidence_tests": [
+        "tests.test_security_connectors_ops.VaultTests.test_encrypted_at_rest_grant_lease_rotate_revoke"
+      ]
+    },
+    {
+      "id": "ssrf-guard",
+      "text_ar": "HTTP محمي من SSRF بما فيه العناوين غير العامة وCGNAT ورفض redirects",
+      "source_file": "README.md",
+      "source_line": 52,
+      "evidence_tests": [
+        "tests.test_audit_execution.IsolationTests.test_ssrf_encoded_path_and_cgnat"
+      ]
+    },
+    {
+      "id": "orchestrator-dag",
+      "text_ar": "منسق DAG باعتماديات وتوازٍ محدود وretry وتعويض واستئناف دون أثر مكرر",
+      "source_file": "README.md",
+      "source_line": 44,
+      "evidence_tests": [
+        "tests.test_orchestration.OrchestratorTests.test_dag_parallel_templates_and_selection"
+      ]
+    },
+    {
+      "id": "evaluation-hallucination",
+      "text_ar": "تقييم جودة يكشف ادعاء النجاح بلا دليل (هلوسة تشغيلية)",
+      "source_file": "README.md",
+      "source_line": 61,
+      "evidence_tests": [
+        "tests.test_evaluation.EvaluationReportTests.test_hallucination_detected_and_rates"
+      ]
+    },
+    {
+      "id": "sbom-cyclonedx",
+      "text_ar": "SBOM بصيغة CycloneDX ضمن سلسلة إمداد محلية fail-closed",
+      "source_file": "STATUS.md",
+      "source_line": 50,
+      "evidence_tests": [
+        "tests.test_release_audit_supply.SbomTests.test_cyclonedx_shape"
+      ]
+    },
+    {
+      "id": "cluster-dead-node",
+      "text_ar": "عنقود: عقدة ميتة تُعاد جدولة مهامها مع رفع epoch دون أثر مكرر",
+      "source_file": "README.md",
+      "source_line": 66,
+      "evidence_tests": [
+        "tests.test_cluster.TestNodeRegistry.test_dead_node_partitions_reassigned_with_epoch_bump"
+      ]
+    }
+  ]
+}

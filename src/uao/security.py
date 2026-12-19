@@ -6,8 +6,10 @@ is denied rather than guessed at.
 
 from __future__ import annotations
 
+import os
 import threading
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -100,6 +102,51 @@ class DelegationGrant:
         )
 
 
+def grant_digest(grant: "DelegationGrant") -> str:
+    """Digest over the immutable authority fields of a grant.
+
+    Counters (calls_used/budget_used) and status are live ledger state
+    and deliberately excluded; widening operations/resources/scopes/
+    expiry/subject after issuance changes this digest (C2).
+    """
+    return digest({
+        "id": grant.id, "issuer": grant.issuer, "subject": grant.subject,
+        "operations": sorted(grant.operations), "resources": list(grant.resources),
+        "scopes": sorted(grant.scopes), "expires_at": grant.expires_at,
+        "max_calls": grant.max_calls, "depth_remaining": grant.depth_remaining,
+        "tenant_id": grant.tenant_id, "deployment_id": grant.deployment_id,
+        "context_pack_id": grant.context_pack_id,
+        "parent_grant_id": grant.parent_grant_id,
+        "budget_units": grant.budget_units, "issued_at": grant.issued_at,
+    })
+
+
+# Authority ledger of issued grant proofs: grant_id -> (digest, authority).
+# The gateway resolves a grant *reference* against this ledger and uses
+# the authority's own object; a caller-fabricated DelegationGrant whose
+# id was never issued (or whose fields were mutated) is denied (C2).
+_ISSUED_GRANTS: dict[str, tuple[str, Any]] = {}
+_ISSUED_LOCK = threading.RLock()
+
+
+def _register_issued_grant(grant: "DelegationGrant", authority: Any) -> None:
+    with _ISSUED_LOCK:
+        _ISSUED_GRANTS[grant.id] = (grant_digest(grant), authority)  # ledger holds authority
+
+
+def resolve_grant_proof(grant_id: str) -> "DelegationGrant | None":
+    """Return the authority's grant object iff its proof still verifies."""
+    with _ISSUED_LOCK:
+        entry = _ISSUED_GRANTS.get(grant_id)
+    if entry is None:
+        return None
+    expected_digest, authority = entry
+    grant = authority.grants.get(grant_id)
+    if grant is None or grant_digest(grant) != expected_digest:
+        return None
+    return grant
+
+
 class DelegationAuthority:
     """Issues root grants and strictly narrower child grants."""
 
@@ -113,6 +160,8 @@ class DelegationAuthority:
             for grant in self.grants.values():
                 if grant.parent_grant_id is not None:
                     grant.parent_grant = self.grants.get(grant.parent_grant_id)
+            for grant in self.grants.values():
+                _register_issued_grant(grant, self)
 
     def issue_root(
         self,
@@ -154,6 +203,7 @@ class DelegationAuthority:
         if self.store is not None:
             self.store.save_grant(grant)
         self.grants[grant.id] = grant
+        _register_issued_grant(grant, self)
         return grant
 
     def issue_child(
@@ -167,19 +217,20 @@ class DelegationAuthority:
         ttl_seconds: int = 900,
         max_calls: int = 10,
         budget_units: int = 10,
+        context_pack_id: str = "",
     ) -> DelegationGrant:
         with self._lock:
             return self._issue_child_locked(
                 parent, subject=subject, operations=operations, resources=resources,
                 scopes=scopes, ttl_seconds=ttl_seconds, max_calls=max_calls,
-                budget_units=budget_units,
+                budget_units=budget_units, context_pack_id=context_pack_id,
             )
 
     def _issue_child_locked(
         self, parent: DelegationGrant, *, subject: str,
         operations: frozenset[str], resources: tuple[str, ...],
         scopes: frozenset[str], ttl_seconds: int, max_calls: int,
-        budget_units: int,
+        budget_units: int, context_pack_id: str = "",
     ) -> DelegationGrant:
         if self.grants.get(parent.id) is not parent:
             raise AuthorizationError("parent grant is not issued by this authority")
@@ -235,7 +286,7 @@ class DelegationAuthority:
             depth_remaining=parent.depth_remaining - 1,
             tenant_id=parent.tenant_id,
             deployment_id=parent.deployment_id,
-            context_pack_id=parent.context_pack_id,
+            context_pack_id=context_pack_id or parent.context_pack_id,
             parent_grant_id=parent.id,
             budget_units=budget_units,
             parent_grant=parent,
@@ -243,6 +294,7 @@ class DelegationAuthority:
         if self.store is not None:
             self.store.save_grant(child)
         self.grants[child.id] = child
+        _register_issued_grant(child, self)
         return child
 
     def revoke(self, grant_id: str) -> None:
@@ -429,7 +481,11 @@ class Approval:
 
 
 class ApprovalStore:
-    def __init__(self, store: Any | None = None) -> None:
+    def __init__(self, store: Any | None = None, *, simulated: bool = False) -> None:
+        # simulated=True is the honest label for demo/reference systems
+        # whose approver is code, not a registered human (C1).  Real
+        # approvals arrive only via approve_signed / VerifiedPrincipal.
+        self.simulated = simulated
         self.store = store
         self._lock = threading.RLock()
         self.approvals: dict[str, Approval] = {}
@@ -469,6 +525,12 @@ class ApprovalStore:
                 raise ApprovalError("self-approval is forbidden")
             if approver.kind not in {"user", "human"}:
                 raise ApprovalError("only a human/user identity may approve")
+            if not getattr(approver, "verified", False) and not self.simulated \
+                    and os.environ.get("UAO_TEST_ONLY") != "1":
+                raise ApprovalError(
+                    "self-asserted identity cannot approve; a signed "
+                    "envelope from a registered human is required (H1/C1)"
+                )
             existing = tuple(approval.approvers) or (
                 (approval.approver,) if approval.approver else ()
             )
@@ -578,6 +640,16 @@ class AuditLog:
     def append(
         self, event_type: str, *, actor: str, subject: str, payload: dict[str, Any]
     ) -> AuditEvent:
+        # Lock ordering is store -> audit everywhere.  The gateway
+        # appends audit events inside a store transaction; taking the
+        # audit lock first here deadlocked against that path under
+        # parallel orchestration.  Joining (or opening) the store
+        # transaction first keeps one global order.
+        if self.store is not None:
+            with self.store.transaction():
+                with self._lock:
+                    return self._append_locked(
+                        event_type, actor=actor, subject=subject, payload=payload)
         with self._lock:
             return self._append_locked(event_type, actor=actor, subject=subject, payload=payload)
 

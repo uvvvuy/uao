@@ -1,0 +1,121 @@
+{
+  "description": "Language/embedding models: read effect plus cost. Output is untrusted data, never instructions and never authority; quotas bound spend.",
+  "digest": "sha256:aa4b632517c7fd9aa8cff4f6c13ee32618bb1562a00ae62faed0b3a939a71dbd",
+  "operations": [
+    {
+      "approval_mode": "none",
+      "capability": "model.text.complete",
+      "component_id": "model.llm",
+      "component_kind": "model",
+      "cost_model": {
+        "price_per_unit": 3,
+        "provider": "model-provider",
+        "unit": "ktoken"
+      },
+      "effect_class": "read",
+      "evidence_type": "provider_response",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "prompt": {
+            "maxLength": 200000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Complete text",
+      "operation_id": "complete_text",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "quality": 0.85,
+      "required_scopes": [
+        "model:call"
+      ],
+      "resource_template": "models/{model_id}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "none",
+      "capability": "model.text.embed",
+      "component_id": "model.llm",
+      "component_kind": "model",
+      "cost_model": {
+        "price_per_unit": 1,
+        "provider": "model-provider",
+        "unit": "ktoken"
+      },
+      "effect_class": "read",
+      "evidence_type": "provider_response",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 100000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Embed text",
+      "operation_id": "embed_text",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "dimensions": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dimensions"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "model:call"
+      ],
+      "resource_template": "models/{model_id}",
+      "reversibility": "none"
+    }
+  ],
+  "pack_id": "model",
+  "principals": [
+    {
+      "id": "model-provider",
+      "kind": "model",
+      "name": "Model provider account"
+    }
+  ],
+  "title": "Model provider",
+  "version": "1.0.0"
+}

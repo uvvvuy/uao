@@ -1,0 +1,102 @@
+{
+  "kind": "uao-separation-of-duties",
+  "note_ar": "مصفوفة فصل الواجبات لخط inbox: كل انتقال بظرف موقّع من مفتاح مسجّل، لا باسم حر. هذه البيانات تستطيع التشديد فقط؛ الأرضية الأمنية (توقيع إلزامي، معتمِد بشري، اختلاف عن المقدّم والمفتّش، معتمدان للخطورة العالية) مفروضة في الكود ولا تُضعفها هذه المصفوفة.",
+  "stages": {
+    "approve": {
+      "allowed_kinds": [
+        "human",
+        "user"
+      ],
+      "high_risk": {
+        "approvers_required": 2,
+        "distinct_approvers": true,
+        "risk_classes": [
+          "high",
+          "critical"
+        ]
+      },
+      "human_required": true,
+      "must_differ_from": [
+        "submitter",
+        "owner",
+        "component",
+        "inspector"
+      ],
+      "purpose": "inbox_approve",
+      "role": "approver",
+      "signed_envelope": true
+    },
+    "enable": {
+      "allowed_kinds": [
+        "user",
+        "human",
+        "system"
+      ],
+      "high_risk": {
+        "must_differ_from": [
+          "submitter",
+          "owner",
+          "component",
+          "approvers"
+        ],
+        "risk_classes": [
+          "high",
+          "critical"
+        ]
+      },
+      "may_equal": [
+        "approver"
+      ],
+      "must_differ_from": [
+        "submitter"
+      ],
+      "purpose": "inbox_enable",
+      "role": "operator",
+      "signed_envelope": true
+    },
+    "inspect": {
+      "allowed_kinds": [
+        "user",
+        "human",
+        "system"
+      ],
+      "must_differ_from": [
+        "submitter",
+        "owner",
+        "component"
+      ],
+      "purpose": "inbox_inspect",
+      "role": "inspector",
+      "signed_envelope": true
+    },
+    "reject": {
+      "allowed_kinds": [
+        "user",
+        "human",
+        "system"
+      ],
+      "must_differ_from": [
+        "component"
+      ],
+      "purpose": "inbox_reject",
+      "role": "rejecter",
+      "signed_envelope": true
+    },
+    "test": {
+      "allowed_kinds": [
+        "user",
+        "human",
+        "system"
+      ],
+      "must_differ_from": [
+        "submitter",
+        "owner",
+        "component"
+      ],
+      "purpose": "inbox_test",
+      "role": "tester",
+      "signed_envelope": true
+    }
+  },
+  "version": 1
+}

@@ -49,13 +49,23 @@ def make_component(cid="tool.x", kind=ComponentKind.TOOL, version="1.0.0"):
     )
 
 
+
+def _attest(case_id, resolution):
+    from uao.gateway import Evidence
+    from uao.kernel.principals import PrincipalRegistry
+    registry = PrincipalRegistry()
+    registry.register(Identity(id="operator", kind="human"), controller="operator")
+    envelope = registry.sign("operator", purpose="reconcile",
+                             payload={"case_id": case_id, "resolution": resolution})
+    return Evidence(kind="human_attestation", ref="signed", envelope=envelope), registry
+
 class LifecycleAndCountingTests(unittest.TestCase):
     def test_lifecycle_chain_and_no_jumps(self):
         component = make_component()
         with self.assertRaises(LifecycleError):
-            component.transition(LifecycleState.ENABLED, actor="test")
+            component.transition(LifecycleState.ENABLED, actor="simulated-test")
         with self.assertRaises(LifecycleError):
-            component.transition(LifecycleState.INSPECTED, actor="test")
+            component.transition(LifecycleState.INSPECTED, actor="simulated-test")
         for state in (
             LifecycleState.QUARANTINED,
             LifecycleState.INSPECTED,
@@ -63,7 +73,7 @@ class LifecycleAndCountingTests(unittest.TestCase):
             LifecycleState.APPROVED,
             LifecycleState.ENABLED,
         ):
-            component.transition(state, actor="test")
+            component.transition(state, actor="simulated-test")
         self.assertIs(component.state, LifecycleState.ENABLED)
         self.assertEqual(len(component.history), 5)
 
@@ -166,7 +176,7 @@ class ContextAndDelegationTests(unittest.TestCase):
 
 class ApprovalAndAuditTests(unittest.TestCase):
     def test_approval_digest_bound_one_time_no_self_approval(self):
-        store = ApprovalStore()
+        store = ApprovalStore(simulated=True)
         approval = store.request(action_digest="sha256:abc", requested_by="agent-1", summary="x")
         with self.assertRaises(ApprovalError):
             store.approve(approval.id, approver=Identity("agent-1", "human"))
@@ -231,7 +241,7 @@ class GatewayTests(unittest.TestCase):
                 grant=system.write_grant,
                 component_id="uao.notes-writer",
                 operation_id="write_note",
-                arguments={"text": "nope"},
+                arguments={"text": "nope", "note_id": "new"},
                 resource="notes/new",
                 idempotency_key="k-no-approval",
             )
@@ -251,7 +261,7 @@ class GatewayTests(unittest.TestCase):
                 grant=system.write_grant,
                 component_id="uao.notes-writer",
                 operation_id="write_note",
-                arguments={"text": "second"},
+                arguments={"text": "second", "note_id": "new"},
                 resource="notes/new",
                 idempotency_key="k2",
                 approval_id="approval-does-not-exist",
@@ -283,7 +293,7 @@ class GatewayTests(unittest.TestCase):
                 idempotency_key="k-unknown",
             )
         reader = system.registry.get("uao.notes-reader")
-        reader.transition(LifecycleState.DISABLED, actor="test")
+        reader.transition(LifecycleState.DISABLED, actor="simulated-test")
         with self.assertRaises(PolicyDenied):
             DemoAgent(system).read_welcome()
 
@@ -310,11 +320,10 @@ class GatewayTests(unittest.TestCase):
         arguments = {"note_id": note_id}
         resource = f"notes/{note_id}"
         component = system.registry.get("uao.notes-writer")
-        action_digest = system.gateway.compute_action_digest(
+        action_digest = system.gateway.action_digest_for(
             actor=system.agent,
             context=system.write_shell.context,
             component_id="uao.notes-writer",
-            component_version=component.version,
             operation_id="rollback_note",
             resource=resource,
             arguments=arguments,
@@ -358,8 +367,8 @@ class UnknownOutcomeTests(unittest.TestCase):
             ),
         )
         registry.register(tool)
-        registry.promote_to_enabled("tool.flaky", actor="test")
-        gateway = ToolGateway(registry)
+        registry.promote_to_enabled("tool.flaky", actor="simulated-test")
+        gateway = ToolGateway(registry, approvals=ApprovalStore(simulated=True))
         calls = {"count": 0}
 
         def handler(arguments):
@@ -386,11 +395,10 @@ class UnknownOutcomeTests(unittest.TestCase):
         return registry, gateway, owner, agent, context, grant, calls
 
     def _approved_execute(self, gateway, agent, context, grant, key="k-send"):
-        action_digest = gateway.compute_action_digest(
+        action_digest = gateway.action_digest_for(
             actor=agent,
             context=context,
             component_id="tool.flaky",
-            component_version="1.0.0",
             operation_id="send",
             resource="external/message",
             arguments={"body": "hi"},
@@ -427,11 +435,10 @@ class UnknownOutcomeTests(unittest.TestCase):
             gateway.reconcile(
                 case.id, resolution="succeeded", evidence_ref="", resolver=Identity("op", "human")
             )
+        evidence, principals = _attest(case.id, "succeeded")
         gateway.reconcile(
-            case.id,
-            resolution="succeeded",
-            evidence_ref="provider-receipt-123",
-            resolver=Identity("operator", "human"),
+            case.id, resolution="succeeded", evidence=evidence,
+            principal_registry=principals,
             confirmed_result={"delivered": True},
         )
         replay = self._approved_execute(gateway, agent, context, grant)

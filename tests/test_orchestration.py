@@ -30,7 +30,7 @@ from uao.storage import SQLiteStore
 
 def make_system(store=None):
     registry = CapabilityRegistry(store)
-    approvals = ApprovalStore(store)
+    approvals = ApprovalStore(store, simulated=True)
     audit = AuditLog(store)
     gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
     catalog = AdapterCatalog(registry, gateway, store=store)
@@ -46,7 +46,7 @@ def make_system(store=None):
         approver=Identity(id="approver", kind="human"),
         # Explicit external-approval simulation: approver identity alone
         # never self-approves.
-        approval_provider=lambda _op, _digest: Identity(id="approver", kind="human"),
+        approval_provider=lambda _op, _digest: Identity(id="approver", kind="human"), approval_mode="simulated",
         store=store,
     )
     return registry, gateway, catalog, orchestrator, audit
@@ -62,6 +62,16 @@ def spec(cid, capability, **kwargs):
         **kwargs,
     )
 
+
+
+def _attest(case_id, resolution):
+    from uao.gateway import Evidence
+    from uao.kernel.principals import PrincipalRegistry
+    registry = PrincipalRegistry()
+    registry.register(Identity(id="operator", kind="human"), controller="operator")
+    envelope = registry.sign("operator", purpose="reconcile",
+                             payload={"case_id": case_id, "resolution": resolution})
+    return Evidence(kind="human_attestation", ref="signed", envelope=envelope), registry
 
 class AdapterTests(unittest.TestCase):
     def test_subprocess_allowlist_no_shell_and_json(self):
@@ -214,9 +224,10 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(status["tasks"][0]["status"], "blocked_unknown")
         self.assertEqual(len(gateway.reconciliation_cases), 1)
         case = next(iter(gateway.reconciliation_cases.values()))
+        evidence, principals = _attest(case.id, "failed")
         gateway.reconcile(
-            case.id, resolution="failed", evidence_ref="evidence://check",
-            resolver=Identity(id="operator", kind="human"),
+            case.id, resolution="failed", evidence=evidence,
+            principal_registry=principals,
         )
         self.assertEqual(case.status, "resolved_failed")
 

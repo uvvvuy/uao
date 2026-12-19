@@ -44,6 +44,7 @@ _TEXT_SUFFIXES = {
 _TEXT_NAMES = {
     "license", "licence", "copying", "notice", "dockerfile", "makefile",
     "requirements.txt", "setup.py", "pyproject.toml", "package.json",
+    "go.mod",
     ".env", ".mcp.json", "mcp.json",
 }
 
@@ -289,22 +290,97 @@ class _Scanner:
 
 def _parse_requirement(line: str) -> tuple[str, str] | None:
     line = line.strip()
-    if not line or line.startswith(("#", "-")):
+    if not line or line.startswith("#"):
         return None
-    line = line.split(";", 1)[0].strip()
-    if "://" in line:  # direct URL: keep only the declared name, never the URL
+    # Inline comment (a '#' preceded by whitespace); URLs keep theirs.
+    line = re.split(r"\s+#", line, maxsplit=1)[0].strip()
+    if line.startswith("-"):
+        # Editable / VCS installs declare the name via #egg=; option
+        # lines (-r/-c/--index-url/--hash) name no component.  The
+        # included requirements file is scanned in its own right.
+        egg = re.search(r"#egg=([A-Za-z0-9_.-]+)", line)
+        if egg:
+            return egg.group(1), "editable"
+        return None
+    line = line.split(";", 1)[0].strip()  # environment marker
+    if "://" in line or " @ " in line:
+        # Direct reference: keep only the declared name, never the URL
+        # (it may carry credentials).
         name = line.split("@", 1)[0].strip()
-        return (name, "") if re.fullmatch(r"[A-Za-z0-9_.-]+", name) else None
+        return (name, "direct-reference") if re.fullmatch(
+            r"[A-Za-z0-9_.-]+", name
+        ) else None
     match = re.match(r"([A-Za-z0-9_.-]+)(\[[^\]]*\])?\s*(.*)$", line)
     if not match:
         return None
     return match.group(1), _redact(match.group(3).strip(), 80)
 
 
+def _requirement_lines(text: str) -> list[str]:
+    """Join backslash continuations (pip --hash blocks) into lines."""
+    lines: list[str] = []
+    pending = ""
+    for raw in text.splitlines():
+        stripped = raw.rstrip()
+        if stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+            continue
+        lines.append(pending + stripped)
+        pending = ""
+    if pending:
+        lines.append(pending)
+    return lines
+
+
+def _parse_go_mod(text: str) -> tuple[str, list[tuple[str, str, str]]]:
+    """Return (module, [(module_path, version, scope), ...]) from go.mod.
+
+    Textual only: ``require`` single lines and blocks; ``// indirect``
+    marks the indirect scope.  ``replace``/``exclude``/``retract`` name
+    no additional component and are ignored.
+    """
+    module = ""
+    requires: list[tuple[str, str, str]] = []
+    in_block = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if in_block:
+            if line.startswith(")"):
+                in_block = False
+                continue
+            entry = line
+        elif line.startswith("module "):
+            module = _redact(line.split(None, 1)[1].strip(), 200)
+            continue
+        elif line == "require (":
+            in_block = True
+            continue
+        elif line.startswith("require "):
+            entry = line[len("require "):].strip()
+        else:
+            continue
+        scope = "indirect" if "// indirect" in entry else "runtime"
+        entry = entry.split("//", 1)[0].strip()
+        parts = entry.split()
+        if len(parts) >= 2 and re.fullmatch(
+            r"[A-Za-z0-9_.\-/]+", parts[0]
+        ):
+            requires.append((parts[0], _redact(parts[1], 80), scope))
+    return module, requires
+
+
 def _dep_component(name: str, spec: str, ecosystem: str, source: str, scope: str) -> dict[str, Any]:
-    clean_name = _redact(name, 120)
+    clean_name = _redact(name, 200)
     version = ""
-    exact = re.fullmatch(r"[=~^<>]*\s*v?(\d+\.\d+\.\d+)", spec.strip())
+    # First declared version in the spec (exact pin, floor, caret,
+    # Go v-prefixed); the full spec is preserved alongside, so a
+    # floor is never silently presented as the resolved version.
+    exact = re.search(
+        r"(?:^|[=~^<>\s])v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)",
+        spec.strip(),
+    )
     if exact:
         version = exact.group(1)
     return {
@@ -456,8 +532,15 @@ def discover_project(
         "detected": False, "pyproject": None, "setup_py": None,
         "requirements": [], "entry_points": {}, "scripts": {},
     }
-    for rel in sorted(by_name.get("pyproject.toml", []), key=lambda r: (r.count("/"), r))[:1]:
-        python_info["pyproject"] = rel
+    # SBOM from reality: dependencies are collected from every
+    # pyproject.toml in the tree (bounded), metadata from the first.
+    for index, rel in enumerate(sorted(
+        by_name.get("pyproject.toml", []),
+        key=lambda r: (r.count("/"), r),
+    )[:20]):
+        primary = index == 0
+        if primary:
+            python_info["pyproject"] = rel
         data: dict[str, Any] = {}
         if tomllib is not None and rel in texts:
             try:
@@ -467,11 +550,11 @@ def discover_project(
         project = data.get("project") if isinstance(data.get("project"), dict) else {}
         poetry = ((data.get("tool") or {}).get("poetry") or {}) if isinstance(data.get("tool"), dict) else {}
         meta = project or poetry
-        if meta.get("name"):
+        if primary and meta.get("name"):
             name = _redact(meta["name"], 120)
-        if meta.get("version"):
+        if primary and meta.get("version"):
             version = _redact(meta["version"], 40)
-        if meta.get("description"):
+        if primary and meta.get("description"):
             description = _redact(meta["description"], 300)
         license_spdx = license_spdx or _spdx(meta.get("license"))
         if license_spdx and not license_source:
@@ -479,8 +562,9 @@ def discover_project(
         scripts = project.get("scripts") if isinstance(project.get("scripts"), dict) else {}
         if not scripts and isinstance(poetry.get("scripts"), dict):
             scripts = poetry["scripts"]
-        python_info["scripts"] = {_redact(k, 120): _redact(v, 160) for k, v in list(scripts.items())[:100]}
-        entry_points = project.get("entry-points")
+        if primary:
+            python_info["scripts"] = {_redact(k, 120): _redact(v, 160) for k, v in list(scripts.items())[:100]}
+        entry_points = project.get("entry-points") if primary else None
         if isinstance(entry_points, dict):
             python_info["entry_points"] = {
                 _redact(group, 120): sorted(_redact(k, 120) for k in list(members)[:100])
@@ -502,6 +586,48 @@ def discover_project(
             for dep_name, spec in poetry_deps.items():
                 if str(dep_name).lower() != "python":
                     add_dep(_dep_component(str(dep_name), str(spec) if isinstance(spec, str) else "", "pypi", rel, "runtime"))
+        # Build-time requirements are real components too (this is
+        # what makes a stdlib-only project like UAO itself report a
+        # non-empty SBOM: setuptools is a build component).
+        build_system = data.get("build-system") if isinstance(
+            data.get("build-system"), dict
+        ) else {}
+        for dep in build_system.get("requires") or []:
+            parsed = _parse_requirement(str(dep))
+            if parsed:
+                add_dep(_dep_component(parsed[0], parsed[1], "pypi", rel, "build"))
+        # PEP 735 dependency-groups (dev/test tooling).
+        groups = data.get("dependency-groups")
+        if isinstance(groups, dict):
+            for group in groups.values():
+                for dep in group or []:
+                    if isinstance(dep, str):
+                        parsed = _parse_requirement(dep)
+                        if parsed:
+                            add_dep(_dep_component(
+                                parsed[0], parsed[1], "pypi", rel, "dev"
+                            ))
+        tool = data.get("tool") if isinstance(data.get("tool"), dict) else {}
+        uv = tool.get("uv") if isinstance(tool.get("uv"), dict) else {}
+        for dep in uv.get("dev-dependencies") or []:
+            parsed = _parse_requirement(str(dep))
+            if parsed:
+                add_dep(_dep_component(parsed[0], parsed[1], "pypi", rel, "dev"))
+        poetry_groups = poetry.get("group")
+        if isinstance(poetry_groups, dict):
+            for group in poetry_groups.values():
+                group_deps = (
+                    group.get("dependencies")
+                    if isinstance(group, dict) else None
+                )
+                if isinstance(group_deps, dict):
+                    for dep_name, spec in group_deps.items():
+                        if str(dep_name).lower() != "python":
+                            add_dep(_dep_component(
+                                str(dep_name),
+                                str(spec) if isinstance(spec, str) else "",
+                                "pypi", rel, "dev",
+                            ))
     for rel in sorted(by_name.get("setup.py", []), key=lambda r: (r.count("/"), r))[:1]:
         python_info["setup_py"] = rel
         scanner.risk("install_script", "high", rel,
@@ -527,7 +653,7 @@ def discover_project(
         base = Path(rel).name.lower()
         if re.fullmatch(r"requirements.*\.txt", base) or base == "requirements.txt":
             python_info["requirements"].append(rel)
-            for line in texts.get(rel, "").splitlines():
+            for line in _requirement_lines(texts.get(rel, "")):
                 parsed = _parse_requirement(line)
                 if parsed:
                     add_dep(_dep_component(parsed[0], parsed[1], "pypi", rel, "runtime"))
@@ -541,8 +667,13 @@ def discover_project(
         "detected": False, "package_json": None, "scripts": [], "bin": [],
         "main": None,
     }
-    for rel in sorted(by_name.get("package.json", []), key=lambda r: (r.count("/"), r))[:1]:
-        node_info["package_json"] = rel
+    for index, rel in enumerate(sorted(
+        by_name.get("package.json", []),
+        key=lambda r: (r.count("/"), r),
+    )[:20]):
+        primary = index == 0
+        if primary:
+            node_info["package_json"] = rel
         try:
             package = json.loads(texts.get(rel, "{}"))
             if not isinstance(package, dict):
@@ -560,17 +691,18 @@ def discover_project(
         if found_license and not license_spdx:
             license_spdx, license_source = found_license, rel
         scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
-        node_info["scripts"] = sorted(_redact(k, 120) for k in list(scripts)[:200])
-        for script_name in node_info["scripts"]:
+        if primary:
+            node_info["scripts"] = sorted(_redact(k, 120) for k in list(scripts)[:200])
+        for script_name in sorted(_redact(k, 120) for k in list(scripts)[:200]):
             if script_name.lower() in _INSTALL_SCRIPT_NAMES:
                 scanner.risk("install_script", "high", rel,
                              f"سكربت تثبيت في package.json: {script_name} (لم يُنفذ).")
-        bin_field = package.get("bin")
+        bin_field = package.get("bin") if primary else None
         if isinstance(bin_field, dict):
             node_info["bin"] = sorted(_redact(k, 120) for k in list(bin_field)[:100])
         elif isinstance(bin_field, str):
             node_info["bin"] = [_slug(name)]
-        if isinstance(package.get("main"), str):
+        if primary and isinstance(package.get("main"), str):
             node_info["main"] = _redact(package["main"], 200)
         for field, scope in (("dependencies", "runtime"), ("devDependencies", "dev"),
                              ("peerDependencies", "peer"), ("optionalDependencies", "optional")):
@@ -580,6 +712,25 @@ def discover_project(
                     add_dep(_dep_component(str(dep_name), str(spec), "npm", rel, scope))
     node_info["detected"] = bool(node_info["package_json"]) or any(
         rel.endswith((".js", ".mjs", ".cjs", ".ts", ".tsx")) for rel in rels
+    )
+
+    # ---- Go: go.mod (text only) ----
+    go_info: dict[str, Any] = {
+        "detected": False, "go_mod": None, "module": None,
+    }
+    for index, rel in enumerate(sorted(
+        by_name.get("go.mod", []), key=lambda r: (r.count("/"), r)
+    )[:20]):
+        module, requires = _parse_go_mod(texts.get(rel, ""))
+        if index == 0:
+            go_info["go_mod"] = rel
+            go_info["module"] = module or None
+            if module and name == root.name:
+                name = _redact(module.rsplit("/", 1)[-1], 120)
+        for dep_name, spec, scope in requires:
+            add_dep(_dep_component(dep_name, spec, "golang", rel, scope))
+    go_info["detected"] = bool(go_info["go_mod"]) or any(
+        rel.endswith(".go") for rel in rels
     )
 
     # ---- License file ----
@@ -701,6 +852,7 @@ def discover_project(
         "description": description,
         "python": python_info,
         "node": node_info,
+        "go": go_info,
         "cli": {
             "detected": bool(cli_indicators or executables or shebangs
                              or python_info["scripts"] or node_info["bin"]),
@@ -785,6 +937,7 @@ def discover_project(
         "tags": sorted({
             tag for tag, present in (
                 ("python", python_info["detected"]), ("node", node_info["detected"]),
+                ("go", go_info["detected"]),
                 ("cli", detected["cli"]["detected"]),
                 ("openapi", openapi_info["detected"]),
                 ("mcp", bool(mcp_indicators)), ("discovery", True),

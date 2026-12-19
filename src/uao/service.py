@@ -5,7 +5,9 @@ minimal health probe, the UI shell, and CORS preflight) carries
 identity, timestamp, nonce, and an HMAC-SHA256 signature over
 method/path/timestamp/nonce/body-digest.  Nonces are single-use,
 timestamps are windowed, bodies are size-capped, and each identity is
-rate limited.  Every execution still goes through the orchestrator and
+rate limited and has its own live-nonce quota (derived from its rate
+and the signature window), so one identity filling its quota rejects
+only itself (429) and can never lock the others out (M4).  Every execution still goes through the orchestrator and
 tool gateway — the API is a door, not a bypass.
 
 Role matrix (roles are additive when combined on one identity):
@@ -43,6 +45,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import math
 import os
 import socket
@@ -67,6 +70,58 @@ from .workers import JobQueue
 
 MAX_BODY_BYTES = 256 * 1024
 SIGNATURE_WINDOW_SECONDS = 300
+# A consumed nonce stays live for twice the signature window, so a
+# replay is caught even for a request signed at the window's edge.
+NONCE_TTL_SECONDS = SIGNATURE_WINDOW_SECONDS * 2
+# M4: there is no global nonce cap that one identity can fill to lock
+# out the others.  Each identity gets its own live-nonce quota derived
+# from its rate limit (see max_live_nonces_per_identity); the global
+# figure below is an alarm threshold only -- crossing it logs a
+# warning, it never rejects a request.  Total live nonces are still
+# bounded, by (configured identities x per-identity quota), because
+# only configured identities can authenticate at all.
+GLOBAL_NONCE_ALARM_THRESHOLD = 100_000
+
+logger = logging.getLogger(__name__)
+
+
+def max_live_nonces_per_identity(
+    rate_per_minute: int,
+    signature_window_seconds: int = SIGNATURE_WINDOW_SECONDS,
+) -> int:
+    """Live-nonce quota for one identity.
+
+    An identity authenticating at its full rate for the whole nonce
+    lifetime (``2 * signature_window``) accumulates
+    ``rate_per_minute * (2 * signature_window / 60)`` live nonces;
+    that is its quota.  Filling it rejects only that identity (429),
+    never anyone else.
+    """
+    return max(
+        1,
+        math.ceil(rate_per_minute * (2 * signature_window_seconds / 60)),
+    )
+
+
+def _nonce_key(identity_id: str, nonce: str) -> str:
+    """Length-prefixed nonce-store key.
+
+    Identity ids may contain ``:``, so a plain ``id:nonce`` key would
+    let identity ``a`` mint nonces that count against ``a:b``'s quota
+    (cross-identity quota pollution).  The length prefix makes the
+    owner unambiguous.
+    """
+    return f"v2:{len(identity_id)}:{identity_id}:{nonce}"
+
+
+def _legacy_nonce_key(identity_id: str, nonce: str) -> str:
+    """Pre-quota ``id:nonce`` key; still honoured for replay checks
+    until those records expire (<= NONCE_TTL_SECONDS after upgrade)."""
+    return f"{identity_id}:{nonce}"
+
+
+def _nonce_owner_prefix(identity_id: str) -> str:
+    return f"v2:{len(identity_id)}:{identity_id}:"
 
 KNOWN_ROLES = frozenset(
     {"viewer", "operator", "approver", "admin", "human", "company"}
@@ -528,21 +583,35 @@ class UaoService:
         self._system_lock = threading.RLock()  # state store is single-writer
         self._nonces: dict[str, float] = {}
         self._rate: dict[str, list[float]] = {}
+        # Alarm only (never a rejection): see GLOBAL_NONCE_ALARM_THRESHOLD.
+        self._global_nonce_alarm_threshold = GLOBAL_NONCE_ALARM_THRESHOLD
+        self._nonce_alarm_active = False
         self.queue = JobQueue(config.queue_path) if config.queue_path else None
+
+    @property
+    def nonce_quota_per_identity(self) -> int:
+        return max_live_nonces_per_identity(self.config.rate_per_minute)
 
     def close(self) -> None:
         if self.queue is not None:
             self.queue.close()
 
     # -- auth --------------------------------------------------------------
-    def _consume_nonce_durable(self, nonce_key: str, expires_at: float) -> bool:
+    def _consume_nonce_durable(
+        self, identity_id: str, nonce: str, expires_at: float
+    ) -> bool:
         """Persist nonce consumption across restarts and instances.
 
         Sidecar JSON next to the state file, guarded by an inter-process
         file lock, written atomically with fsync at 0600.  Returns False
-        on replay; raises _ApiError(503) if durability cannot be
-        guaranteed (fail closed rather than accept a replayable nonce).
+        on replay; raises _ApiError(429) when *this identity* has filled
+        its own live-nonce quota (other identities are unaffected), and
+        _ApiError(503) if durability cannot be guaranteed (fail closed
+        rather than accept a replayable nonce).  The global live count
+        only ever raises an alarm log line, never a rejection (M4).
         """
+        nonce_key = _nonce_key(identity_id, nonce)
+        legacy_key = _legacy_nonce_key(identity_id, nonce)
         state = Path(self.config.state_path).expanduser()
         nonce_path = Path(str(state) + ".nonces.json")
         lock_path = Path(str(state) + ".nonces.lock")
@@ -572,11 +641,38 @@ class UaoService:
                 except (OSError, ValueError) as exc:
                     raise _ApiError(503, "nonce store corrupt",
                                     "مخزن منع الإعادة تالف؛ رُفض الطلب بأمان") from exc
-            if nonce_key in records:
+            if nonce_key in records or legacy_key in records:
                 return False
-            if len(records) >= 10000:
-                raise _ApiError(503, "nonce store full",
-                                "مخزن منع الإعادة ممتلئ؛ رُفض الطلب بأمان")
+            # Per-identity quota (M4): count only this identity's live
+            # nonces.  Legacy ``id:nonce`` records are attributed by
+            # prefix for at most one TTL after upgrade; new records use
+            # the length-prefixed key and cannot pollute another quota.
+            prefix = _nonce_owner_prefix(identity_id)
+            legacy_prefix = f"{identity_id}:"
+            live_for_identity = sum(
+                1 for key in records
+                if key.startswith(prefix) or (
+                    not key.startswith("v2:")
+                    and key.startswith(legacy_prefix)
+                )
+            )
+            if live_for_identity >= self.nonce_quota_per_identity:
+                raise _ApiError(
+                    429, "nonce quota exceeded for identity",
+                    "امتلأت حصة منع الإعادة لهذه الهوية؛ انتظر انتهاء "
+                    "الطلبات السابقة ثم وقّع طلبًا جديدًا",
+                )
+            if len(records) >= self._global_nonce_alarm_threshold:
+                if not self._nonce_alarm_active:
+                    self._nonce_alarm_active = True
+                    logger.warning(
+                        "live nonce count %d crossed alarm threshold %d; "
+                        "per-identity quotas still apply, no request is "
+                        "rejected for this alone",
+                        len(records), self._global_nonce_alarm_threshold,
+                    )
+            else:
+                self._nonce_alarm_active = False
             records[nonce_key] = expires_at
             tmp = nonce_path.with_name(
                 nonce_path.name + f".tmp-{uuid.uuid4().hex}"
@@ -673,15 +769,31 @@ class UaoService:
             if len(window) >= self.config.rate_per_minute:
                 raise _ApiError(429, "rate limit exceeded",
                                 "تجاوزت حد الطلبات؛ انتظر قليلًا")
-            nonce_key = f"{identity_id}:{nonce}"
+            nonce_key = _nonce_key(identity_id, nonce)
             self._nonces = {
                 n: exp for n, exp in self._nonces.items() if exp > now
             }
-            if nonce_key in self._nonces or not self._consume_nonce_durable(
-                nonce_key, now + SIGNATURE_WINDOW_SECONDS * 2
+            if nonce_key in self._nonces or _legacy_nonce_key(
+                identity_id, nonce
+            ) in self._nonces:
+                raise _ApiError(401, "nonce replay", "أُعيد استخدام الطلب نفسه؛ وقّع طلبًا جديدًا")
+            # Fast in-memory quota check for this identity only; the
+            # durable store re-checks authoritatively under its lock
+            # (another instance may have consumed nonces meanwhile).
+            prefix = _nonce_owner_prefix(identity_id)
+            if sum(
+                1 for key in self._nonces if key.startswith(prefix)
+            ) >= self.nonce_quota_per_identity:
+                raise _ApiError(
+                    429, "nonce quota exceeded for identity",
+                    "امتلأت حصة منع الإعادة لهذه الهوية؛ انتظر انتهاء "
+                    "الطلبات السابقة ثم وقّع طلبًا جديدًا",
+                )
+            if not self._consume_nonce_durable(
+                identity_id, nonce, now + NONCE_TTL_SECONDS
             ):
                 raise _ApiError(401, "nonce replay", "أُعيد استخدام الطلب نفسه؛ وقّع طلبًا جديدًا")
-            self._nonces[nonce_key] = now + SIGNATURE_WINDOW_SECONDS * 2
+            self._nonces[nonce_key] = now + NONCE_TTL_SECONDS
             window.append(now)
             self._rate[identity_id] = window
             self.requests_total += 1
@@ -711,7 +823,7 @@ class UaoService:
     # -- system access -------------------------------------------------------
     def _with_system(self, fn: Any) -> Any:
         with self._system_lock:
-            system = build_universal_system(self.config.state_path)
+            system = build_universal_system(self.config.state_path, mode="service")
             try:
                 return fn(system)
             finally:
@@ -905,6 +1017,7 @@ class UaoService:
                     "requested_by": approval.requested_by,
                     "approver": approval.approver,
                     "summary": approval.summary,
+                    "action_digest": approval.action_digest,
                     "expires_at": approval.expires_at.isoformat(),
                 })
             return {
@@ -912,6 +1025,59 @@ class UaoService:
                 "message_ar": "الموافقات مرتبطة ببصمة فعل دقيقة وتُستهلك مرة واحدة",
             }
 
+        return self._with_system(run)
+
+    def approval_action(self, approval_id: str, action: str,
+                        identity: ApiIdentity, payload: dict[str, Any]) -> dict[str, Any]:
+        """Signed human approval/rejection (C1/P4).
+
+        The approver signs an envelope (purpose="approval") with a key
+        derived as SHA256(api_key); the kernel verifies it against the
+        principal registry.  The API key itself never approves alone:
+        the envelope must bind approval_id + action_digest, and the
+        signer must differ from the requester.  After approval, plans
+        waiting on it can be re-run by an operator to resume.
+        """
+        envelope = payload.get("envelope")
+        if not isinstance(envelope, dict):
+            raise _ApiError(400, "signed approval envelope is required",
+                            "يلزم ظرف موافقة موقّع من المعتمِد")
+        def run(system: Any) -> dict[str, Any]:
+            from .kernel.principals import PrincipalRegistry
+            registry = PrincipalRegistry()
+            derived = hashlib.sha256(identity.key).digest()
+            registry.register(Identity(id=identity.id, kind="human"),
+                              controller=identity.id, key_bytes=derived)
+            principal, signed = registry.verify(
+                envelope, purpose="approval")
+            if principal.id != identity.id:
+                raise _ApiError(403, "envelope signer is not the authenticated approver",
+                                "الموقّع ليس المعتمِد المصادَق")
+            if signed.get("approval_id") != approval_id:
+                raise _ApiError(400, "envelope is for a different approval",
+                                "الظرف لموافقة مختلفة")
+            approval = system.approvals.approvals.get(approval_id)
+            if approval is None:
+                raise _ApiError(404, "unknown approval", "موافقة غير معروفة")
+            if signed.get("action_digest") != approval.action_digest:
+                raise _ApiError(400, "signed digest does not match this action",
+                                "بصمة الظرف لا تطابق هذا الفعل")
+            if action == "approve":
+                # VerifiedPrincipal path: approve() accepts verified only.
+                updated = system.approvals.approve(approval_id, approver=principal)
+                return {"approval": {"id": updated.id, "status": updated.status,
+                                     "approvers": list(updated.approvers)},
+                        "message_ar": "اعتُمدت بظرف موقّع؛ أعد تشغيل الخطة للاستئناف"}
+            if action == "reject":
+                if approval.status != "pending":
+                    raise _ApiError(409, f"approval is {approval.status}",
+                                    "الموافقة ليست معلّقة")
+                approval.status = "rejected"
+                if system.approvals.store is not None:
+                    system.approvals.store.save_approval(approval)
+                return {"approval": {"id": approval.id, "status": "rejected"},
+                        "message_ar": "رُفضت بظرف موقّع"}
+            raise _ApiError(404, "unknown approval action", "إجراء غير معروف")
         return self._with_system(run)
 
     def metrics(self) -> dict[str, Any]:
@@ -1160,6 +1326,10 @@ def make_server(service: UaoService) -> ThreadingHTTPServer:
                 elif method == "GET" and path == "/api/approvals":
                     service.require(identity, "approver", "operator")
                     self._send_json(200, service.approvals())
+                elif method == "POST" and len(parts) == 4 and parts[:2] == ["api", "approvals"] and parts[3] in {"approve", "reject"}:
+                    # Exact approver role; admin/operator cannot approve.
+                    service.require_exact(identity, "approver")
+                    self._send_json(200, service.approval_action(parts[2], parts[3], identity, payload))
                 elif method == "POST" and path == "/api/goals/review":
                     service.require(identity, "operator")
                     self._send_json(200, service.review_goal(payload))

@@ -1,0 +1,221 @@
+{
+  "description": "External companies behind API/webhook contracts. Evidence is an external receipt verified through the probe; cost quotas apply per provider.",
+  "digest": "sha256:80acc079c6c9ce1ab0a644f54b17b4c668eec836bdd541591d99b13b47e30f32",
+  "operations": [
+    {
+      "approval_mode": "dual_human_required",
+      "capability": "company.order.create",
+      "compensation_operation": "cancel_purchase_order",
+      "component_id": "company.orders",
+      "component_kind": "company",
+      "cost_model": {
+        "price_per_unit": 5,
+        "provider": "supplier-api",
+        "unit": "order"
+      },
+      "effect_class": "compensable",
+      "evidence_type": "external_receipt",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "currency": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "order_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "supplier_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "supplier_id",
+          "order_id",
+          "amount",
+          "currency"
+        ],
+        "type": "object"
+      },
+      "latency_class": "days",
+      "name": "Create purchase order",
+      "operation_id": "create_purchase_order",
+      "outcome_probe": "get_order_status",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "order_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "receipt_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "receipt_id"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "company:order"
+      ],
+      "resource_template": "orders/{supplier_id}/{order_id}",
+      "reversibility": "compensable"
+    },
+    {
+      "approval_mode": "human_required",
+      "capability": "company.order.cancel",
+      "component_id": "company.orders",
+      "component_kind": "company",
+      "cost_model": {
+        "price_per_unit": 1,
+        "provider": "supplier-api",
+        "unit": "order"
+      },
+      "effect_class": "non_idempotent",
+      "evidence_type": "external_receipt",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "order_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "supplier_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "supplier_id",
+          "order_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "hours",
+      "name": "Cancel purchase order",
+      "operation_id": "cancel_purchase_order",
+      "outcome_probe": "get_order_status",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "order_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "cancelled"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "company:order"
+      ],
+      "resource_template": "orders/{supplier_id}/{order_id}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "none",
+      "capability": "company.order.status",
+      "component_id": "company.orders",
+      "component_kind": "company",
+      "cost_model": {
+        "price_per_unit": 0.2,
+        "provider": "supplier-api",
+        "unit": "call"
+      },
+      "effect_class": "read",
+      "evidence_type": "external_receipt",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "order_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "supplier_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "supplier_id",
+          "order_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Probe order status",
+      "operation_id": "get_order_status",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "occurred": {
+            "type": "boolean"
+          },
+          "order_status": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurred",
+          "order_status"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "company:read"
+      ],
+      "resource_template": "orders/{supplier_id}/{order_id}",
+      "reversibility": "none"
+    }
+  ],
+  "pack_id": "company",
+  "principals": [
+    {
+      "id": "supplier",
+      "kind": "company",
+      "name": "Supplier company"
+    },
+    {
+      "id": "procurement",
+      "kind": "human",
+      "name": "Procurement officer",
+      "roles": [
+        "approver"
+      ]
+    }
+  ],
+  "title": "Company / supplier",
+  "version": "1.0.0"
+}

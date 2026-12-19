@@ -10,18 +10,37 @@ Schema version 3 adds signed-envelope nonce, webhook-event, and ops
 records; version 1/2 stores are migrated in place by a writable open.  Unknown versions, failed
 integrity checks, malformed JSON payloads, and broken audit chains all
 fail closed with :class:`StorageError`.
+
+Default audit anchor (M3): opening a *writable* store also maintains a
+signed anchor outside the database -- by default in a sibling
+``<state>.anchors/`` directory with its HMAC key in
+``<state>.anchor.key`` (0600); ``UAO_ANCHOR_DIR`` (and optionally
+``UAO_ANCHOR_KEY_FILE``) relocate them.  The anchor pins the audit
+event count and head digest, is refreshed every
+``UAO_ANCHOR_EVERY_N_EVENTS`` appended events (default 50) and on
+close, and a writable open refuses to proceed when the anchored
+prefix is no longer present (tail deletion / rollback).  A local
+anchor does not protect against an attacker who owns the device --
+they can delete or re-sign it; it makes silent truncation of the
+database alone detectable by default.  Read-only opens never create
+or enforce anchors, so a truncated store can still be inspected.
 """
 
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import sqlite3
 import threading
+import uuid
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -171,6 +190,43 @@ _TABLES = {
 }
 
 
+# -- default audit anchor (M3) ------------------------------------------
+ANCHOR_KIND = "uao-default-audit-anchor"
+ANCHOR_VERSION = 1
+ANCHOR_EVERY_N_EVENTS_DEFAULT = 50
+_GENESIS_DIGEST = "sha256:" + "0" * 64
+# Warn once per process that the default anchor is local; opening many
+# temporary stores (tests, per-request service systems) stays quiet.
+_DEFAULT_ANCHOR_WARNED = False
+
+
+def _anchor_sign(unsigned: dict[str, Any], key: bytes) -> str:
+    return hmac.new(
+        key, canonical_json(unsigned).encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+def _anchor_signature_valid(anchor: dict[str, Any], key: bytes) -> bool:
+    signature = anchor.get("signature")
+    if not isinstance(signature, str) or len(signature) != 64:
+        return False
+    unsigned = {k: v for k, v in anchor.items() if k != "signature"}
+    return hmac.compare_digest(_anchor_sign(unsigned, key), signature)
+
+
+def _fsync_dir(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _parse_datetime(value: str | None) -> datetime | None:
     if value is None:
         return None
@@ -257,6 +313,17 @@ class SQLiteStore:
         self._transaction_owner: int | None = None
         self._lock = threading.RLock()
         self._closed = False
+        # Default-anchor state (writable opens only; see module docstring).
+        self._anchor_dir: Path | None = None
+        self._anchor_key: bytes | None = None
+        self._anchor_file: Path | None = None
+        self._anchor_sequence = 0
+        self._anchored_event_count = 0
+        self._anchored_head = _GENESIS_DIGEST
+        self._anchor_prev_hash = _GENESIS_DIGEST
+        self._anchor_every_n = ANCHOR_EVERY_N_EVENTS_DEFAULT
+        self._events_since_anchor = 0
+        self._anchor_pending = False
 
         if read_only:
             if not self.path.is_file():
@@ -295,6 +362,11 @@ class SQLiteStore:
                     f"state store is corrupt or not SQLite: {exc}"
                 ) from exc
             self._initialise_or_validate()
+            if not read_only:
+                # Refuses the open when an existing anchor's prefix is
+                # gone (audit tail deletion / rollback); creates the
+                # default anchor on first writable open.
+                self._setup_default_anchor()
             self._secure_files()
         except Exception:
             self._conn.close()
@@ -338,11 +410,288 @@ class SQLiteStore:
                 self._lock_handle.close()
                 self._lock_handle = None
 
+    # -- default audit anchor (M3) -------------------------------------
+    def _audit_head(self) -> tuple[int, str]:
+        row = self._conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(sequence), 0) FROM audit_events"
+        ).fetchone()
+        count, max_sequence = int(row[0]), int(row[1])
+        if count != max_sequence:
+            raise StorageError(
+                "audit chain has a sequence gap; refusing to anchor or "
+                f"open writable (events={count}, max_sequence={max_sequence})"
+            )
+        if count == 0:
+            return 0, _GENESIS_DIGEST
+        head = self._conn.execute(
+            "SELECT event_digest FROM audit_events WHERE sequence = ?",
+            (count,),
+        ).fetchone()
+        return count, str(head[0])
+
+    def _load_or_create_anchor_key(self, key_path: Path) -> bytes:
+        if key_path.is_symlink():
+            raise StorageError(f"anchor key is a symlink; refusing: {key_path}")
+        if key_path.is_file():
+            mode = key_path.stat().st_mode & 0o777
+            if mode & 0o077:
+                raise StorageError(
+                    f"anchor key {key_path} must be owner-only (0600); "
+                    f"current mode {mode:04o}"
+                )
+            raw = key_path.read_bytes().strip()
+            try:
+                material = bytes.fromhex(raw.decode("ascii"))
+            except (UnicodeDecodeError, ValueError):
+                material = raw
+            if len(material) < 32:
+                raise StorageError("anchor key is shorter than 32 bytes")
+            return material
+        material = secrets.token_bytes(32)
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            # Another store sharing this key path created it first.
+            return self._load_or_create_anchor_key(key_path)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, (material.hex() + "\n").encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _fsync_dir(key_path.parent)
+        return material
+
+    def _setup_default_anchor(self) -> None:
+        global _DEFAULT_ANCHOR_WARNED
+        env_dir = os.environ.get("UAO_ANCHOR_DIR", "").strip()
+        env_key = os.environ.get("UAO_ANCHOR_KEY_FILE", "").strip()
+        every_raw = os.environ.get("UAO_ANCHOR_EVERY_N_EVENTS", "").strip()
+        if every_raw:
+            try:
+                every = int(every_raw)
+            except ValueError:
+                raise StorageError(
+                    "UAO_ANCHOR_EVERY_N_EVENTS must be a positive integer"
+                ) from None
+            if every < 1:
+                raise StorageError(
+                    "UAO_ANCHOR_EVERY_N_EVENTS must be a positive integer"
+                )
+            self._anchor_every_n = every
+        default_location = not env_dir
+        anchor_dir = (
+            Path(env_dir).expanduser()
+            if env_dir else Path(str(self.path) + ".anchors")
+        )
+        key_path = (
+            Path(env_key).expanduser()
+            if env_key else Path(str(self.path) + ".anchor.key")
+        )
+        if anchor_dir.is_symlink():
+            raise StorageError(
+                f"anchor directory is a symlink; refusing: {anchor_dir}"
+            )
+        created_dir = not anchor_dir.exists()
+        anchor_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not anchor_dir.is_dir():
+            raise StorageError(f"anchor path is not a directory: {anchor_dir}")
+        if created_dir or default_location:
+            # The default sibling directory is ours to tighten; an
+            # operator-supplied UAO_ANCHOR_DIR keeps its own mode.
+            try:
+                os.chmod(anchor_dir, 0o700)
+            except OSError:
+                pass
+        self._anchor_dir = anchor_dir
+        self._anchor_file = anchor_dir / f"{self.path.name}.anchor.json"
+        self._anchor_key = self._load_or_create_anchor_key(key_path)
+        if default_location and not _DEFAULT_ANCHOR_WARNED:
+            _DEFAULT_ANCHOR_WARNED = True
+            warnings.warn(
+                "UAO default audit anchor is local "
+                f"({anchor_dir}); it detects audit-tail deletion from "
+                "the database alone but does not protect against an "
+                "attacker who owns this device. Set UAO_ANCHOR_DIR / "
+                "UAO_ANCHOR_KEY_FILE to keep anchors elsewhere.",
+                UserWarning, stacklevel=3,
+            )
+        count, head = self._audit_head()
+        if self._anchor_file.is_symlink():
+            raise StorageError("anchor file is a symlink; refusing to open")
+        if self._anchor_file.is_file():
+            anchor = self._read_anchor_file()
+            anchored_count = int(anchor["audit"]["event_count"])
+            anchored_head = str(anchor["audit"]["head_digest"])
+            if anchored_count > count:
+                raise StorageError(
+                    "audit tail missing: anchor pins "
+                    f"{anchored_count} events but the store holds "
+                    f"{count}; refusing writable open (truncation or "
+                    "rollback). Inspect read-only and restore the "
+                    "anchored state or consciously retire the anchor."
+                )
+            if anchored_count == 0:
+                prefix_head = _GENESIS_DIGEST
+            else:
+                row = self._conn.execute(
+                    "SELECT event_digest FROM audit_events WHERE sequence = ?",
+                    (anchored_count,),
+                ).fetchone()
+                prefix_head = str(row[0]) if row else ""
+            if prefix_head != anchored_head:
+                raise StorageError(
+                    "anchored audit prefix is not preserved: digest at "
+                    f"sequence {anchored_count} differs from the anchor; "
+                    "refusing writable open"
+                )
+            self._anchor_sequence = int(anchor["sequence"])
+            self._anchored_event_count = anchored_count
+            self._anchored_head = anchored_head
+            self._anchor_prev_hash = digest(anchor)
+            self._events_since_anchor = count - anchored_count
+        else:
+            # First writable open (including pre-anchor stores): pin
+            # the current head.  This is trust-on-first-use for stores
+            # created before default anchoring existed.
+            self._write_anchor(count, head)
+
+    def _read_anchor_file(self) -> dict[str, Any]:
+        assert self._anchor_file is not None and self._anchor_key is not None
+        try:
+            raw = self._anchor_file.read_bytes()
+            if len(raw) > 1024 * 1024:
+                raise ValueError("anchor file implausibly large")
+            anchor = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise StorageError(
+                f"default audit anchor is corrupt; refusing writable "
+                f"open: {exc}"
+            ) from exc
+        audit = anchor.get("audit") if isinstance(anchor, dict) else None
+        if (
+            not isinstance(anchor, dict)
+            or anchor.get("kind") != ANCHOR_KIND
+            or anchor.get("version") != ANCHOR_VERSION
+            or anchor.get("algorithm") != "HMAC-SHA256"
+            or not isinstance(anchor.get("sequence"), int)
+            or anchor["sequence"] < 1
+            or not isinstance(audit, dict)
+            or not isinstance(audit.get("event_count"), int)
+            or audit["event_count"] < 0
+            or not isinstance(audit.get("head_digest"), str)
+            or anchor.get("database_file") != self.path.name
+        ):
+            raise StorageError(
+                "default audit anchor has an unexpected shape; "
+                "refusing writable open"
+            )
+        if not _anchor_signature_valid(anchor, self._anchor_key):
+            raise StorageError(
+                "default audit anchor signature is invalid; refusing "
+                "writable open"
+            )
+        return anchor
+
+    def _write_anchor(self, count: int, head: str) -> None:
+        assert self._anchor_file is not None and self._anchor_key is not None
+        assert self._anchor_dir is not None
+        sequence = self._anchor_sequence + 1
+        anchor: dict[str, Any] = {
+            "kind": ANCHOR_KIND,
+            "version": ANCHOR_VERSION,
+            "algorithm": "HMAC-SHA256",
+            "sequence": sequence,
+            "created_at": datetime.now(timezone.utc).isoformat().replace(
+                "+00:00", "Z"
+            ),
+            "database_file": self.path.name,
+            "audit": {
+                "event_count": count,
+                "head_digest": head,
+                "last_sequence": count,
+            },
+            "prev_anchor_hash": self._anchor_prev_hash,
+            "note_ar": (
+                "مرساة تدقيق افتراضية محلية موقّعة HMAC؛ تكشف حذف ذيل "
+                "التدقيق من القاعدة وحدها ولا تحمي ممن يملك الجهاز"
+            ),
+        }
+        anchor["signature"] = _anchor_sign(anchor, self._anchor_key)
+        content = (
+            json.dumps(anchor, ensure_ascii=False, indent=2, sort_keys=True)
+            + "\n"
+        ).encode("utf-8")
+        tmp = self._anchor_dir / (
+            f".{self._anchor_file.name}.tmp-{uuid.uuid4().hex}"
+        )
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            view = memoryview(content)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, self._anchor_file)
+        os.chmod(self._anchor_file, 0o600)
+        _fsync_dir(self._anchor_dir)
+        self._anchor_sequence = sequence
+        self._anchored_event_count = count
+        self._anchored_head = head
+        self._anchor_prev_hash = digest(anchor)
+        self._events_since_anchor = 0
+        self._anchor_pending = False
+
+    def _refresh_anchor(self, *, force: bool = False) -> None:
+        """Update the anchor if the head moved; never raise into a
+        caller whose audit append already committed -- warn and retry
+        on the next append/close instead."""
+        if self.read_only or self._anchor_file is None:
+            return
+        try:
+            count, head = self._audit_head()
+            if not force and count == self._anchored_event_count \
+                    and head == self._anchored_head:
+                self._anchor_pending = False
+                self._events_since_anchor = 0
+                return
+            if count < self._anchored_event_count:
+                raise StorageError(
+                    "audit count shrank below the anchor while open"
+                )
+            self._write_anchor(count, head)
+        except Exception as exc:  # anchor lag must not corrupt the store
+            self._anchor_pending = True
+            warnings.warn(
+                f"default audit anchor update failed ({exc}); the "
+                "anchor lags the audit head and will retry on the "
+                "next append/close",
+                UserWarning, stacklevel=3,
+            )
+
+    @property
+    def anchor_info(self) -> dict[str, Any]:
+        """Non-secret default-anchor status for reports/diagnostics."""
+        return {
+            "enabled": self._anchor_file is not None,
+            "directory": str(self._anchor_dir) if self._anchor_dir else None,
+            "file": str(self._anchor_file) if self._anchor_file else None,
+            "sequence": self._anchor_sequence,
+            "anchored_event_count": self._anchored_event_count,
+            "anchored_head_digest": self._anchored_head,
+            "pending": self._anchor_pending,
+        }
+
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
         try:
+            if not self.read_only and not self._transaction_depth:
+                self._refresh_anchor()
             self._conn.close()
         finally:
             self._release_lock()
@@ -492,6 +841,13 @@ class SQLiteStore:
                 except sqlite3.Error as exc:
                     raise StorageError(f"cannot commit state transaction: {exc}") from exc
                 self._secure_files()
+                # Anchor only after COMMIT: pinning an event that then
+                # rolls back would make the next open refuse a healthy
+                # store.  _refresh_anchor warns instead of raising.
+                if self._anchor_pending or (
+                    self._events_since_anchor >= self._anchor_every_n
+                ):
+                    self._refresh_anchor()
 
     def _execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
         self._ensure_open()
@@ -615,6 +971,16 @@ class SQLiteStore:
                         manifest_side_effect=_opt_str(op, "manifest_side_effect", "operation"),
                         resource_patterns=tuple(_str_list(op, "resource_patterns", "operation")),
                         data_classes=tuple(_str_list(op, "data_classes", "operation")),
+                        resource_template=_opt_str(op, "resource_template", "operation"),
+                        effect_class=_opt_str(op, "effect_class", "operation"),
+                        outcome_probe=_opt_str(op, "outcome_probe", "operation"),
+                        input_schema=op.get("input_schema") if isinstance(op.get("input_schema"), dict) else None,
+                        output_schema=op.get("output_schema") if isinstance(op.get("output_schema"), dict) else None,
+                        compensation_operation=_opt_str(op, "compensation_operation", "operation"),
+                        latency_class=_opt_str(op, "latency_class", "operation", "interactive"),
+                        evidence_type=_opt_str(op, "evidence_type", "operation"),
+                        cost_model=op.get("cost_model") if isinstance(op.get("cost_model"), dict) else {},
+                        safety_envelope=op.get("safety_envelope") if isinstance(op.get("safety_envelope"), dict) else {},
                     )
                     for op in raw_ops
                 )
@@ -904,7 +1270,8 @@ class SQLiteStore:
                     raise _bad("attempt", "id/action_digest/status columns")
                 status = _opt_str(data, "status", "attempt", "prepared")
                 if status not in {"prepared", "running", "succeeded", "failed",
-                                  "unknown_outcome", "reconciled"}:
+                                  "unknown_outcome", "reconciled",
+                                  "reconciled_succeeded", "reconciled_failed"}:
                     raise _bad("attempt", "status")
                 result = data.get("result")
                 if result is not None and not isinstance(result, dict):
@@ -930,6 +1297,7 @@ class SQLiteStore:
                     error=data.get("error"),
                     policy_decision_id=data.get("policy_decision_id"),
                     approval_id=data.get("approval_id"),
+                    action_fingerprint=str(data.get("action_fingerprint") or ""),
                     created_at=created,
                     updated_at=updated,
                 )
@@ -1007,6 +1375,9 @@ class SQLiteStore:
                 "INSERT INTO audit_events(sequence, event_digest, payload_json) VALUES(?, ?, ?)",
                 (event.sequence, event.event_digest, _dumps(event)),
             )
+            # Counted inside the transaction; the anchor refresh itself
+            # runs after COMMIT (see transaction()) or on close.
+            self._events_since_anchor += 1
 
     def load_audit_events(self) -> list[Any]:
         from .security import AuditEvent

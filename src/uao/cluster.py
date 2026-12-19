@@ -1838,36 +1838,176 @@ def compute_handler(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def effect_file_handler(effect_file: str | Path, *, sleep_seconds: float = 0.0) -> TaskHandler:
-    """Idempotent file effect: appends the key exactly once as JSON."""
+def _append_json_line(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, (json.dumps(record, ensure_ascii=False) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _read_json_lines(path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    if not path.exists():
+        return records
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError:
+            records.append({"key": line})
+            continue
+        records.append(value if isinstance(value, dict) else {"key": line})
+    return records
+
+
+def effect_sink_stats(
+    effect_file: str | Path,
+    invocations_file: str | Path | None = None,
+    *,
+    key: str | None = None,
+) -> dict[str, Any]:
+    """Independent evidence about a file effect sink (P10.1).
+
+    ``unique_effects`` counts distinct effect keys actually applied;
+    ``invocations`` counts handler entries recorded *before* any
+    deduplication.  Keeping the two apart is what makes an
+    exactly-once check able to fail: a handler that silently dedupes
+    repeated calls shows unique_effects=1 with invocations>1 instead of
+    hiding the repetition.
+    """
+    effect_path = Path(effect_file)
+    invocations_path = (
+        Path(invocations_file) if invocations_file is not None
+        else effect_path.parent / "invocations.log"
+    )
+    effects = _read_json_lines(effect_path)
+    invocations = _read_json_lines(invocations_path)
+    if key is not None:
+        effects = [r for r in effects if str(r.get("key")) == key]
+        invocations = [r for r in invocations if str(r.get("key")) == key]
+    return {
+        "unique_effects": len({str(r.get("key")) for r in effects}),
+        "effect_lines": len(effects),
+        "invocations": len(invocations),
+        "max_fencing_token": max(
+            (int(r["fencing_token"]) for r in effects
+             if isinstance(r.get("fencing_token"), int)),
+            default=None,
+        ),
+    }
+
+
+def effect_file_handler(
+    effect_file: str | Path,
+    *,
+    sleep_seconds: float = 0.0,
+    invocations_file: str | Path | None = None,
+) -> TaskHandler:
+    """Idempotent file effect with independent invocation evidence (P10).
+
+    Every handler entry is appended to ``invocations.log`` (sibling of
+    the effect file unless overridden) *before* deduplication, so the
+    invocation count cannot be hidden by the dedupe it is meant to
+    audit.  The sink itself enforces fencing: an effect carries the
+    claim's fencing token, and the sink refuses a token older than the
+    newest token it has applied for the same key -- a revived stale
+    worker therefore cannot re-apply an effect its replacement already
+    applied, even if it reaches the sink directly.  A newer-or-equal
+    token for an already-applied key deduplicates without a second
+    effect.
+
+    Honest limits: this is a single-host file sink.  The check-and-append
+    is serialised with an advisory file lock where available, but the
+    fencing guarantee is only as strong as the sink -- a real external
+    system must enforce the token itself (or expose an outcome probe)
+    for exactly-once to be a system property rather than a handler
+    property.  The coordinator remains a single writer with no
+    consensus; nothing here claims distributed production.
+    """
     path = Path(effect_file)
+    invocations_path = (
+        Path(invocations_file) if invocations_file is not None
+        else path.parent / "invocations.log"
+    )
     _finite_range(sleep_seconds, 0, 3600, "sleep_seconds")
     lock = threading.Lock()
+
     def handle(task: dict[str, Any]) -> dict[str, Any]:
         if sleep_seconds:
             time.sleep(sleep_seconds)
         key = str(task["idempotency_key"])
         if not key or len(key) > 1000 or any(ord(c) < 32 or ord(c) == 127 for c in key):
             raise ClusterError("effect key contains control characters", code="invalid_effect_key")
+        raw_token = task.get("fencing_token", task.get("fencing_generation"))
+        if raw_token is not None and (
+            isinstance(raw_token, bool) or not isinstance(raw_token, int) or raw_token < 0
+        ):
+            raise ClusterError("invalid fencing token", code="stale_fencing")
+        fencing_token = int(raw_token) if raw_token is not None else None
         with lock:
             path.parent.mkdir(parents=True, exist_ok=True)
-            existing: set[str] = set()
-            if path.exists():
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    try:
-                        value = json.loads(line)
-                        existing.add(str(value["key"]) if isinstance(value, dict) else line)
-                    except ValueError:
-                        existing.add(line)
-            if key not in existing:
-                fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            # Independent invocation counter: recorded before dedupe and
+            # before the fencing decision, so rejected and deduplicated
+            # calls are visible in the evidence too.
+            _append_json_line(invocations_path, {
+                "key": key, "fencing_token": fencing_token, "pid": os.getpid(),
+            })
+            lock_fd = None
+            try:
                 try:
-                    os.write(fd, (json.dumps({"key": key}, ensure_ascii=False) + "\n").encode())
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-        return {"result": {"effect_key": key, "applied": True},
-                "evidence": {"effect_file": str(path)}}
+                    import fcntl
+
+                    lock_fd = os.open(
+                        str(path) + ".lock", os.O_CREAT | os.O_RDWR, 0o600
+                    )
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                except (ImportError, OSError):
+                    lock_fd = None  # advisory only; in-process lock still held
+                existing = _read_json_lines(path)
+                applied_tokens = [
+                    int(r["fencing_token"]) for r in existing
+                    if str(r.get("key")) == key
+                    and isinstance(r.get("fencing_token"), int)
+                ]
+                already_applied = any(str(r.get("key")) == key for r in existing)
+                if (
+                    fencing_token is not None and applied_tokens
+                    and fencing_token < max(applied_tokens)
+                ):
+                    raise ClusterError(
+                        f"stale fencing token {fencing_token} refused at "
+                        f"effect sink; newest applied for this key is "
+                        f"{max(applied_tokens)}",
+                        code="stale_fencing",
+                    )
+                applied = False
+                if not already_applied:
+                    _append_json_line(path, {
+                        "key": key, "fencing_token": fencing_token,
+                    })
+                    applied = True
+            finally:
+                if lock_fd is not None:
+                    os.close(lock_fd)
+        stats = effect_sink_stats(path, invocations_path, key=key)
+        return {
+            "result": {
+                "effect_key": key,
+                "applied": applied,
+                "deduplicated": not applied,
+                "fencing_token": fencing_token,
+            },
+            "evidence": {
+                "effect_file": str(path),
+                "invocations_file": str(invocations_path),
+                "invocations_for_key": stats["invocations"],
+                "unique_effects_for_key": stats["unique_effects"],
+            },
+        }
     return handle
 
 @dataclass
@@ -2033,6 +2173,7 @@ def run_cluster_test(
     latencies_ms: list[float] = []
     killed_node: str | None = None
     effect_count = 0
+    invocation_count = 0
     isolation: dict[str, Any] = {}
     quota: dict[str, Any] = {}
 
@@ -2112,20 +2253,27 @@ def run_cluster_test(
                 processes[killed_node].kill()
                 processes[killed_node].wait(timeout=10)
             final = wait_status(slow["task_id"], {"succeeded", "failed"}, 60)
-            if effect_file.exists():
-                effect_count = 0
-                for line in effect_file.read_text(encoding="utf-8").splitlines():
-                    try:
-                        value = json.loads(line)
-                        key = value.get("key") if isinstance(value, dict) else line
-                    except ValueError:
-                        key = line
-                    effect_count += key == "kill-effect-1"
+            # Independent evidence (P10.1): unique applied effects and raw
+            # handler invocations are counted from separate logs, so the
+            # exactly-once check can actually fail if deduplication ever
+            # hides a repeated call.  The kill lands during the slow
+            # handler's sleep, before the effect handler is entered, so
+            # exactly one invocation is expected in this phase; a kill
+            # after the effect would legitimately show invocations > 1
+            # with unique_effects still 1.
+            sink = effect_sink_stats(effect_file, key="kill-effect-1")
+            effect_count = sink["unique_effects"]
+            invocation_count = sink["invocations"]
             checks["killed_node_task_rescheduled_succeeded"] = (
                 final["status"] == "succeeded"
                 and final.get("node_id") != killed_node
             )
             checks["effect_exactly_once"] = effect_count == 1
+            checks["effect_unique_once"] = sink["unique_effects"] == 1 \
+                and sink["effect_lines"] == 1
+            checks["effect_invocations_exactly_once_no_kill_after_effect"] = (
+                invocation_count == 1
+            )
 
             # Phase 2: load across tenants/partitions.
             submitted: dict[str, float] = {}
@@ -2237,6 +2385,8 @@ def run_cluster_test(
                 "nodes": nodes,
                 "killed_node": killed_node,
                 "effect_count": effect_count,
+                "unique_effect_count": effect_count,
+                "invocation_count": invocation_count,
                 "load_tasks": tasks,
                 "load_completed": len(latencies_ms),
                 "latency_ms": {
@@ -2257,6 +2407,8 @@ def run_cluster_test(
                     "العقد على مضيف واحد؛ الشبكة والأجهزة الحقيقية غير مختبرة",
                     "الهوية HMAC محلية؛ لا KMS/HSM/IdP",
                     "الحصص بأسعار مُعدّة محليًا؛ لا مزود حقيقي بمفاتيح",
+                    "مصب الأثر ملف محلي: سياج fencing بقوة المصب نفسه؛ "
+                    "النظام الخارجي الحقيقي يجب أن يفرض الرمز أو يوفّر probe",
                 ],
             }
             return report

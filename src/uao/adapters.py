@@ -63,6 +63,16 @@ class AdapterSpec:
     quality: float = 0.8  # 0..1 prior, refined by observed feedback
     tags: frozenset[str] = frozenset()
     description: str = ""
+    # Universal contract passthrough (P2/P5/P8)
+    resource_template: str = ""
+    effect_class: str = ""
+    outcome_probe: str = ""
+    input_schema: dict | None = None
+    output_schema: dict | None = None
+    compensation_operation: str = ""
+    latency_class: str = "interactive"
+    evidence_type: str = ""
+    safety_envelope: dict = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.kind not in ALL_KINDS:
@@ -790,6 +800,15 @@ class AdapterCatalog:
                 required_scopes=spec.required_scopes,
                 approval_required=spec.approval_required,
                 reversible=spec.reversible,
+                resource_template=spec.resource_template,
+                effect_class=spec.effect_class,
+                outcome_probe=spec.outcome_probe,
+                input_schema=spec.input_schema,
+                output_schema=spec.output_schema,
+                compensation_operation=spec.compensation_operation,
+                latency_class=spec.latency_class,
+                evidence_type=spec.evidence_type,
+                safety_envelope=dict(spec.safety_envelope or {}),
             )
             created = component is None
             if created:

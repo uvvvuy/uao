@@ -6,7 +6,8 @@ class UAOError(Exception):
 
 
 class ValidationError(UAOError):
-    pass
+    # Validation happens before any effect is dispatched.
+    before_send = True
 
 
 class LifecycleError(UAOError):
@@ -46,7 +47,13 @@ class StorageError(UAOError):
 
 
 class AdapterError(UAOError):
-    """Adapter configuration or execution failed in a known way."""
+    """Adapter failed in a known, pre-effect way.
+
+    Post-send uncertainty must raise UnknownOutcomeError instead;
+    adapters may not use AdapterError after dispatching an effect.
+    """
+
+    before_send = True
 
 
 class OrchestrationError(UAOError):
@@ -67,6 +74,18 @@ class IsolationError(AdapterError):
 
 class BudgetExceeded(OrchestrationError):
     """Plan call/cost/time budget would be exceeded."""
+
+
+class KnownFailure(UAOError):
+    """Adapter asserts the effect definitely did NOT happen.
+
+    Only ``before_send=True`` is honoured by the gateway for non-read
+    operations; anything else after dispatch is unknown outcome (H4).
+    """
+
+    def __init__(self, message: str = "", *, before_send: bool = False) -> None:
+        super().__init__(message)
+        self.before_send = before_send
 
 
 class HandlerError(UAOError):

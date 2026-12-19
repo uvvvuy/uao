@@ -134,6 +134,10 @@ def build_demo_system(
                 component_id="uao.notes-reader",
                 name="Read note",
                 side_effect=SideEffect.READ_ONLY,
+                resource_template="notes/{note_id}",
+                input_schema={"type": "object", "required": ["note_id"],
+                              "properties": {"note_id": {"type": "string"}},
+                              "additionalProperties": True},
             ),
         ),
     )
@@ -150,6 +154,8 @@ def build_demo_system(
                 side_effect=SideEffect.REVERSIBLE_WRITE,
                 approval_required=True,
                 reversible=True,
+                resource_template="notes/{note_id}",
+                compensation_operation="rollback_note",
             ),
             Operation(
                 id="rollback_note",
@@ -158,6 +164,7 @@ def build_demo_system(
                 side_effect=SideEffect.REVERSIBLE_WRITE,
                 approval_required=True,
                 reversible=True,
+                resource_template="notes/{note_id}",
             ),
         ),
     )
@@ -193,7 +200,7 @@ def build_demo_system(
                 version=existing.version,
             )
 
-    approvals = ApprovalStore(store)
+    approvals = ApprovalStore(store, simulated=True)
     audit = AuditLog(store)
     gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
     gateway.register_handler("uao.notes-reader:read_note", note_store.read)
@@ -278,11 +285,9 @@ def build_demo_system(
                 resources=("notes/*",),
                 max_calls=200,
                 budget_units=200,
+                context_pack_id=read_context.id,
             )
-            read_grant.context_pack_id = read_context.id
             newly_issued_grants.append("read")
-            if store is not None:
-                store.save_grant(read_grant)
         if write_grant is None:
             write_grant = authority.issue_child(
                 root,
@@ -293,11 +298,9 @@ def build_demo_system(
                 resources=("notes/*",),
                 max_calls=200,
                 budget_units=400,
+                context_pack_id=write_context.id,
             )
-            write_grant.context_pack_id = write_context.id
             newly_issued_grants.append("write")
-            if store is not None:
-                store.save_grant(write_grant)
 
     return DemoSystem(
         registry=registry,
@@ -342,7 +345,7 @@ class DemoAgent:
 
     def write_note(self, text: str, *, idempotency_key: str = "demo-write-1") -> GatewayResult:
         s = self.system
-        arguments = {"text": text}
+        arguments = {"text": text, "note_id": "new"}
         resource = "notes/new"
         component = s.registry.get("uao.notes-writer")
         assert component is not None
@@ -364,11 +367,10 @@ class DemoAgent:
                 resource=resource,
                 idempotency_key=idempotency_key,
             )
-        action_digest = s.gateway.compute_action_digest(
+        action_digest = s.gateway.action_digest_for(
             actor=s.agent,
             context=s.write_shell.context,
             component_id="uao.notes-writer",
-            component_version=component.version,
             operation_id="write_note",
             resource=resource,
             arguments=arguments,

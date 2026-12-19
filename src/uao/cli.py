@@ -16,7 +16,7 @@ from .chaos import write_report_json
 from .models import Identity
 from .demo import build_demo_system, run_demo
 from .errors import StorageError, UAOError
-from .inbox import InboxPipeline, discover_inbox, load_manifest, validate_manifest
+from .inbox import InboxPipeline, discover_inbox, load_manifest, sign_inbox_envelope, validate_manifest
 from .registry import CapabilityRegistry
 from .scale import format_scale_ar, run_scale_test
 from .scenarios import format_acceptance_ar, run_acceptance
@@ -24,7 +24,7 @@ from .schema_validation import load_contract_schemas, validate_contract
 from .storage import SQLiteStore
 from .ops import backup_state, gate_report, health_report, restore_state
 from .planner import GoalPlanner, GoalSpec
-from .vault import SecretBroker, load_key_material
+from .vault import IdentityKeyring, SecretBroker, load_key_material
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INBOX = PROJECT_ROOT / "capabilities" / "inbox"
@@ -57,6 +57,17 @@ def _load_json_or_manifest(path: Path) -> Any:
     if path.suffix.lower() == ".json":
         return json.loads(path.read_text(encoding="utf-8"))
     return load_manifest(path)
+
+
+def _read_identity_key_file(path: str) -> bytes:
+    """0600 key file, at least 32 bytes; never printed or logged."""
+    info = os.stat(path)
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        raise UAOError(f"key file {path} must have 0600 permissions")
+    key = Path(path).read_bytes().rstrip(b"\r\n")
+    if len(key) < 32:
+        raise UAOError("identity key file must contain at least 32 bytes")
+    return key
 
 
 def _component_payload(component: Any, pipeline: InboxPipeline) -> dict[str, Any]:
@@ -105,6 +116,15 @@ def main(argv: list[str] | None = None) -> int:
         "--state",
         help="مسار SQLite للاحتفاظ بحالة القياس؛ الافتراضي حالة مؤقتة تُحذف بعد القياس",
     )
+
+    bench = sub.add_parser(
+        "bench",
+        help="قياس قابل للإعادة: تكرار benchmark ووسيط ومدى وبصمة بيئة JSON",
+    )
+    bench.add_argument("--runs", type=int, default=5,
+                       help="عدد مرات تكرار القياس (1..20، الافتراضي 5)")
+    bench.add_argument("--iterations", type=int, default=5,
+                       help="تكرارات كل مهمة داخل كل تشغيل (الافتراضي 5)")
 
     capabilities = sub.add_parser(
         "capabilities", help="عرض القدرات المرتبطة وأنواعها وحالتها بالعربية"
@@ -179,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
         action_parser.add_argument("--version")
         action_parser.add_argument("--actor", required=True, help="هوية منفّذ هذه الخطوة")
         action_parser.add_argument(
+            "--key-file", required=True,
+            help="ملف مفتاح هوية المنفّذ (0600)؛ الانتقال يوقّع ظرفًا ولا يقبل اسمًا حرًا")
+        action_parser.add_argument(
             "--actor-kind", default="human",
             choices=("user", "human", "system"),
             help="نوع هوية المنفّذ الصريحة")
@@ -190,12 +213,20 @@ def main(argv: list[str] | None = None) -> int:
                 "--second-approver-kind", default="human",
                 choices=("user", "human"),
                 help="نوع هوية الموافِق الثاني")
+            action_parser.add_argument(
+                "--second-key-file",
+                help="ملف مفتاح الموافِق الثاني (0600)؛ إلزامي مع --second-approver")
         if action == "reject":
             action_parser.add_argument("--reason", required=True)
 
     goal_review = sub.add_parser("goal-review", help="مراجعة هدف منظم وتحويله إلى DAG قبل التنفيذ")
     goal_review.add_argument("path", help="ملف JSON للهدف المنظم")
     goal_review.add_argument("--state", help="مسار SQLite اختياري لكتالوج القدرات المحلي")
+
+    conformance = sub.add_parser(
+        "conformance",
+        help="حزم المجالات: عرض المدمجة أو التحقق من حزمة JSON (P8)")
+    conformance.add_argument("--pack", help="مسار حزمة مجال JSON للتحقق منها")
 
     backup = sub.add_parser("backup", help="نسخ احتياطي متسق لحالة SQLite مع بصمة")
     backup.add_argument("--state", required=True)
@@ -399,7 +430,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "capabilities":
             from .scenarios import build_universal_system
 
-            system = build_universal_system(args.state)
+            system = build_universal_system(args.state, mode="service")
             try:
                 payload = {
                     "counts": system.registry.counts(),
@@ -479,6 +510,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(format_benchmark_ar(report))
                 if args.report:
                     print(f"حُفظ تقرير JSON الكامل في: {report['report_path']}")
+            return 0 if report.get("ok") is True else 1
+
+        if args.command == "bench":
+            from .bench import run_bench
+
+            report = run_bench(args.runs, iterations=args.iterations)
+            _print(report)
             return 0 if report.get("ok") is True else 1
 
         if args.command == "status":
@@ -580,13 +618,34 @@ def main(argv: list[str] | None = None) -> int:
             from .scenarios import build_universal_system
 
             data = json.loads(Path(args.path).read_text(encoding="utf-8"))
-            system = build_universal_system(args.state)
+            system = build_universal_system(args.state, mode="service")
             try:
                 compiled = GoalPlanner(system.catalog).compile(GoalSpec.from_record(data))
                 _print(compiled.review)
                 return 0 if compiled.review["executable"] else 1
             finally:
                 system.close()
+
+        if args.command == "conformance":
+            from .domain_packs import builtin_packs, load_pack, validate_pack
+            if args.pack:
+                data = json.loads(Path(args.pack).read_text(encoding="utf-8"))
+                errors = validate_pack(data)
+                if errors:
+                    _print({"valid": False, "errors": errors})
+                    return 1
+                pack = load_pack(data)
+                _print({"valid": True, "pack": pack.name, "digest": pack.digest,
+                        "operations": [op.key for op in pack.operations],
+                        "message_ar": "حزمة مجال صالحة ببصمة مطابقة؛ التفعيل يمر عبر inbox والحجر"})
+                return 0
+            packs = builtin_packs()
+            _print({"valid": True,
+                    "packs": {name: {"digest": pack.digest,
+                                     "operations": len(pack.operations)}
+                              for name, pack in sorted(packs.items())},
+                    "message_ar": "حزم مجالات بيانات؛ إضافة مجال لا تغيّر النواة (INV-12)"})
+            return 0
 
         if args.command == "backup":
             result = backup_state(args.state, args.out)
@@ -986,8 +1045,8 @@ def main(argv: list[str] | None = None) -> int:
 
             with SQLiteStore(args.state) as store:
                 registry = CapabilityRegistry(store)
-                pipeline = InboxPipeline(registry)
                 if args.inbox_command == "scan":
+                    pipeline = InboxPipeline(registry)
                     reports = pipeline.scan(Path(args.inbox), submitted_by=args.submitted_by)
                     _print(
                         {
@@ -998,39 +1057,49 @@ def main(argv: list[str] | None = None) -> int:
                         }
                     )
                     return 0 if all(report.valid for report in reports) else 1
+                # P7: transitions are signed envelopes from a 0600 key
+                # file; a bare --actor name is never authority.
                 actor = Identity(id=args.actor.strip(), kind=args.actor_kind)
-                if args.inbox_command == "inspect":
+                keyring = IdentityKeyring(store)
+                keyring.import_key(actor, _read_identity_key_file(args.key_file))
+                second = None
+                if getattr(args, "second_approver", None):
+                    if not getattr(args, "second_key_file", None):
+                        raise UAOError("--second-approver requires --second-key-file")
+                    second = Identity(id=args.second_approver.strip(),
+                                      kind=args.second_approver_kind)
+                    keyring.import_key(
+                        second, _read_identity_key_file(args.second_key_file))
+                pipeline = InboxPipeline(registry, keyring)
+                target = registry.get(args.component_id, args.version)
+                if target is None:
+                    raise UAOError(f"unknown component: {args.component_id}")
+                stage = args.inbox_command
+                envelope = sign_inbox_envelope(keyring, actor, target, stage)
+                if stage == "inspect":
                     component = pipeline.inspect(
-                        args.component_id, actor=actor, version=args.version
-                    )
-                elif args.inbox_command == "test":
+                        args.component_id, actor=actor, envelope=envelope,
+                        version=args.version)
+                elif stage == "test":
                     component = pipeline.contract_test(
-                        args.component_id, actor=actor, version=args.version
-                    )
-                elif args.inbox_command == "approve":
-                    # Dual-human capabilities need a second, distinct,
-                    # explicitly-typed approver; the pipeline refuses
-                    # without one instead of degrading to single approval.
-                    second = (
-                        Identity(id=args.second_approver.strip(),
-                                 kind=args.second_approver_kind)
-                        if getattr(args, "second_approver", None) else None
-                    )
+                        args.component_id, actor=actor, envelope=envelope,
+                        version=args.version)
+                elif stage == "approve":
+                    second_envelope = (
+                        sign_inbox_envelope(keyring, second, target, stage)
+                        if second is not None else None)
                     component = pipeline.approve(
-                        args.component_id, approver=actor,
-                        second_approver=second, version=args.version,
-                    )
-                elif args.inbox_command == "enable":
+                        args.component_id, approver=actor, envelope=envelope,
+                        second_approver=second, second_envelope=second_envelope,
+                        version=args.version)
+                elif stage == "enable":
                     component = pipeline.enable(
-                        args.component_id, actor=actor, version=args.version
-                    )
-                elif args.inbox_command == "reject":
+                        args.component_id, actor=actor, envelope=envelope,
+                        version=args.version)
+                elif stage == "reject":
                     component = pipeline.reject(
-                        args.component_id,
-                        actor=actor,
-                        reason=args.reason,
-                        version=args.version,
-                    )
+                        args.component_id, actor=actor, envelope=envelope,
+                        reason=args.reason, version=args.version)
                 else:  # pragma: no cover - argparse constrains this
                     parser.error(f"unknown inbox command {args.inbox_command}")
                     return 2

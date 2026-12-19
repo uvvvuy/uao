@@ -1,0 +1,78 @@
+{
+  "mutations": [
+    {
+      "file": "src/uao/service.py",
+      "id": "xss-esc-goal",
+      "killer_test": "tests.test_mutation_killers.MutationKillerTests.test_innerhtml_interpolations_all_escaped",
+      "mutant": "${p.goal}",
+      "original": "${esc(p.goal)}",
+      "why_ar": "إزالة esc() عن هدف الخطة في innerHTML تفتح XSS مخزّنًا"
+    },
+    {
+      "file": "src/uao/schema_validation.py",
+      "id": "schema-unsupported-validate",
+      "killer_test": "tests.test_mutation_killers.MutationKillerTests.test_unevaluated_properties_is_unsupported_error",
+      "mutant": "            if False:\n                issues.append(",
+      "original": "            if keyword in _UNSUPPORTED_KEYWORDS:\n                issues.append(",
+      "why_ar": "تعطيل رفض الكلمات غير المدعومة في validate يجعل unevaluatedProperties تُتجاهل صامتًا"
+    },
+    {
+      "file": "src/uao/schema_validation.py",
+      "id": "schema-unsupported-check-document",
+      "killer_test": "tests.test_mutation_killers.MutationKillerTests.test_check_schema_document_rejects_unevaluated_properties",
+      "mutant": "            if False:\n                errors.append(f\"{path}: unsupported JSON Schema keyword {keyword!r}\")",
+      "original": "            if keyword in _UNSUPPORTED_KEYWORDS:\n                errors.append(f\"{path}: unsupported JSON Schema keyword {keyword!r}\")",
+      "why_ar": "تعطيل رفض الكلمات غير المدعومة في check_schema_document يقبل مخططات لا تُنفَّذ كما كُتبت"
+    },
+    {
+      "file": "src/uao/service.py",
+      "id": "nonce-quota-disabled",
+      "killer_test": "tests.test_mutation_killers.MutationKillerTests.test_nonce_quota_exceeded_returns_429",
+      "mutant": "            if False:",
+      "original": "            if live_for_identity >= self.nonce_quota_per_identity:",
+      "why_ar": "إزالة حصة nonce لكل هوية تسمح بنمو غير محدود وإغراق يطال الجميع"
+    },
+    {
+      "file": "src/uao/service.py",
+      "id": "service-signature-always-valid",
+      "killer_test": "tests.test_audit_core.ServiceTests.test_query_tamper_breaks_signature",
+      "mutant": "        valid = True",
+      "original": "        valid = hmac.compare_digest(expected_v2, signature.lower())",
+      "why_ar": "قبول أي توقيع يلغي مصادقة HMAC للخدمة"
+    },
+    {
+      "file": "src/uao/service.py",
+      "id": "rate-limit-disabled",
+      "killer_test": "tests.test_mutation_killers.MutationKillerTests.test_rate_limit_returns_429",
+      "mutant": "            if False:",
+      "original": "            if len(window) >= self.config.rate_per_minute:",
+      "why_ar": "تعطيل حد المعدل يفتح إغراق الخدمة بهوية واحدة"
+    },
+    {
+      "file": "src/uao/isolation.py",
+      "id": "ssrf-private-ip-allowed",
+      "killer_test": "tests.test_audit_execution.IsolationTests.test_ssrf_encoded_path_and_cgnat",
+      "mutant": "    return False",
+      "original": "    return not ip.is_global",
+      "why_ar": "اعتبار كل عنوان عامًا يلغي حارس SSRF بما فيه CGNAT"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "secret-redaction-disabled",
+      "killer_test": "tests.test_uao.ApprovalAndAuditTests.test_canonical_digest_is_order_independent_and_redaction_works",
+      "mutant": "            out[key_text] = redact(item, _depth + 1)",
+      "original": "            out[key_text] = \"[REDACTED]\" if is_secret_field_name(key) else redact(item, _depth + 1)",
+      "why_ar": "تعطيل حجب الحقول السرية يسرّب الأسرار إلى التدقيق والتقارير"
+    },
+    {
+      "file": "src/uao/security.py",
+      "id": "audit-chain-verify-always-ok",
+      "killer_test": "tests.test_uao.ApprovalAndAuditTests.test_audit_chain_redacts_secrets_and_detects_tampering",
+      "mutant": "            if False:",
+      "original": "            if recomputed != event.event_digest:",
+      "why_ar": "تجاهل إعادة حساب بصمة الحدث يجعل عبث سجل التدقيق غير مكشوف"
+    }
+  ],
+  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
+  "schema_version": 1
+}

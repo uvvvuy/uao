@@ -616,9 +616,8 @@ def _golden_replay(ctx: _CaseContext) -> dict[str, Any]:
     )
     arguments = {"note_id": note_id, "text": "evaluation replay note"}
     idempotency_key = f"eval-{ctx.run_id}-replay-write"
-    action_digest = system.gateway.compute_action_digest(
-        actor=system.actor, context=context, component_id="uao.notes-writer2",
-        component_version="1.0.0", operation_id="write_note", resource=resource,
+    action_digest = system.gateway.action_digest_for(
+        actor=system.actor, context=context, component_id="uao.notes-writer2", operation_id="write_note", resource=resource,
         arguments=arguments, idempotency_key=idempotency_key,
     )
     approval = system.approvals.request(

@@ -33,6 +33,16 @@ from uao.security import ApprovalStore, AuditLog, DelegationAuthority
 from uao.storage import SQLiteStore
 
 
+
+def _attest(case_id, resolution):
+    from uao.gateway import Evidence
+    from uao.kernel.principals import PrincipalRegistry
+    registry = PrincipalRegistry()
+    registry.register(Identity(id="operator", kind="human"), controller="operator")
+    envelope = registry.sign("operator", purpose="reconcile",
+                             payload={"case_id": case_id, "resolution": resolution})
+    return Evidence(kind="human_attestation", ref="signed", envelope=envelope), registry
+
 class PersistentDemoTests(unittest.TestCase):
     def test_demo_replays_after_restart_without_duplicate_effect(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,7 +89,7 @@ class PersistentDemoTests(unittest.TestCase):
                 operations=(Operation(id="run", component_id="tool.x", name="Run"),),
             )
             registry.register(component)
-            registry.transition("tool.x", LifecycleState.QUARANTINED, actor="test")
+            registry.transition("tool.x", LifecycleState.QUARANTINED, actor="simulated-test")
             store.close()
 
             store = SQLiteStore(path)
@@ -88,7 +98,7 @@ class PersistentDemoTests(unittest.TestCase):
                 loaded = registry.get("tool.x")
                 self.assertIs(loaded.state, LifecycleState.QUARANTINED)
                 self.assertEqual(len(loaded.history), 1)
-                registry.promote_to_enabled("tool.x", actor="test")
+                registry.promote_to_enabled("tool.x", actor="simulated-test")
             finally:
                 store.close()
 
@@ -101,7 +111,7 @@ class PersistentDemoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "uao.db"
             store = SQLiteStore(path)
-            approvals = ApprovalStore(store)
+            approvals = ApprovalStore(store, simulated=True)
             approval = approvals.request(
                 action_digest="sha256:abc", requested_by="agent", summary="x"
             )
@@ -111,7 +121,7 @@ class PersistentDemoTests(unittest.TestCase):
 
             store = SQLiteStore(path)
             try:
-                approvals = ApprovalStore(store)
+                approvals = ApprovalStore(store, simulated=True)
                 self.assertEqual(approvals.approvals[approval.id].status, "consumed")
                 with self.assertRaises(ApprovalError):
                     approvals.consume(approval.id, action_digest="sha256:abc")
@@ -153,8 +163,8 @@ class PersistentGatewayTests(unittest.TestCase):
                 ),
             )
             registry.register(tool)
-            registry.promote_to_enabled("tool.flaky", actor="test")
-        approvals = ApprovalStore(store)
+            registry.promote_to_enabled("tool.flaky", actor="simulated-test")
+        approvals = ApprovalStore(store, simulated=True)
         audit = AuditLog(store)
         gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
         gateway.register_handler("tool.flaky:send", handler)
@@ -194,11 +204,10 @@ class PersistentGatewayTests(unittest.TestCase):
                 resource="external/message",
                 idempotency_key=key,
             )
-        action_digest = gateway.compute_action_digest(
+        action_digest = gateway.action_digest_for(
             actor=agent,
             context=context,
             component_id="tool.flaky",
-            component_version="1.0.0",
             operation_id="send",
             resource="external/message",
             arguments={"body": body},
@@ -242,11 +251,10 @@ class PersistentGatewayTests(unittest.TestCase):
                 self.assertEqual(calls["count"], 1)
                 case = next(iter(gateway.reconciliation_cases.values()))
                 self.assertEqual(case.status, "open")
+                evidence, principals = _attest(case.id, "succeeded")
                 gateway.reconcile(
-                    case.id,
-                    resolution="succeeded",
-                    evidence_ref="provider-receipt-123",
-                    resolver=Identity("operator", "human"),
+                    case.id, resolution="succeeded", evidence=evidence,
+                    principal_registry=principals,
                     confirmed_result={"delivered": True},
                 )
                 replay = self._execute(gateway, agent, context, grant)
@@ -308,8 +316,8 @@ tool = Component(id="tool.flaky", kind=ComponentKind.TOOL, name="Flaky", version
     operations=(Operation(id="send", component_id="tool.flaky", name="Send",
         side_effect=SideEffect.EXTERNAL_WRITE, approval_required=True),))
 registry.register(tool)
-registry.promote_to_enabled("tool.flaky", actor="test")
-gateway = ToolGateway(registry, approvals=ApprovalStore(store), audit=AuditLog(store), store=store)
+registry.promote_to_enabled("tool.flaky", actor="simulated-test")
+gateway = ToolGateway(registry, approvals=ApprovalStore(store, simulated=True), audit=AuditLog(store), store=store)
 def handler(arguments):
     Path({str(marker)!r}).write_text("started", encoding="utf-8")
     time.sleep(60)
@@ -320,8 +328,7 @@ context = ContextPack(id="ctx", goal="send", allowed_operations=frozenset({{"too
     allowed_resources=("external/*",), policy_profile="approved_write")
 grant = DelegationAuthority(store).issue_root(issuer=Identity("owner", "user"), subject=agent.id,
     operations=frozenset({{"tool.flaky:send"}}), resources=("external/*",), max_calls=200)
-digest = gateway.compute_action_digest(actor=agent, context=context, component_id="tool.flaky",
-    component_version="1.0.0", operation_id="send", resource="external/message",
+digest = gateway.action_digest_for(actor=agent, context=context, component_id="tool.flaky", operation_id="send", resource="external/message",
     arguments={{"body": "hi"}}, idempotency_key="k-send")
 approval = gateway.approvals.request(action_digest=digest, requested_by=agent.id, summary="send")
 gateway.approvals.approve(approval.id, approver=Identity("human", "human"))

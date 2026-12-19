@@ -173,7 +173,7 @@ class _MiniSystem:
 
 def _mini_system() -> _MiniSystem:
     registry = CapabilityRegistry()
-    approvals = ApprovalStore()
+    approvals = ApprovalStore(simulated=True)
     audit = AuditLog()
     gateway = ToolGateway(registry, approvals=approvals, audit=audit)
     catalog = AdapterCatalog(registry, gateway)
@@ -192,18 +192,17 @@ def _grant_and_context(system: _MiniSystem, operation_keys: frozenset[str],
                        *, goal: str = "chaos probe",
                        resources: tuple[str, ...] = ("notes/*",),
                        profile: str = "read_only"):
-    grant = system.authority.issue_root(
-        issuer=system.owner, subject=system.actor.id,
-        operations=operation_keys, resources=resources,
-        ttl_seconds=3600, max_calls=1000, depth_remaining=3,
-        budget_units=1000,
-    )
     context = ContextPack(
         id=f"ctx-chaos-{uuid.uuid4().hex[:8]}", goal=goal,
         allowed_operations=operation_keys, allowed_resources=resources,
         policy_profile=profile,
     )
-    grant.context_pack_id = context.id
+    grant = system.authority.issue_root(
+        issuer=system.owner, subject=system.actor.id,
+        operations=operation_keys, resources=resources,
+        ttl_seconds=3600, max_calls=1000, depth_remaining=3,
+        budget_units=1000, context_pack_id=context.id,
+    )
     return grant, context
 
 

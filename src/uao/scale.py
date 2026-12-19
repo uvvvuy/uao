@@ -61,7 +61,7 @@ def run_scale_test(
         raise ValueError("failure_every out of range")
     started = time.perf_counter()
     registry = CapabilityRegistry()
-    approvals = ApprovalStore()
+    approvals = ApprovalStore(simulated=True)
     audit = AuditLog()
     gateway = ToolGateway(registry, approvals=approvals, audit=audit)
     catalog = AdapterCatalog(registry, gateway)
@@ -203,6 +203,10 @@ def run_scale_test(
         "registered_tools": int(counts["tools"]),  # type: ignore[arg-type]
         "components_by_kind": counts["components_by_kind"],
         "approved_components": approved,
+        # Honest split (P11): scale approval is single-actor bootstrap
+        # promotion, not distinct-human inbox approval.
+        "approved_via_bootstrap": approved,
+        "approved_by_distinct_humans": 0,
         "enabled_components": enabled,
         "active_components": len(active_components),
         "max_concurrent_observed": orchestrator.max_concurrent_observed,
@@ -235,7 +239,8 @@ def format_scale_ar(report: dict[str, Any]) -> str:
             "اختبار حجم UAO المحلي (نطاق صريح، ليس إنتاجًا موزعًا)",
             f"- مسجل: {report['registered_components']} مكوّن "
             f"(وكلاء {report['registered_agents']}، أدوات {report['registered_tools']})",
-            f"- معتمد عبر بوابات دورة الحياة: {report['approved_components']}، "
+            f"- معتمد عبر ترقية bootstrap أحادية الفاعل: {report['approved_via_bootstrap']} "
+            f"(بفاعلين بشريين مختلفين: {report['approved_by_distinct_humans']})، "
             f"مفعّل: {report['enabled_components']}",
             f"- نشط فعليًا في الدفعة: {report['active_components']}، "
             f"أقصى تزامن مرصود: {report['max_concurrent_observed']}",

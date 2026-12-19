@@ -1,0 +1,196 @@
+{
+  "description": "External tools. A tool never chooses its own authority; every tool adapter passes the conformance kit before activation.",
+  "digest": "sha256:de2adfd11815a99509a8e7fbde6def353ff83e03f15d1ca4c521ebb426d8132d",
+  "operations": [
+    {
+      "approval_mode": "none",
+      "capability": "tool.records.search",
+      "component_id": "tool.records",
+      "component_kind": "tool",
+      "cost_model": {
+        "price_per_unit": 0.5,
+        "provider": "mcp-tool",
+        "unit": "call"
+      },
+      "effect_class": "read",
+      "evidence_type": "tool_result",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "collection": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "query": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection",
+          "query"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Search records",
+      "operation_id": "search_records",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "tool:read"
+      ],
+      "resource_template": "records/{collection}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "human_required",
+      "capability": "tool.records.update",
+      "component_id": "tool.records",
+      "component_kind": "tool",
+      "cost_model": {
+        "price_per_unit": 1,
+        "provider": "mcp-tool",
+        "unit": "call"
+      },
+      "effect_class": "idempotent_keyed",
+      "evidence_type": "tool_result",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "collection": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "record_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection",
+          "record_id",
+          "value"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Update a record (idempotency-keyed)",
+      "operation_id": "update_record",
+      "outcome_probe": "get_record",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "record_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "updated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "record_id",
+          "updated"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "tool:write"
+      ],
+      "resource_template": "records/{collection}/{record_id}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "none",
+      "capability": "tool.records.get",
+      "component_id": "tool.records",
+      "component_kind": "tool",
+      "cost_model": {
+        "price_per_unit": 0.2,
+        "provider": "mcp-tool",
+        "unit": "call"
+      },
+      "effect_class": "read",
+      "evidence_type": "tool_result",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "collection": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "record_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "collection",
+          "record_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Get a record (outcome probe)",
+      "operation_id": "get_record",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "occurred": {
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurred"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "tool:read"
+      ],
+      "resource_template": "records/{collection}/{record_id}",
+      "reversibility": "none"
+    }
+  ],
+  "pack_id": "tool",
+  "principals": [
+    {
+      "id": "mcp-tool",
+      "kind": "tool",
+      "name": "MCP tool server"
+    }
+  ],
+  "title": "Tool (MCP-style)",
+  "version": "1.0.0"
+}

@@ -14,6 +14,7 @@ from .canonical import digest, redact, scrub_text, scrub_value
 from .errors import (
     ApprovalError,
     HandlerError,
+    KnownFailure,
     IdempotencyConflict,
     PolicyDenied,
     UnknownOutcomeBlocked,
@@ -22,7 +23,10 @@ from .errors import (
 )
 from .models import ContextPack, Identity, utcnow
 from .registry import CapabilityRegistry
-from .security import ApprovalStore, AuditLog, DelegationGrant, PolicyEngine, grant_chain
+from .security import (
+    ApprovalStore, AuditLog, DelegationGrant, PolicyEngine, grant_chain,
+    resolve_grant_proof,
+)
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -57,6 +61,7 @@ class ToolCallAttempt:
     error: str | None = None
     policy_decision_id: str | None = None
     approval_id: str | None = None
+    action_fingerprint: str = ""
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
 
@@ -72,6 +77,22 @@ class ReconciliationCase:
     opened_at: datetime = field(default_factory=utcnow)
     due_at: datetime = field(default_factory=lambda: utcnow() + timedelta(hours=4))
     resolved_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """Typed reconciliation evidence (H3).  Free text is not evidence.
+
+    kind: probe | external_receipt | human_attestation.  Only a probe
+    executed by the kernel itself, or a signed human attestation from a
+    verified principal != original actor, can close a case.
+    """
+
+    kind: str
+    ref: str = ""
+    result: dict[str, Any] | None = None
+    principal: Any = None  # VerifiedPrincipal for human_attestation
+    envelope: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -106,7 +127,7 @@ class ToolGateway:
                 raise ValidationError("audit log must use the same durable store as the gateway")
         self.approvals = approvals or ApprovalStore(store)
         self.audit = audit or AuditLog(store)
-        self._handlers: dict[str, Handler] = {}
+        self.__handlers: dict[str, Handler] = {}
         self._active_attempts: set[str] = set()
         self._prepare_lock = threading.RLock()
         self._condition = threading.Condition()
@@ -194,9 +215,15 @@ class ToolGateway:
             raise ValidationError(f"handler for unknown operation: {operation_key}")
         if not callable(handler):
             raise ValidationError("handler must be callable")
+        from .models import LifecycleState
+        if component.state is not LifecycleState.ENABLED:
+            raise ValidationError(
+                f"handler registration requires ENABLED component, "
+                f"{component_id} is {component.state.value}"
+            )
         with self._prepare_lock:
-            replaced = operation_key in self._handlers
-            self._handlers[operation_key] = handler
+            replaced = operation_key in self.__handlers
+            self.__handlers[operation_key] = handler
             if replaced:
                 self.audit.append(
                     "tool_call.handler_replaced", actor="system",
@@ -255,7 +282,7 @@ class ToolGateway:
         idempotency_key: str,
     ) -> str:
         operation = component.operation(operation_id) if component else None
-        handler = self._handlers.get(f"{component.id}:{operation_id}") if component else None
+        handler = self.__handlers.get(f"{component.id}:{operation_id}") if component else None
         handler_identity = None
         if handler is not None:
             handler_identity = (
@@ -285,6 +312,18 @@ class ToolGateway:
             policy_version=getattr(self.policy, "policy_version", "uao-policy-0.1"),
         )
 
+    def action_digest_for(self, *, actor: Identity, context: ContextPack,
+                          component_id: str, operation_id: str,
+                          resource: str, arguments: dict[str, Any],
+                          idempotency_key: str) -> str:
+        """The only digest approvals may bind (manifest/handler/policy)."""
+        component = self.registry.get(component_id)
+        return self._enriched_action_digest(
+            actor=actor, context=context, component=component,
+            operation_id=operation_id, resource=resource,
+            arguments=arguments, idempotency_key=idempotency_key,
+        )
+
     def execute(self, **kwargs: Any) -> GatewayResult:
         """Thread-safe entry: reservation is serialised, handlers run parallel.
 
@@ -309,22 +348,88 @@ class ToolGateway:
         *,
         actor: Identity,
         context: ContextPack,
-        grant: DelegationGrant | None,
-        component_id: str,
-        operation_id: str,
-        arguments: dict[str, Any],
-        resource: str,
-        idempotency_key: str,
+        grant: DelegationGrant | None = None,
+        component_id: str = "",
+        operation_id: str = "",
+        arguments: dict[str, Any] | None = None,
+        resource: str | None = None,
+        idempotency_key: str = "",
+        grant_id: str | None = None,
         approval_id: str | None = None,
         budget_cost: int = 1,
     ) -> GatewayResult:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
             raise ValidationError("idempotency_key is required")
+        if arguments is None:
+            arguments = {}
         if not isinstance(arguments, dict):
             raise ValidationError("arguments must be an object")
+        # Authority as proof (C2): only the grant *reference* is taken
+        # from the caller; the kernel fetches the authority's object
+        # and re-verifies its digest.  A fabricated or mutated grant
+        # resolves to None and policy denies.
+        reference = grant_id or (grant.id if grant is not None else None)
+        grant = resolve_grant_proof(reference) if reference else None
+        component = self.registry.get(component_id)
+        operation_obj = component.operation(operation_id) if component else None
+        # Resource derived from arguments (C3), never merely supplied.
+        if operation_obj is not None and operation_obj.resource_template:
+            try:
+                derived = operation_obj.derive_resource(arguments)
+            except ValidationError as exc:
+                self.audit.append(
+                    "tool_call.denied", actor=actor.id,
+                    subject=f"{component_id}:{operation_id}",
+                    payload={"reasons": [str(exc)]},
+                )
+                raise PolicyDenied(str(exc)) from None
+            if resource is not None and derived is not None:
+                from .models import _normalise_resource_path
+                if _normalise_resource_path(resource) != derived:
+                    self.audit.append(
+                        "tool_call.denied", actor=actor.id,
+                        subject=f"{component_id}:{operation_id}",
+                        payload={"reasons": ["resource does not match arguments"]},
+                    )
+                    raise PolicyDenied("resource does not match arguments")
+            resource = derived or resource
         if not isinstance(resource, str) or not resource.strip():
             raise ValidationError("resource is required")
-        component = self.registry.get(component_id)
+        # Declared input schema + safety envelope are enforced at
+        # execution time, not only at inbox test time (M6/P8).
+        if operation_obj is not None and operation_obj.input_schema:
+            from .schema_validation import schema_errors
+            errors = schema_errors(arguments, operation_obj.input_schema)
+            if errors:
+                self.audit.append(
+                    "tool_call.denied", actor=actor.id,
+                    subject=f"{component_id}:{operation_id}",
+                    payload={"reasons": [f"input_schema: {e}" for e in errors]},
+                )
+                raise PolicyDenied("arguments violate input_schema: " + "; ".join(errors))
+        if operation_obj is not None and operation_obj.safety_envelope:
+            for field_name, bounds in operation_obj.safety_envelope.items():
+                value = arguments.get(field_name)
+                if isinstance(bounds, dict) and isinstance(value, (int, float)) \
+                        and not isinstance(value, bool):
+                    if "min" in bounds and value < bounds["min"]:
+                        raise PolicyDenied(f"safety_envelope: {field_name} below minimum")
+                    if "max" in bounds and value > bounds["max"]:
+                        raise PolicyDenied(f"safety_envelope: {field_name} above maximum")
+        # Key rotation cannot bypass an open unknown outcome (H4):
+        # same action fingerprint with a fresh idempotency key is
+        # refused until reconciliation.
+        fingerprint = digest({
+            "actor": actor.id, "component": component_id,
+            "operation": operation_id, "resource": resource,
+            "arguments": arguments,
+        })
+        for other in self.attempts.values():
+            if other.status == "unknown_outcome" and getattr(other, "action_fingerprint", "") == fingerprint:
+                raise UnknownOutcomeBlocked(
+                    "an identical action has an open unknown outcome; "
+                    "reconcile before any retry with a new key"
+                )
         component_version = component.version if component else "unknown"
         operation_key = f"{component_id}:{operation_id}"
         basic_digest = self.compute_action_digest(
@@ -342,20 +447,14 @@ class ToolGateway:
             operation_id=operation_id, resource=resource,
             arguments=arguments, idempotency_key=idempotency_key,
         ) if component is not None else basic_digest
-        # Prefer the manifest/handler/policy-bound digest.  The basic
-        # digest is accepted only when an existing approval/attempt was
-        # created with it by a legacy caller that could not supply the
-        # binding; both bind the real argument values.
+        # Only the manifest/handler/policy-bound digest is accepted
+        # (M1): approvals minted against a weaker digest never execute.
         action_digest = enriched_digest
-        if approval_id:
-            existing = self.approvals.approvals.get(approval_id)
-            if existing is not None and existing.action_digest == basic_digest:
-                action_digest = basic_digest
         scoped_key = self.scoped_idempotency_key(actor.id, operation_key, idempotency_key)
         previous_id = self._idempotency.get(scoped_key)
         if previous_id is not None:
             previous = self.attempts[previous_id]
-            if previous.action_digest not in {basic_digest, enriched_digest}:
+            if previous.action_digest != enriched_digest:
                 raise IdempotencyConflict(
                     "idempotency key was already used for a different action"
                 )
@@ -364,7 +463,27 @@ class ToolGateway:
                 raise UnknownOutcomeBlocked(
                     "previous attempt has unknown outcome; reconcile before any retry"
                 )
-            if previous.status in {"succeeded", "reconciled"} and previous.result is not None:
+            if previous.status == "reconciled_failed":
+                raise IdempotencyConflict(
+                    "attempt was reconciled as failed; it never replays a result"
+                )
+            if previous.status in {"succeeded", "reconciled", "reconciled_succeeded"} and previous.result is not None:
+                # Result integrity (M2): replayed result must match the
+                # digest recorded in the audit chain at completion.
+                recorded = None
+                for event in self.audit.events:
+                    if event.event_type in {"tool_call.succeeded", "tool_call.reconciled"} \
+                            and event.payload.get("attempt_id") == previous.id \
+                            and event.payload.get("result_digest"):
+                        recorded = event.payload["result_digest"]
+                if recorded is not None and digest(previous.result) != recorded:
+                    self.audit.append(
+                        "tool_call.replay_denied", actor=actor.id,
+                        subject=operation_key,
+                        payload={"attempt_id": previous.id,
+                                 "reasons": ["state tampered: result digest mismatch"]},
+                    )
+                    raise PolicyDenied("state tampered: recorded result digest mismatch")
                 # Replay is not a policy bypass: component, context,
                 # grant and every ancestor are rechecked now.  Only
                 # call/budget exhaustion (which the original call itself
@@ -393,7 +512,7 @@ class ToolGateway:
                     raise PolicyDenied(
                         "operation now requires approval; replay refused"
                     )
-                if operation_key not in self._handlers:
+                if operation_key not in self.__handlers:
                     raise PolicyDenied("no registered handler for operation")
                 self.audit.append(
                     "tool_call.replayed",
@@ -447,7 +566,7 @@ class ToolGateway:
                 },
             )
             raise PolicyDenied("; ".join(decision.reasons))
-        handler = self._handlers.get(operation_key)
+        handler = self.__handlers.get(operation_key)
         if handler is None:
             self.audit.append(
                 "tool_call.denied",
@@ -476,6 +595,7 @@ class ToolGateway:
             status="running",
             policy_decision_id=decision.id,
             approval_id=approval_id,
+            action_fingerprint=fingerprint,
         )
         # Reserve intent, idempotency, approval consumption, grant call
         # budget, and the audit event atomically before any effect.  If
@@ -566,8 +686,35 @@ class ToolGateway:
                     f"outcome unknown for attempt {attempt.id}; "
                     f"reconciliation case {case.id} opened"
                 ) from None
-            except Exception as exc:  # handler failure is a known failure
+            except Exception as exc:
+                # Certainty is earned, not assumed (H4): for a non-read
+                # operation any handler exception after dispatch is an
+                # unknown outcome unless the adapter explicitly proves
+                # failure before send via KnownFailure(before_send=True).
+                operation_now = component.operation(operation_id) if component else None
+                is_read = operation_now is not None and operation_now.effect_class == "read"
+                known = is_read or bool(getattr(exc, "before_send", False))
                 error = scrub_text(f"{type(exc).__name__}: {exc}")
+                if not known:
+                    case = ReconciliationCase(
+                        id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
+                    )
+                    self._finish_attempt(
+                        attempt, scoped_key, status="unknown_outcome",
+                        error=error,
+                        audit_event="tool_call.unknown_outcome",
+                        audit_actor=actor.id,
+                        audit_payload={
+                            "attempt_id": attempt.id,
+                            "reconciliation_case_id": case.id,
+                            "error": error,
+                        },
+                        case=case,
+                    )
+                    raise UnknownOutcomeBlocked(
+                        f"outcome unknown for attempt {attempt.id}; "
+                        f"reconciliation case {case.id} opened"
+                    ) from None
                 self._finish_attempt(
                     attempt, scoped_key, status="failed", error=error,
                     audit_event="tool_call.failed", audit_actor=actor.id,
@@ -711,10 +858,24 @@ class ToolGateway:
         case_id: str,
         *,
         resolution: str,
-        evidence_ref: str,
-        resolver: Identity,
+        evidence: Evidence | None = None,
+        resolver: Identity | None = None,
         confirmed_result: dict[str, Any] | None = None,
+        evidence_ref: str | None = None,
+        principal_registry: Any | None = None,
     ) -> ReconciliationCase:
+        """Close an unknown outcome only with typed, verifiable evidence.
+
+        Free-text ``evidence_ref`` is deleted (H3): it raises.  Accepted:
+        probe (kernel executes the declared outcome_probe itself),
+        external_receipt (verified through that probe), or
+        human_attestation (VerifiedPrincipal != original actor, or a
+        signed envelope verified against a PrincipalRegistry).
+        """
+        if evidence_ref is not None:
+            raise ValidationError(
+                "evidence_ref free text is not evidence; pass typed Evidence"
+            )
         case = self.reconciliation_cases.get(case_id)
         if case is None:
             raise ValidationError("unknown reconciliation case")
@@ -722,28 +883,72 @@ class ToolGateway:
             raise ValidationError(f"reconciliation case is already {case.status}")
         if resolution not in {"succeeded", "failed"}:
             raise ValidationError("resolution must be 'succeeded' or 'failed'")
-        if not evidence_ref.strip():
-            raise ValidationError("reconciliation requires evidence")
-        if resolver.kind not in {"user", "human", "system"}:
-            raise ValidationError("an agent cannot reconcile its own unknown outcome")
+        if evidence is None or evidence.kind not in {
+            "probe", "external_receipt", "human_attestation",
+        }:
+            raise ValidationError("typed Evidence is required to reconcile")
         attempt = self.attempts[case.attempt_id]
-        if resolver.id == attempt.actor:
-            raise ValidationError("actor cannot reconcile its own unknown outcome")
-        case_snapshot = (
-            case.status,
-            case.resolution,
-            case.evidence_refs,
-            case.resolved_at,
-        )
+        component_id, _, operation_id = attempt.operation_key.partition(":")
+        component = self.registry.get(component_id)
+        operation = component.operation(operation_id) if component else None
+        result: dict[str, Any] | None = None
+        resolver_id = ""
+        if evidence.kind in {"probe", "external_receipt"}:
+            probe_id = operation.outcome_probe if operation else ""
+            probe_handler = self.__handlers.get(f"{component_id}:{probe_id}") if probe_id else None
+            if probe_handler is None:
+                raise ValidationError(
+                    "no outcome_probe declared/registered; probe evidence "
+                    "cannot be verified by the kernel"
+                )
+            probe_result = probe_handler({
+                "idempotency_key": attempt.idempotency_key,
+                "attempt_id": attempt.id,
+                "receipt": evidence.ref,
+            })
+            if not isinstance(probe_result, dict) or "happened" not in probe_result:
+                raise ValidationError("outcome_probe must return {'happened': bool, ...}")
+            happened = bool(probe_result["happened"])
+            if happened != (resolution == "succeeded"):
+                raise ValidationError("probe evidence contradicts the resolution")
+            result = dict(probe_result.get("result") or {"reconciled": resolution})
+            resolver_id = "kernel-probe"
+        else:  # human_attestation
+            principal = evidence.principal
+            if evidence.envelope is not None and principal_registry is not None:
+                principal, payload = principal_registry.verify(
+                    evidence.envelope, purpose="reconcile",
+                    different_from=attempt.actor,
+                )
+                if payload.get("case_id") != case_id or payload.get("resolution") != resolution:
+                    raise ValidationError("attestation envelope does not match this case")
+            if principal is None or not getattr(principal, "verified", False):
+                raise ValidationError(
+                    "human_attestation requires a VerifiedPrincipal from a "
+                    "signed envelope; self-asserted identity is refused"
+                )
+            if principal.kind not in {"user", "human"}:
+                raise ValidationError("only a verified human may attest")
+            if principal.id == attempt.actor:
+                raise ValidationError("actor cannot reconcile its own unknown outcome")
+            resolver_id = principal.id
+            result = dict(confirmed_result or evidence.result or {"reconciled": resolution})
+        case_snapshot = (case.status, case.resolution, case.evidence_refs, case.resolved_at)
         attempt_snapshot = (attempt.status, attempt.result, attempt.updated_at)
         audit_len_before = len(self.audit.events)
         case.status = f"resolved_{resolution}"
         case.resolution = resolution
-        case.evidence_refs = (*case.evidence_refs, evidence_ref)
+        case.evidence_refs = (*case.evidence_refs, f"{evidence.kind}:{evidence.ref}")
         case.resolved_at = utcnow()
-        attempt.status = "reconciled"
-        attempt.result = dict(scrub_value(confirmed_result or {"reconciled": resolution}))
+        if resolution == "succeeded":
+            attempt.status = "reconciled_succeeded"
+            attempt.result = dict(scrub_value(result or {}))
+        else:
+            # reconciled_failed is terminal and never replays a result.
+            attempt.status = "reconciled_failed"
+            attempt.result = None
         attempt.updated_at = utcnow()
+        result_digest = digest(attempt.result) if attempt.result is not None else None
         try:
             with self.store.transaction() if self.store is not None else nullcontext():
                 if self.store is not None:
@@ -754,13 +959,15 @@ class ToolGateway:
                     self.store.save_case(case)
                 self.audit.append(
                     "tool_call.reconciled",
-                    actor=resolver.id,
+                    actor=resolver_id,
                     subject=attempt.operation_key,
                     payload={
                         "attempt_id": attempt.id,
                         "reconciliation_case_id": case.id,
                         "resolution": resolution,
-                        "evidence_ref": evidence_ref,
+                        "evidence_kind": evidence.kind,
+                        "evidence_ref": f"{evidence.kind}:{evidence.ref}",
+                        "result_digest": result_digest,
                     },
                 )
         except BaseException:
@@ -769,3 +976,36 @@ class ToolGateway:
             del self.audit.events[audit_len_before:]
             raise
         return case
+
+    def reconcile_auto(self) -> list[str]:
+        """Close open cases whose declared outcome_probe can decide."""
+        closed: list[str] = []
+        for case in list(self.reconciliation_cases.values()):
+            if case.status != "open":
+                continue
+            attempt = self.attempts[case.attempt_id]
+            component_id, _, operation_id = attempt.operation_key.partition(":")
+            component = self.registry.get(component_id)
+            operation = component.operation(operation_id) if component else None
+            if operation is None or not operation.outcome_probe:
+                continue
+            probe_handler = self.__handlers.get(
+                f"{component_id}:{operation.outcome_probe}")
+            if probe_handler is None:
+                continue
+            try:
+                probe_result = probe_handler({
+                    "idempotency_key": attempt.idempotency_key,
+                    "attempt_id": attempt.id, "receipt": "",
+                })
+            except Exception:
+                continue
+            if not isinstance(probe_result, dict) or "happened" not in probe_result:
+                continue
+            self.reconcile(
+                case.id,
+                resolution="succeeded" if probe_result["happened"] else "failed",
+                evidence=Evidence(kind="probe", ref="auto"),
+            )
+            closed.append(case.id)
+        return closed

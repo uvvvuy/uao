@@ -1,0 +1,233 @@
+{
+  "description": "Employees and teams as principals; work is assigned, never commanded. Completion evidence is a signed human envelope; latency is hours to days, with SLA escalation as notification, not execution.",
+  "digest": "sha256:7fbb3c4e10d877859ea19a1097f96e6c04f5f3b8d2cb41d419cab4c6d952467a",
+  "operations": [
+    {
+      "approval_mode": "human_required",
+      "capability": "human.task.assign",
+      "compensation_operation": "cancel_task",
+      "component_id": "org.tasks",
+      "component_kind": "human",
+      "cost_model": {
+        "price_per_unit": 1,
+        "provider": "human-org",
+        "unit": "task"
+      },
+      "effect_class": "compensable",
+      "evidence_type": "signed_human",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sla_hours": {
+            "type": "number"
+          },
+          "task_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignee",
+          "task_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "latency_class": "hours",
+      "name": "Assign task to a person",
+      "operation_id": "assign_task",
+      "outcome_probe": "check_task",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "human_task_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "human_task_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "quality": 0.9,
+      "required_scopes": [
+        "human:assign"
+      ],
+      "resource_template": "tasks/{assignee}/{task_id}",
+      "reversibility": "compensable"
+    },
+    {
+      "approval_mode": "human_required",
+      "capability": "human.task.cancel",
+      "component_id": "org.tasks",
+      "component_kind": "human",
+      "cost_model": {
+        "price_per_unit": 0.5,
+        "provider": "human-org",
+        "unit": "task"
+      },
+      "effect_class": "non_idempotent",
+      "evidence_type": "signed_human",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "task_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignee",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "minutes",
+      "name": "Cancel an assigned task",
+      "operation_id": "cancel_task",
+      "outcome_probe": "check_task",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "human_task_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "human_task_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "human:assign"
+      ],
+      "resource_template": "tasks/{assignee}/{task_id}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "none",
+      "capability": "human.task.check",
+      "component_id": "org.tasks",
+      "component_kind": "human",
+      "cost_model": {
+        "price_per_unit": 0.1,
+        "provider": "human-org",
+        "unit": "call"
+      },
+      "effect_class": "read",
+      "evidence_type": "signed_human",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "task_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "assignee",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Check task status and evidence",
+      "operation_id": "check_task",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "occurred": {
+            "type": "boolean"
+          },
+          "task_status": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurred",
+          "task_status"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "human:read"
+      ],
+      "resource_template": "tasks/{assignee}/{task_id}",
+      "reversibility": "none"
+    }
+  ],
+  "pack_id": "human-org",
+  "principals": [
+    {
+      "id": "employee",
+      "kind": "human",
+      "name": "Employee",
+      "roles": [
+        "assignee"
+      ]
+    },
+    {
+      "id": "team-lead",
+      "kind": "human",
+      "name": "Team lead",
+      "roles": [
+        "assigner",
+        "approver"
+      ]
+    },
+    {
+      "controller": "team-lead",
+      "id": "department",
+      "kind": "team",
+      "name": "Department"
+    }
+  ],
+  "title": "Human organisation",
+  "version": "1.0.0"
+}

@@ -1,6 +1,6 @@
 # حالة UAO
 
-آخر تحديث: 2026-12-18
+آخر تحديث: 2026-12-19
 
 ## الخلاصة
 
@@ -24,7 +24,7 @@
 - خط inbox كامل: اكتشاف ← حجر ← فحص ← اختبار عقد ثابت دون تنفيذ ← اعتماد من مختلف عن المقدّم ← تفعيل منفصل، مع منع القفز وإعادة التحقق عند كل بوابة وسجل أحداث مؤرخ دائم في SQLite.
 - قياس مرجعي محلي أولي بالمكتبة القياسية فقط (`src/uao/benchmark.py`): خمس مهام ثابتة (قراءة عبر البوابة، كتابة قابلة للتراجع بموافقة مع تراجع فعلي، replay دون أثر مكرر، رفض سياسة/تفويض، تحقق ثابت من العقود الثلاثة عشر وبيان inbox) على حالة SQLite مؤقتة افتراضيًا أو `--state` صريحة، بزمن متوسط/p50/p95/أقصى ونجاح ومحاولات بوابة وأحداث تدقيق وحجم قاعدة لكل مهمة وللمجموع، وتقرير JSON وملخص عربي، وحد تكرار 1–50 داخل ميزانية التفويض التجريبية. «التكلفة» مؤشرات موارد محلية فقط.
 - أمثلة صالحة للعقود الثلاثة عشر و14 مثالًا غير صالح في `examples/contracts/`، وبيانات مثال كاملة بعقد v0.4.
-- مخزن SQLite بإصدار مخطط 1 وقفل كاتب واحد وWAL ومزامنة كاملة، يحفظ القدرات ودورة حياتها والتفويضات والموافقات والمحاولات والنتائج ومنع التكرار والتدقيق والمصالحة وملاحظات الـdemo.
+- مخزن SQLite (انظر إصدار المخطط الحالي أدناه) وقفل كاتب واحد وWAL ومزامنة كاملة، يحفظ القدرات ودورة حياتها والتفويضات والموافقات والمحاولات والنتائج ومنع التكرار والتدقيق والمصالحة وملاحظات الـdemo.
 - حجز ذري قبل الأثر لقصد التنفيذ ومفتاح idempotency واستهلاك الموافقة وميزانية التفويض وحدث التدقيق؛ وتسجيل ذري للنتيجة أو الفشل أو النتيجة المجهولة مع التدقيق وحالة المصالحة.
 - استرداد عند إعادة الفتح: `prepared/running` تصبح `unknown_outcome` مع حالة مصالحة، ولا تُعاد إعادة الإرسال؛ والمكتمل يُعاد replay دون أثر مكرر.
 - رفض fail-closed لقاعدة تالفة أو مخطط غير مدعوم أو سلسلة تدقيق معبث بها أو كاتب ثانٍ حي.
@@ -58,7 +58,6 @@
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
-# Ran 237 tests — OK (216 prior + 21 cluster/container)
 # Includes: 100 approved tasks across 20 close/reopen cycles with replay
 # checks, and a real child-process kill during a handler followed by
 # unknown_outcome recovery without re-dispatch.
@@ -110,7 +109,7 @@ PYTHONPATH=src python3 -m uao benchmark --iterations 20
 ## حالة git
 
 - المستودع البعيد: `uvvvuy/uao`، والفرع الرئيسي `main`.
-- أحدث commit مدفوع معروف: `151ef08a62977b00775bfa8e9bc74f96e9bcf48e` لشريحة العقود وinbox والقياس.
+- أحدث commit مدفوع معروف: `e6ec5ffabce75da24541494f254cd81f3e1cfd19`؛ عمل التصليب 0.4.0 مدفوع دفعة مجمعة واحدة.
 - نسخة العمل المحلية في `~/workspace/projects/uao`؛ شرائح المحولات/المنسق/الحجم والأسرار/الهوية/العزل/الموصلات/المخطط/التشغيل والخدمة/الواجهة/العمال/الاكتشاف/التقييم وإصدار 0.2.0 المصلّب وبروتوكول العنقود 0.3.0 مدفوعة إلى GitHub دفعة مجمعة واحدة.
 
 ## الخطوة التالية
@@ -124,7 +123,6 @@ PYTHONPATH=src python3 -m uao benchmark --iterations 20
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -q
-# Ran 98 tests — OK
 
 PYTHONPATH=src python3 -m uao plan-demo --state /tmp/uao-universal.db
 # first=waiting (company task), company=succeeded, final=succeeded
@@ -145,7 +143,6 @@ PYTHONPATH=src python3 -m uao scale-test
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -q
-# Ran 98 tests — OK
 
 PYTHONPATH=src python3 -m uao goal-review /tmp/uao-goal.json
 # executable=true, estimated_calls=2, estimated_cost_units=2.0
@@ -168,7 +165,6 @@ PYTHONPATH=src python3 -m uao gate-report --state /tmp/uao-universal.db
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -q
-# Ran 237 tests — OK (216 prior + 21 cluster/container)
 # Includes: signed API goal->queue->worker->company evidence->resume,
 # auth/replay/role/body-size refusals, and a real worker process killed
 # mid-job then recovered with exactly one recorded effect.
@@ -205,7 +201,6 @@ PYTHONPATH=src python3 -m uao scale-test
 ```bash
 scripts/release-check.sh --out /tmp/uao-release-0.2.0.json
 # فحص إصدار UAO 0.2.0 المحلي: ناجح
-# unit tests 216 OK (70.8s); evaluation 14/14, correct rejection 5/5,
 #   undetected hallucinations 0, p95 23.6ms
 # scale: registered/approved/enabled=2100 (1000 agents + 1000 tools + 100),
 #   active=160, max_concurrent=29, tasks 450/500 (50 injected failures),
@@ -227,7 +222,6 @@ scripts/release-check.sh --out /tmp/uao-release-0.2.0.json
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -q
-# Ran 237 tests in 79.2s — OK (216 prior + 21 cluster/container)
 
 PYTHONPATH=src python3 -m uao cluster test --tasks 60 --nodes 3
 # 3 worker processes, killed node rescheduled, effect exactly once,
@@ -248,7 +242,6 @@ PYTHONPATH=src python3 -m uao cluster container-check
 ```bash
 scripts/release-check.sh --out /tmp/uao-release-0.3.0.json
 # فحص إصدار UAO 0.3.0 المحلي: ناجح
-# unit tests 237 OK; evaluation 14/14; scale 2100 components 450/500;
 # benchmark ok; chaos 9/9; cluster 24/24 tasks p95 224.9ms; gate ok.
 ```
 
@@ -269,3 +262,14 @@ scripts/release-check.sh --out /tmp/uao-release-0.3.0.json
 
 ### ما بقي خارج الإثبات
 لا إنتاج موزع، لا إجماع/قاعدة موزعة، لا أجهزة/شبكة حقيقية، لا مزودون بمفاتيح وحصص مالية، لا KMS/HSM/IdP، لا عزل حاويات/microVM منفذ على مضيف التحقق، ولا إغلاق S0-013. مصفوفة الاكتمال وخطة التشغيل لغير التقني في `README.md` و`docs/USER_GUIDE_AR.md`.
+
+<!-- GENERATED:BEGIN -->
+## أرقام فعلية (مولّدة آليًا — لا تُحرَّر يدويًا)
+
+- التاريخ: 2026-12-18
+- إصدار الحزمة (`__version__`): 0.4.0
+- عدد اختبارات `tests/test_*.py` (عدّ AST، لا تشغيل): 388
+- git HEAD: غير متاح
+- البيئة: Python 3.12.3، Linux-7.0.0-58-generic-x86_64-with-glibc2.39، cpu_count=4
+- release.json: غير موجود؛ الأرقام أعلاه من فحوصات خفيفة محلية فقط، وليست نتيجة release-check.
+<!-- GENERATED:END -->

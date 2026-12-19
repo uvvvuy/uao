@@ -7,6 +7,18 @@ to QUARANTINED.  Inspection, contract testing, approval, and enablement are
 separate, ordered gates.  Nothing here imports, executes, installs, or
 auto-enables an incoming component; approval requires an identity different
 from the submitter, and enablement is a further separate step.
+
+Separation of duties (P7): every gate transition -- inspect, test,
+approve, enable, reject -- requires a signed envelope
+(``IdentityKeyring`` in ``vault.py``) whose payload binds
+``component_id``/``version``/``manifest_digest``/``stage``, verified
+against the key registry and stored in full in the lifecycle record.
+The matrix in ``data/policy/sod.json`` is read at pipeline
+construction and may only tighten the floor enforced in code: bare
+names / self-asserted ``Identity`` objects without an envelope are
+refused, so one operator inventing five names fails at ``inspect``.
+The submitter name from ``scan`` remains an unauthenticated label;
+gate actors must differ from it, which fails closed on name squatting.
 """
 
 from __future__ import annotations
@@ -22,8 +34,8 @@ from typing import Any
 
 from urllib.parse import urlsplit
 
-from .canonical import digest, is_secret_field_name, scrub_text
-from .errors import LifecycleError, RegistryError, ValidationError
+from .canonical import canonical_json, digest, is_secret_field_name, scrub_text
+from .errors import IdentityError, LifecycleError, RegistryError, ValidationError
 from .models import Component, ComponentKind, Identity, LifecycleState, Operation, SideEffect, utcnow
 from .registry import CapabilityRegistry
 from .schema_validation import check_schema_document, load_contract_schemas, schema_errors
@@ -846,36 +858,141 @@ def discover_inbox(
     return reports
 
 
-def _require_actor(
-    actor: str | Identity, *, role: str,
-    kinds: frozenset[str] = frozenset({"user", "human", "system"}),
-    require_identity: bool = False,
-) -> str:
-    """Resolve a gate actor.
-
-    ``Identity`` objects are kind-checked.  Bare strings remain for
-    legacy local callers (CLI/tests) on non-dual gates, but dual /
-    destructive approval requires real Identity objects so a typed
-    name alone cannot satisfy separation of duties.
-    """
-    if isinstance(actor, Identity):
-        if actor.kind not in kinds:
-            raise ValidationError(f"{role} must be one of {sorted(kinds)}, not {actor.kind}")
-        return actor.id
-    if require_identity:
-        raise ValidationError(f"{role} requires an Identity object, not a bare name")
-    text = str(actor or "").strip()
-    if not text:
-        raise ValidationError(f"{role} identity is required")
-    return text
-
-
 def _manifest_requires_dual(manifest: dict[str, Any]) -> bool:
     return any(
         str(_as_dict(op).get("approval") or "") == "dual_human_required"
         or str(_as_dict(op).get("side_effect") or "") in {"destructive", "financial"}
         for op in _as_list(manifest.get("operations"))
     )
+
+
+# -- separation of duties (P7) -------------------------------------------
+_SOD_PATH = Path(__file__).resolve().parent / "data" / "policy" / "sod.json"
+_SOD_STAGES = ("inspect", "test", "approve", "enable", "reject")
+# Floor enforced in code: sod.json may tighten, never weaken, these.
+_SOD_FLOOR: dict[str, dict[str, Any]] = {
+    "inspect": {"must_differ_from": {"submitter", "owner", "component"}},
+    "test": {"must_differ_from": {"submitter", "owner", "component"}},
+    "approve": {
+        "must_differ_from": {"submitter", "owner", "component", "inspector"},
+        "allowed_kinds": {"human", "user"},
+    },
+    "enable": {"must_differ_from": {"submitter"}},
+    "reject": {"must_differ_from": {"component"}},
+}
+_SOD_HIGH_RISK_CLASSES = frozenset({"high", "critical"})
+
+
+def load_sod_policy(path: Path | None = None) -> dict[str, Any]:
+    """Load and validate the SoD matrix; fail closed on any weakening.
+
+    The matrix is data an operator may tighten (fewer kinds, more
+    separations).  It cannot switch off signed envelopes, human
+    approval, or the floor separations in ``_SOD_FLOOR``.
+    """
+    source = path or _SOD_PATH
+    try:
+        policy = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValidationError(
+            f"separation-of-duties policy unreadable ({source}): {exc}"
+        ) from exc
+    return _validate_sod_policy(policy)
+
+
+def _validate_sod_policy(policy: Any) -> dict[str, Any]:
+    if not isinstance(policy, dict) or policy.get("kind") != (
+        "uao-separation-of-duties"
+    ) or policy.get("version") != 1:
+        raise ValidationError("separation-of-duties policy kind/version invalid")
+    stages = policy.get("stages")
+    if not isinstance(stages, dict) or set(stages) != set(_SOD_STAGES):
+        raise ValidationError(
+            "separation-of-duties policy must define exactly the stages "
+            + ", ".join(_SOD_STAGES)
+        )
+    for stage in _SOD_STAGES:
+        rule = stages[stage]
+        if not isinstance(rule, dict):
+            raise ValidationError(f"sod stage {stage}: rule must be an object")
+        if rule.get("signed_envelope") is not True:
+            raise ValidationError(
+                f"sod stage {stage}: signed_envelope cannot be disabled"
+            )
+        if rule.get("purpose") != f"inbox_{stage}":
+            raise ValidationError(
+                f"sod stage {stage}: purpose must be inbox_{stage}"
+            )
+        kinds = rule.get("allowed_kinds")
+        if not isinstance(kinds, list) or not kinds or not all(
+            isinstance(k, str) for k in kinds
+        ):
+            raise ValidationError(f"sod stage {stage}: allowed_kinds invalid")
+        floor_kinds = _SOD_FLOOR[stage].get("allowed_kinds")
+        if floor_kinds is not None and not set(kinds) <= floor_kinds:
+            raise ValidationError(
+                f"sod stage {stage}: allowed_kinds may not widen beyond "
+                f"{sorted(floor_kinds)}"
+            )
+        differ = rule.get("must_differ_from")
+        if not isinstance(differ, list) or not _SOD_FLOOR[stage][
+            "must_differ_from"
+        ] <= set(differ):
+            raise ValidationError(
+                f"sod stage {stage}: must_differ_from may not drop the "
+                f"floor {sorted(_SOD_FLOOR[stage]['must_differ_from'])}"
+            )
+    approve_high = _as_dict(stages["approve"].get("high_risk"))
+    if (
+        stages["approve"].get("human_required") is not True
+        or approve_high.get("approvers_required") != 2
+        or approve_high.get("distinct_approvers") is not True
+        or not _SOD_HIGH_RISK_CLASSES <= set(
+            approve_high.get("risk_classes") or []
+        )
+    ):
+        raise ValidationError(
+            "sod approve: human_required and two distinct approvers for "
+            "high/critical risk cannot be weakened"
+        )
+    return policy
+
+
+def sign_inbox_envelope(
+    keyring: Any, signer: Identity, component: Component, stage: str,
+    *, ttl_seconds: int = 300,
+) -> dict[str, Any]:
+    """Sign a gate envelope binding component/version/digest/stage."""
+    if stage not in _SOD_STAGES:
+        raise ValidationError(f"unknown inbox stage: {stage}")
+    return keyring.sign(
+        signer=signer,
+        purpose=f"inbox_{stage}",
+        payload={
+            "component_id": component.id,
+            "version": component.version,
+            "manifest_digest": component.manifest_digest,
+            "stage": stage,
+        },
+        ttl_seconds=ttl_seconds,
+    )
+
+
+@dataclass(frozen=True)
+class _SignedActor:
+    identity_id: str
+    kind: str
+    envelope: dict[str, Any]
+
+
+def _stage_actor_ids(component: Component, target: str) -> list[str]:
+    return [
+        person
+        for event in component.lifecycle_events
+        if event.get("to") == target
+        for person in str(event.get("actor", "")).split(",")
+        if person
+    ]
 
 
 class InboxPipeline:
@@ -887,8 +1004,24 @@ class InboxPipeline:
     a static contract test over schemas, limits, and cross-references.
     """
 
-    def __init__(self, registry: CapabilityRegistry) -> None:
+    def __init__(
+        self,
+        registry: CapabilityRegistry,
+        keyring: Any | None = None,
+        *,
+        sod_policy: dict[str, Any] | None = None,
+    ) -> None:
         self.registry = registry
+        # IdentityKeyring (vault.py): verifies gate envelopes against
+        # the key registry.  Without it every gate fails closed --
+        # scan/status still work, transitions do not.
+        self.keyring = keyring
+        # A caller-supplied matrix gets the same floor checks as the
+        # packaged sod.json; neither may weaken the code floor.
+        self.sod = (
+            _validate_sod_policy(sod_policy)
+            if sod_policy is not None else load_sod_policy()
+        )
 
     def scan(self, inbox: Path, *, submitted_by: str = "inbox") -> list[ManifestReport]:
         return discover_inbox(inbox, self.registry, submitted_by=submitted_by)
@@ -901,6 +1034,156 @@ class InboxPipeline:
             raise ValidationError(
                 f"component {component.id}@{component.version} has no stored inbox manifest"
             )
+        return component
+
+    # -- signed gate actors (P7) ----------------------------------------
+    def _resolve_signed_actor(
+        self,
+        component: Component,
+        stage: str,
+        actor: str | Identity | dict[str, Any] | None,
+        envelope: dict[str, Any] | None,
+    ) -> _SignedActor:
+        """Verify (without consuming the nonce yet) a gate envelope.
+
+        Bare names and self-asserted Identity objects are refused:
+        the signer is whoever the key registry says signed, of the
+        kind the registry recorded -- never a typed string.
+        """
+        rule = self.sod["stages"][stage]
+        role = str(rule.get("role") or stage)
+        if envelope is None and isinstance(actor, dict):
+            envelope, actor = actor, None
+        if envelope is None:
+            raise ValidationError(
+                f"{role} requires a signed envelope (inbox_{stage}); "
+                "a bare name or self-asserted identity is not accepted "
+                "-- وقّع الظرف بمفتاحك المسجّل"
+            )
+        if self.keyring is None:
+            raise ValidationError(
+                f"{role} envelope cannot be verified: this pipeline has "
+                "no identity keyring configured; refusing the gate"
+            )
+        if not isinstance(envelope, dict):
+            raise ValidationError(f"{role} envelope must be an object")
+        try:
+            payload = self.keyring.verify(
+                envelope, purpose=str(rule["purpose"]), consume_nonce=False
+            )
+        except IdentityError as exc:
+            raise ValidationError(
+                f"{role} signed envelope rejected: {exc}"
+            ) from exc
+        expected = {
+            "component_id": component.id,
+            "version": component.version,
+            "manifest_digest": component.manifest_digest,
+            "stage": stage,
+        }
+        for field_name, value in expected.items():
+            if payload.get(field_name) != value:
+                raise ValidationError(
+                    f"{role} envelope does not bind this transition: "
+                    f"payload {field_name}={payload.get(field_name)!r} "
+                    f"!= {value!r}"
+                )
+        signer_id = str(envelope.get("signer_id") or "")
+        signer_kind = str(envelope.get("signer_kind") or "")
+        if signer_kind not in set(rule.get("allowed_kinds") or []):
+            raise ValidationError(
+                f"{role} must be one of "
+                f"{sorted(rule.get('allowed_kinds') or [])}, not "
+                f"{signer_kind!r} (kind comes from the key registry)"
+            )
+        if actor is not None:
+            claimed = actor.id if isinstance(actor, Identity) else str(actor)
+            if claimed.strip() != signer_id:
+                raise ValidationError(
+                    f"{role} actor {claimed!r} does not match envelope "
+                    f"signer {signer_id!r}"
+                )
+            if isinstance(actor, Identity) and actor.kind != signer_kind:
+                raise ValidationError(
+                    f"{role} identity kind {actor.kind!r} does not match "
+                    f"the registered signer kind {signer_kind!r}"
+                )
+        return _SignedActor(signer_id, signer_kind, envelope)
+
+    def _check_sod(
+        self, component: Component, stage: str, signed: _SignedActor,
+        *, high_risk: bool = False,
+    ) -> None:
+        rule = self.sod["stages"][stage]
+        differ = set(rule.get("must_differ_from") or [])
+        if high_risk:
+            differ |= set(
+                _as_dict(rule.get("high_risk")).get("must_differ_from") or []
+            )
+        parties = {
+            "submitter": {component.submitted_by},
+            "owner": {component.owner},
+            "component": {component.id},
+            "inspector": set(_stage_actor_ids(component, "INSPECTED")),
+            "tester": set(_stage_actor_ids(component, "TESTED")),
+            "approvers": set(_stage_actor_ids(component, "APPROVED")),
+        }
+        for party in sorted(differ):
+            if signed.identity_id in parties.get(party, set()):
+                raise ValidationError(
+                    f"separation of duties: {stage} signer "
+                    f"{signed.identity_id!r} must differ from the {party}"
+                )
+
+    def _is_high_risk(self, component: Component) -> bool:
+        risk = str(component.manifest.get("risk_class") or "")
+        return risk in _SOD_HIGH_RISK_CLASSES or _manifest_requires_dual(
+            component.manifest
+        )
+
+    def _consume_envelopes(
+        self, stage: str, signed_actors: list[_SignedActor]
+    ) -> None:
+        """Consume nonces only after every gate check has passed, so a
+        refused transition does not burn a signer's envelope."""
+        purpose = str(self.sod["stages"][stage]["purpose"])
+        for signed in signed_actors:
+            try:
+                self.keyring.verify(
+                    signed.envelope, purpose=purpose, consume_nonce=True
+                )
+            except IdentityError as exc:
+                raise ValidationError(
+                    f"{stage} signed envelope rejected: {exc}"
+                ) from exc
+
+    def _record_envelopes(
+        self, component: Component, stage: str,
+        signed_actors: list[_SignedActor],
+    ) -> Component:
+        """Store the full envelope(s) in the lifecycle record.
+
+        Lifecycle event values are strings (storage contract), so the
+        envelope is kept as canonical JSON text -- byte-for-byte
+        re-verifiable later with the keyring.
+        """
+        if not component.lifecycle_events:
+            return component
+        event = component.lifecycle_events[-1]
+        event["stage"] = stage
+        event["signer_id"] = ",".join(
+            signed.identity_id for signed in signed_actors
+        )
+        event["envelope_json"] = canonical_json(signed_actors[0].envelope)
+        if len(signed_actors) > 1:
+            event["second_envelope_json"] = canonical_json(
+                signed_actors[1].envelope
+            )
+        store = getattr(self.registry, "store", None)
+        if store is not None:
+            # The transition already persisted once; persist again so
+            # the envelope record is durable, not memory-only.
+            store.save_component(component)
         return component
 
     def _revalidate(self, component: Component) -> None:
@@ -976,51 +1259,61 @@ class InboxPipeline:
 
     def _advance(
         self,
-        component_id: str,
+        component: Component,
         *,
         expected: LifecycleState,
         target: LifecycleState,
-        actor: str,
         reason: str,
-        version: str | None,
+        stage: str,
+        signed_actors: list[_SignedActor],
     ) -> Component:
-        component = self._component(component_id, version)
         if component.state is not expected:
             raise LifecycleError(
                 f"{component.id}@{component.version} is {component.state.value}; "
                 f"{target.value} requires {expected.value} first (no stage skipping)"
             )
         self._revalidate(component)
-        return self.registry.transition(
-            component.id, target, actor=actor, reason=reason,
+        # All checks passed: only now burn the envelope nonce(s).
+        self._consume_envelopes(stage, signed_actors)
+        advanced = self.registry.transition(
+            component.id, target,
+            actor=",".join(s.identity_id for s in signed_actors),
+            reason=reason,
             version=component.version, _via_inbox_gate=True,
         )
+        return self._record_envelopes(advanced, stage, signed_actors)
 
     def inspect(
-        self, component_id: str, *, actor: str | Identity,
+        self, component_id: str, *,
+        actor: str | Identity | dict[str, Any] | None = None,
+        envelope: dict[str, Any] | None = None,
         version: str | None = None,
     ) -> Component:
-        actor = _require_actor(actor, role="inspector")
         component = self._component(component_id, version)
-        if actor in {component.submitted_by, component.id, component.owner}:
-            raise ValidationError("inspector must differ from submitter, owner, and capability")
+        signed = self._resolve_signed_actor(
+            component, "inspect", actor, envelope
+        )
+        self._check_sod(component, "inspect", signed)
         return self._advance(
-            component_id,
+            component,
             expected=LifecycleState.QUARANTINED,
             target=LifecycleState.INSPECTED,
-            actor=actor,
             reason="full contract and semantic inspection passed",
-            version=version,
+            stage="inspect",
+            signed_actors=[signed],
         )
 
     def contract_test(
-        self, component_id: str, *, actor: str | Identity,
+        self, component_id: str, *,
+        actor: str | Identity | dict[str, Any] | None = None,
+        envelope: dict[str, Any] | None = None,
         version: str | None = None,
     ) -> Component:
-        actor = _require_actor(actor, role="contract tester")
         component = self._component(component_id, version)
-        if actor in {component.submitted_by, component.id, component.owner}:
-            raise ValidationError("contract tester must differ from submitter, owner, and capability")
+        signed = self._resolve_signed_actor(
+            component, "test", actor, envelope
+        )
+        self._check_sod(component, "test", signed)
         if component.state is not LifecycleState.INSPECTED:
             raise LifecycleError(
                 f"{component.id}@{component.version} is {component.state.value}; "
@@ -1059,131 +1352,118 @@ class InboxPipeline:
                 f"contract test failed for {component.id}@{component.version}: "
                 + "; ".join(errors)
             )
-        return self.registry.transition(
-            component.id,
-            LifecycleState.TESTED,
-            actor=actor,
+        return self._advance(
+            component,
+            expected=LifecycleState.INSPECTED,
+            target=LifecycleState.TESTED,
             reason="static contract test passed; no incoming code executed",
-            version=component.version,
-            _via_inbox_gate=True,
+            stage="test",
+            signed_actors=[signed],
         )
 
     # Friendly alias; ``test`` reads naturally at call sites.
     test = contract_test
 
     def approve(
-        self, component_id: str, *, approver: str | Identity,
-        second_approver: str | Identity | None = None,
+        self, component_id: str, *,
+        approver: str | Identity | dict[str, Any] | None = None,
+        envelope: dict[str, Any] | None = None,
+        second_approver: str | Identity | dict[str, Any] | None = None,
+        second_envelope: dict[str, Any] | None = None,
         version: str | None = None,
     ) -> Component:
         component = self._component(component_id, version)
-        dual = _manifest_requires_dual(component.manifest)
-        first = _require_actor(
-            approver, role="approver",
-            kinds=frozenset({"user", "human"}), require_identity=dual,
+        high_risk = self._is_high_risk(component)
+        first = self._resolve_signed_actor(
+            component, "approve", approver, envelope
         )
-        approvers = [first]
-        if dual:
-            if second_approver is None:
-                raise ValidationError(
-                    "dual-human approval requires two distinct Identity approvers"
-                )
-            second = _require_actor(
-                second_approver, role="second approver",
-                kinds=frozenset({"user", "human"}), require_identity=True,
+        signed_actors = [first]
+        if second_approver is not None or second_envelope is not None:
+            second = self._resolve_signed_actor(
+                component, "approve", second_approver, second_envelope
             )
-            if second == first:
+            if second.identity_id == first.identity_id:
                 raise ValidationError(
-                    "dual-human approval requires two different approvers"
+                    "second approver must be a different signer than "
+                    "the approver"
                 )
-            approvers.append(second)
-        elif second_approver is not None:
-            second = _require_actor(
-                second_approver, role="second approver",
-                kinds=frozenset({"user", "human"}),
+            signed_actors.append(second)
+        elif high_risk:
+            raise ValidationError(
+                "high-risk/dual-human approval requires two distinct "
+                "signed human approvers"
             )
-            if second == first:
-                raise ValidationError("second approver must differ from approver")
-            approvers.append(second)
-        for person in approvers:
-            if person == component.submitted_by:
-                raise ValidationError(
-                    "self-approval is forbidden: approver must differ from the submitter "
-                    f"({component.submitted_by!r})"
-                )
-            if person in {component.id, component.owner}:
-                raise ValidationError(
-                    "self-approval is forbidden: approver must differ from the capability and its owner"
-                )
+        for signed in signed_actors:
+            # Human kind is enforced by the sod allowed_kinds; the
+            # separation floor covers submitter/owner/component and
+            # the inspector.
+            self._check_sod(component, "approve", signed, high_risk=high_risk)
         return self._advance(
-            component_id,
+            component,
             expected=LifecycleState.TESTED,
             target=LifecycleState.APPROVED,
-            actor=",".join(approvers),
             reason=(
                 "dual-human approved after inspection and contract test"
-                if dual else "approved after inspection and contract test"
+                if high_risk else
+                "approved after inspection and contract test"
             ),
-            version=version,
+            stage="approve",
+            signed_actors=signed_actors,
         )
 
     def enable(
-        self, component_id: str, *, actor: str | Identity,
+        self, component_id: str, *,
+        actor: str | Identity | dict[str, Any] | None = None,
+        envelope: dict[str, Any] | None = None,
         version: str | None = None,
     ) -> Component:
         component = self._component(component_id, version)
-        dual = _manifest_requires_dual(component.manifest)
-        actor_id = _require_actor(
-            actor, role="enabler",
-            kinds=frozenset({"user", "human", "system"}),
-            require_identity=dual,
+        signed = self._resolve_signed_actor(
+            component, "enable", actor, envelope
         )
-        if actor_id == component.submitted_by:
-            raise ValidationError(
-                "enablement is a separate gate: enabler must differ from the submitter "
-                f"({component.submitted_by!r})"
-            )
-        if dual:
-            approver_actors = {
-                person
-                for event in component.lifecycle_events
-                if event.get("to") == "APPROVED"
-                for person in str(event.get("actor", "")).split(",")
-            }
-            if actor_id in approver_actors or actor_id in {component.id, component.owner}:
-                raise ValidationError(
-                    "dual-human enablement must be by someone other than "
-                    "the approvers, owner, and capability"
-                )
+        # Normal risk: the enabler may be the approver, never the
+        # submitter.  High risk/dual: also not an approver, owner, or
+        # the capability itself (sod.json enable.high_risk).
+        self._check_sod(
+            component, "enable", signed,
+            high_risk=self._is_high_risk(component),
+        )
         return self._advance(
-            component_id,
+            component,
             expected=LifecycleState.APPROVED,
             target=LifecycleState.ENABLED,
-            actor=actor_id,
             reason="enabled as a separate step after approval",
-            version=version,
+            stage="enable",
+            signed_actors=[signed],
         )
 
     def reject(
         self,
         component_id: str,
         *,
-        actor: str | Identity,
+        actor: str | Identity | dict[str, Any] | None = None,
+        envelope: dict[str, Any] | None = None,
         reason: str,
         version: str | None = None,
     ) -> Component:
-        actor_id = _require_actor(actor, role="rejecter")
         if not str(reason or "").strip():
             raise ValidationError("a rejection reason is required")
         component = self._component(component_id, version)
-        return self.registry.transition(
+        signed = self._resolve_signed_actor(
+            component, "reject", actor, envelope
+        )
+        self._check_sod(component, "reject", signed)
+        self._revalidate(component)
+        self._consume_envelopes("reject", [signed])
+        rejected = self.registry.transition(
             component.id,
             LifecycleState.REJECTED,
-            actor=actor_id,
+            actor=signed.identity_id,
             reason=reason.strip(),
             version=component.version,
             _via_inbox_gate=True,
         )
+        return self._record_envelopes(rejected, "reject", [signed])
 
     def status(self, component_id: str | None = None, version: str | None = None) -> dict[str, Any]:
         if component_id is not None:

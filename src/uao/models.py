@@ -251,6 +251,18 @@ class Operation:
     manifest_side_effect: str = ""  # original manifest vocabulary
     resource_patterns: tuple[str, ...] = ()
     data_classes: tuple[str, ...] = ()
+    # Universal capability contract (P2/P5/P8): the kernel assumes
+    # nothing the operation did not declare.
+    resource_template: str = ""  # e.g. "notes/{note_id}"; derived, not supplied
+    effect_class: str = ""  # read|idempotent_keyed|non_idempotent|compensable|irreversible|physical
+    outcome_probe: str = ""  # READ_ONLY operation id answering "did it happen?"
+    input_schema: dict[str, Any] | None = None
+    output_schema: dict[str, Any] | None = None
+    compensation_operation: str = ""
+    latency_class: str = "interactive"  # interactive|minutes|hours|days
+    evidence_type: str = ""  # response|human_signature|sensor|receipt
+    cost_model: dict[str, Any] = field(default_factory=dict)
+    safety_envelope: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.approval_mode not in {
@@ -262,10 +274,55 @@ class Operation:
             object.__setattr__(self, "approval_required", True)
         elif self.approval_mode == "human_required":
             object.__setattr__(self, "approval_required", True)
+        if self.effect_class not in {
+            "", "read", "idempotent_keyed", "non_idempotent",
+            "compensable", "irreversible", "physical",
+        }:
+            raise ValidationError(f"unknown effect_class: {self.effect_class!r}")
+        if self.latency_class not in {"interactive", "minutes", "hours", "days"}:
+            raise ValidationError(f"unknown latency_class: {self.latency_class!r}")
+        if self.effect_class == "physical" and not self.safety_envelope:
+            raise ValidationError("physical operations require a safety_envelope")
+        if not self.effect_class:
+            derived = {
+                SideEffect.READ_ONLY: "read",
+                SideEffect.REVERSIBLE_WRITE: "compensable",
+                SideEffect.EXTERNAL_WRITE: "non_idempotent",
+                SideEffect.IRREVERSIBLE: "irreversible",
+            }[self.side_effect]
+            object.__setattr__(self, "effect_class", derived)
 
     @property
     def key(self) -> str:
         return f"{self.component_id}:{self.id}"
+
+    def derive_resource(self, arguments: dict[str, Any]) -> str | None:
+        """Resource computed by the kernel from arguments (C3).
+
+        Returns None when the operation declares no template.  Template
+        placeholders are simple argument paths; every substituted value
+        is normalised so ``..`` or embedded ``/`` cannot escape.
+        """
+        if not self.resource_template:
+            return None
+        def substitute(match: "re.Match[str]") -> str:
+            path = match.group(1).strip()
+            value: Any = arguments
+            for part in path.split("."):
+                if not isinstance(value, dict) or part not in value:
+                    raise ValidationError(
+                        f"resource template argument missing: {path}"
+                    )
+                value = value[part]
+            text = str(value)
+            if "/" in text or "\\" in text or text in {".", ".."} or not text.strip():
+                raise ValidationError("resource template value escapes its segment")
+            return text
+        rendered = re.sub(r"\{([^{}]+)\}", substitute, self.resource_template)
+        normalised = _normalise_resource_path(rendered)
+        if normalised is None:
+            raise ValidationError("derived resource is invalid")
+        return normalised
 
 
 @dataclass

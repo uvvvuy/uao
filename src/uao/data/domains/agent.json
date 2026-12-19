@@ -1,0 +1,217 @@
+{
+  "description": "An agent is a principal holding a narrowed grant. Agent-to-agent delegation passes only through DelegationAuthority; agents never see secrets.",
+  "digest": "sha256:b4b1e695eefab3d68d22ac5ee3100c5608cd96096ff5bbd64a73663951cb39ca",
+  "operations": [
+    {
+      "approval_mode": "human_required",
+      "capability": "agent.task.delegate",
+      "compensation_operation": "revoke_delegation",
+      "component_id": "agent.delegation",
+      "component_kind": "agent",
+      "cost_model": {
+        "price_per_unit": 2,
+        "provider": "agent-runtime",
+        "unit": "task"
+      },
+      "effect_class": "compensable",
+      "evidence_type": "agent_report",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "delegate_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "goal": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "task_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "delegate_id",
+          "task_id",
+          "goal"
+        ],
+        "type": "object"
+      },
+      "latency_class": "minutes",
+      "name": "Delegate a bounded task",
+      "operation_id": "delegate_task",
+      "outcome_probe": "delegation_status",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "delegation_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "delegation_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "agent:delegate"
+      ],
+      "resource_template": "delegations/{delegate_id}/{task_id}",
+      "reversibility": "compensable"
+    },
+    {
+      "approval_mode": "human_required",
+      "capability": "agent.task.revoke",
+      "component_id": "agent.delegation",
+      "component_kind": "agent",
+      "cost_model": {
+        "price_per_unit": 0.5,
+        "provider": "agent-runtime",
+        "unit": "task"
+      },
+      "effect_class": "non_idempotent",
+      "evidence_type": "agent_report",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "delegate_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "task_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "delegate_id",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Revoke a delegation",
+      "operation_id": "revoke_delegation",
+      "outcome_probe": "delegation_status",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "delegation_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "delegation_id",
+          "revoked"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "agent:delegate"
+      ],
+      "resource_template": "delegations/{delegate_id}/{task_id}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "none",
+      "capability": "agent.task.status",
+      "component_id": "agent.delegation",
+      "component_kind": "agent",
+      "cost_model": {
+        "price_per_unit": 0.1,
+        "provider": "agent-runtime",
+        "unit": "call"
+      },
+      "effect_class": "read",
+      "evidence_type": "agent_report",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "delegate_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "task_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "delegate_id",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Delegation status (outcome probe)",
+      "operation_id": "delegation_status",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "occurred": {
+            "type": "boolean"
+          },
+          "status": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurred",
+          "status"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "agent:read"
+      ],
+      "resource_template": "delegations/{delegate_id}/{task_id}",
+      "reversibility": "none"
+    }
+  ],
+  "pack_id": "agent",
+  "principals": [
+    {
+      "id": "worker-agent",
+      "kind": "agent",
+      "name": "Worker agent"
+    },
+    {
+      "id": "supervisor",
+      "kind": "human",
+      "name": "Supervisor",
+      "roles": [
+        "approver"
+      ]
+    }
+  ],
+  "title": "Agent",
+  "version": "1.0.0"
+}

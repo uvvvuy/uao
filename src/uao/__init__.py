@@ -6,6 +6,10 @@ delegation, fail-closed policy, digest-bound one-time approvals, and a tool
 gateway that is the only path to a tool effect.
 """
 
+# Single source of truth for the package version; pyproject.toml reads
+# this via setuptools dynamic attr (see tests/test_claims_have_evidence.py).
+__version__ = "0.4.0"
+
 from .adapters import (
     AdapterCatalog,
     AdapterSpec,
@@ -78,7 +82,6 @@ from .container import (
     ContainerUnavailable,
 )
 
-__version__ = "0.3.0"
 
 __all__ = [
     "ClusterClient",

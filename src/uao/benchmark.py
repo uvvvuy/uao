@@ -232,11 +232,10 @@ class _ReferenceRunner:
         component = s.registry.get("uao.notes-writer")
         assert component is not None
         rollback_key = f"bench-{self.run_id}-rollback-{iteration}"
-        action_digest = s.gateway.compute_action_digest(
+        action_digest = s.gateway.action_digest_for(
             actor=s.agent,
             context=s.write_shell.context,
             component_id="uao.notes-writer",
-            component_version=component.version,
             operation_id="rollback_note",
             resource=resource,
             arguments=arguments,

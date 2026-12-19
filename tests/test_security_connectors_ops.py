@@ -54,7 +54,7 @@ from uao.vault import IdentityKeyring, SecretBroker, load_key_material
 
 def make_system(store=None):
     registry = CapabilityRegistry(store)
-    approvals = ApprovalStore(store)
+    approvals = ApprovalStore(store, simulated=True)
     audit = AuditLog(store)
     gateway = ToolGateway(registry, approvals=approvals, audit=audit, store=store)
     catalog = AdapterCatalog(registry, gateway, store=store)
@@ -70,7 +70,7 @@ def make_system(store=None):
         approver=Identity(id="approver", kind="human"),
         # Explicit external-approval simulation: approver identity alone
         # never self-approves.
-        approval_provider=lambda _op, _digest: Identity(id="approver", kind="human"),
+        approval_provider=lambda _op, _digest: Identity(id="approver", kind="human"), approval_mode="simulated",
         store=store,
     )
     return registry, gateway, catalog, orchestrator, audit, approvals
@@ -201,7 +201,7 @@ class IdentityTests(unittest.TestCase):
                 approver = Identity(id="human-1", kind="human")
                 keyring.create(requester)
                 keyring.create(approver)
-                approvals = ApprovalStore(store)
+                approvals = ApprovalStore(store, simulated=True)
                 approval = approvals.request(
                     action_digest="sha256:abc", requested_by="agent-1", summary="write"
                 )

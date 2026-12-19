@@ -1,0 +1,448 @@
+{
+  "description": "A domain nobody designed the kernel for: a researcher, a physical centrifuge, an analyst model and a notebook. It exists to prove INV-12: a whole new domain from data plus adapters, zero kernel change.",
+  "digest": "sha256:16e748441fb3eba6ebaa1047673dd94cd38c7ed83d6ee7ad3649c054ed4bc2aa",
+  "operations": [
+    {
+      "approval_mode": "dual_human_required",
+      "capability": "lab.centrifuge.run",
+      "compensation_operation": "stop_centrifuge",
+      "component_id": "lab.centrifuge",
+      "component_kind": "service",
+      "cost_model": {
+        "price_per_unit": 4,
+        "provider": "lab-device",
+        "unit": "run"
+      },
+      "effect_class": "physical",
+      "evidence_type": "sensor_reading",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "duration_s": {
+            "type": "number"
+          },
+          "rpm": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "device_id",
+          "rpm",
+          "duration_s"
+        ],
+        "type": "object"
+      },
+      "latency_class": "minutes",
+      "name": "Run centrifuge",
+      "operation_id": "run_centrifuge",
+      "outcome_probe": "read_centrifuge_state",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          },
+          "device_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "completed"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "lab:actuate"
+      ],
+      "resource_template": "lab/centrifuge/{device_id}",
+      "reversibility": "compensable",
+      "safety_envelope": {
+        "duration_s": {
+          "max": 600,
+          "min": 1,
+          "unit": "second"
+        },
+        "rpm": {
+          "max": 4000,
+          "min": 0,
+          "unit": "rpm"
+        }
+      }
+    },
+    {
+      "approval_mode": "none",
+      "capability": "lab.centrifuge.stop",
+      "component_id": "lab.centrifuge",
+      "component_kind": "service",
+      "cost_model": {
+        "price_per_unit": 0.5,
+        "provider": "lab-device",
+        "unit": "stop"
+      },
+      "effect_class": "physical",
+      "emergency_stop": true,
+      "evidence_type": "sensor_reading",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target_rpm": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "device_id",
+          "target_rpm"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Emergency stop centrifuge",
+      "operation_id": "stop_centrifuge",
+      "outcome_probe": "read_centrifuge_state",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stopped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "device_id",
+          "stopped"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "lab:actuate"
+      ],
+      "resource_template": "lab/centrifuge/{device_id}",
+      "reversibility": "none",
+      "safety_envelope": {
+        "target_rpm": {
+          "max": 0,
+          "min": 0,
+          "unit": "rpm"
+        }
+      }
+    },
+    {
+      "approval_mode": "none",
+      "capability": "lab.centrifuge.state",
+      "component_id": "lab.centrifuge",
+      "component_kind": "service",
+      "cost_model": {
+        "price_per_unit": 0.1,
+        "provider": "lab-device",
+        "unit": "call"
+      },
+      "effect_class": "read",
+      "evidence_type": "sensor_reading",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Read centrifuge state (probe)",
+      "operation_id": "read_centrifuge_state",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "occurred": {
+            "type": "boolean"
+          },
+          "rpm": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "occurred",
+          "rpm"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "lab:read"
+      ],
+      "resource_template": "lab/centrifuge/{device_id}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "none",
+      "capability": "lab.results.summarize",
+      "component_id": "lab.analyst",
+      "component_kind": "model",
+      "cost_model": {
+        "price_per_unit": 2,
+        "provider": "analyst-model",
+        "unit": "ktoken"
+      },
+      "effect_class": "read",
+      "evidence_type": "provider_response",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "prompt": {
+            "maxLength": 50000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Summarize lab results",
+      "operation_id": "summarize_results",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "quality": 0.9,
+      "required_scopes": [
+        "model:call"
+      ],
+      "resource_template": "models/{model_id}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "human_required",
+      "capability": "lab.notebook.record",
+      "compensation_operation": "delete_result",
+      "component_id": "lab.notebook",
+      "component_kind": "tool",
+      "cost_model": {
+        "price_per_unit": 0.5,
+        "provider": "lab-notebook",
+        "unit": "entry"
+      },
+      "effect_class": "compensable",
+      "evidence_type": "file_digest",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "entry_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 10000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Record result in notebook",
+      "operation_id": "record_result",
+      "outcome_probe": "get_result",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "entry_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "recorded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entry_id",
+          "recorded"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "lab:write"
+      ],
+      "resource_template": "lab/notebook/{entry_id}",
+      "reversibility": "compensable"
+    },
+    {
+      "approval_mode": "human_required",
+      "capability": "lab.notebook.delete",
+      "component_id": "lab.notebook",
+      "component_kind": "tool",
+      "cost_model": {
+        "price_per_unit": 0.2,
+        "provider": "lab-notebook",
+        "unit": "entry"
+      },
+      "effect_class": "non_idempotent",
+      "evidence_type": "file_digest",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "entry_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Delete notebook entry",
+      "operation_id": "delete_result",
+      "outcome_probe": "get_result",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "entry_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "lab:write"
+      ],
+      "resource_template": "lab/notebook/{entry_id}",
+      "reversibility": "none"
+    },
+    {
+      "approval_mode": "none",
+      "capability": "lab.notebook.get",
+      "component_id": "lab.notebook",
+      "component_kind": "tool",
+      "cost_model": {
+        "price_per_unit": 0.1,
+        "provider": "lab-notebook",
+        "unit": "call"
+      },
+      "effect_class": "read",
+      "evidence_type": "file_digest",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "entry_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "type": "object"
+      },
+      "latency_class": "interactive",
+      "name": "Get notebook entry (probe)",
+      "operation_id": "get_result",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "occurred": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurred"
+        ],
+        "type": "object"
+      },
+      "required_scopes": [
+        "lab:read"
+      ],
+      "resource_template": "lab/notebook/{entry_id}",
+      "reversibility": "none"
+    }
+  ],
+  "pack_id": "lab",
+  "principals": [
+    {
+      "id": "researcher",
+      "kind": "human",
+      "name": "Researcher",
+      "roles": [
+        "approver"
+      ]
+    },
+    {
+      "id": "centrifuge",
+      "kind": "device",
+      "name": "Centrifuge controller"
+    },
+    {
+      "id": "analyst-model",
+      "kind": "model",
+      "name": "Analyst model"
+    }
+  ],
+  "title": "Laboratory (new-domain proof)",
+  "version": "1.0.0"
+}

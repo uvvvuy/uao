@@ -540,7 +540,7 @@ def plan_run_handler(payload: dict[str, Any], ctx: JobContext) -> dict[str, Any]
     plan_id = str(payload.get("plan_id", ""))
     if not plan_id:
         raise QueueError("plan_run job requires plan_id")
-    system = build_universal_system(state_path)
+    system = build_universal_system(state_path, mode="service")
     try:
         status = system.orchestrator.run(plan_id)
         return {

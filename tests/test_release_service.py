@@ -145,7 +145,7 @@ class RbacTest(unittest.TestCase):
                 }
                 for i, assignee in enumerate(cls.ASSIGNEES)
             ],
-            "budget": {"max_calls": 20, "max_cost_units": 20},
+            "budget": {"max_calls": 100, "max_cost_units": 100},
         }
         status, _, body, _ = call(cls.port, "POST", "/api/goals",
                                   "operator-1", goal)
@@ -153,6 +153,33 @@ class RbacTest(unittest.TestCase):
         status, _, body, _ = call(cls.port, "POST", "/api/plans/rbac-plan/run",
                                   "operator-1", {"mode": "sync"})
         assert status == 202, body
+        # C1: service mode has no auto-approver.  A registered approver
+        # signs each pending approval envelope, then the plan resumes.
+        import hashlib
+        from uao.kernel.principals import PrincipalRegistry
+        from uao.models import Identity
+        for _round in range(10):
+            status, _, body, _ = call(cls.port, "GET", "/api/approvals", "approver-1")
+            pending = [a for a in json.loads(body)["approvals"]
+                       if a["status"] == "pending"]
+            if not pending:
+                break
+            registry = PrincipalRegistry()
+            registry.register(
+                Identity(id="approver-1", kind="human"), controller="approver-1",
+                key_bytes=hashlib.sha256(key_for("approver-1")).digest())
+            for approval in pending:
+                envelope = registry.sign(
+                    "approver-1", purpose="approval",
+                    payload={"approval_id": approval["id"],
+                             "action_digest": approval["action_digest"]})
+                status, _, body, _ = call(
+                    cls.port, "POST", f"/api/approvals/{approval['id']}/approve",
+                    "approver-1", {"envelope": envelope})
+                assert status == 200, body
+            status, _, body, _ = call(cls.port, "POST", "/api/plans/rbac-plan/run",
+                                      "operator-1", {"mode": "sync"})
+            assert status == 202, body
         status, _, body, _ = call(cls.port, "GET", "/api/human-tasks",
                                   "operator-1")
         assert status == 200, body
