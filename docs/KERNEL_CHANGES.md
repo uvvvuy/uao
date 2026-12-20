@@ -6,7 +6,7 @@ widening of authority. Adding a domain pack must not change these
 hashes; if it does, the change belongs here with a justification
 and an ABI bump.
 
-## ABI 1 (2026-12-19, local, unpushed)
+## ABI 1 (2026-12-19, local)
 
 - `gateway.py`: handlers name-mangled (H2); grant accepted only as a
   proof resolved from the issuing authority ledger (C2); resource
@@ -36,7 +36,7 @@ and an ABI bump.
   frames (execute/reconcile/approve/status only); in-process kernel
   requires an explicit warning flag.
 
-## ABI 3 (2026-12-19, local, unpushed; directive 2 slice Q5-Q6)
+## ABI 3 (2026-12-19, local; directive 2 slice Q5-Q6)
 
 Narrowing only; no authority widened:
 
@@ -67,7 +67,7 @@ Narrowing only; no authority widened:
   fresh-state simulated local init is labelled and audited, and is
   unavailable once real principals exist.
 
-## ABI 5 (2026-12-19, local, unpushed; directive 3 slice T1/T2/T4/T5)
+## ABI 5 (2026-12-19, local; directive 3 slice T1/T2/T4/T5)
 
 Narrowing only; no authority widened. The speaker is the signer:
 
@@ -94,7 +94,7 @@ Narrowing only; no authority widened. The speaker is the signer:
 - `kernel/core.py`: kernel owns the actor-binding registry and
   audits binding creation.
 
-## ABI 6 (2026-12-19, local, unpushed; directive 3 slice T3/T8)
+## ABI 6 (2026-12-19, local; directive 3 slice T3/T8)
 
 Narrowing only; no authority widened. The context belongs to the
 kernel, and independence is counted by enrollment roots:
@@ -125,7 +125,7 @@ kernel, and independence is counted by enrollment roots:
   `kernel/core.py`: kernel owns the context registry and audits
   registration and deployment mode.
 
-## ABI 7 (2026-12-19, local, unpushed; directive 3 slice T7/T9/T10)
+## ABI 7 (2026-12-19, local; directive 3 slice T7/T9/T10)
 
 Narrowing only; no authority widened. The kernel door now also
 checks where its key lives, which OS user speaks, which fields a
@@ -162,7 +162,7 @@ message may carry, and which resource an operation binds:
   holds every principal secret and can sign as any human; no
   public-key verifier is activated.
 
-## ABI 8 (2026-12-19, local, unpushed; directive 4 slice U3)
+## ABI 8 (2026-12-19, local; directive 4 slice U3)
 
 Narrowing only; no authority widened. Task state is kernel-owned:
 the runtime wrapper can no longer write orchestration rows, and a
@@ -190,7 +190,7 @@ the kernel ledger.
   mirror. Model-kind tasks execute only through the kernel
   `execute` message like every other kind (no side path found).
 
-## ABI 9 (2026-12-19, local, unpushed; directive 4 slices U1+U2)
+## ABI 9 (2026-12-19, local; directive 4 slices U1+U2)
 
 Narrowing only; no authority widened. A human is represented only
 by their own consent, and one identity id has one kind everywhere.
@@ -235,7 +235,7 @@ by their own consent, and one identity id has one kind everywhere.
   `cli.py` `actor bind` (human self-bind + signed cap),
   `actor revoke`, `actor resolve-conflict`.
 
-## ABI 10 (2026-12-19, local, unpushed; directive 4 slice U6)
+## ABI 10 (2026-12-19, local; directive 4 slice U6)
 
 Narrowing only; no authority widened. The carrier is not the
 speaker: speaking as an actor requires a short-lived actor session
@@ -263,7 +263,7 @@ proved from above.
   demo/cluster/benchmark client paths use labelled simulated
   sessions.
 
-## ABI 11 (2026-12-19, local, unpushed; directive 4 slices U5+U4)
+## ABI 11 (2026-12-19, local; directive 4 slices U5+U4)
 
 Narrowing/labelling only; no authority widened except the
 founding-window `admin_join` ritual, which closes once the
@@ -312,7 +312,7 @@ founding quorum is complete.
   resolution into the state directory, which D9 kills at its
   resolution assertion.
 
-## ABI 13 (2026-12-19, local, unpushed; directive 6 Q0-Q8)
+## ABI 13 (2026-12-19, local; directive 6 Q0-Q8)
 
 Narrowing/labelling only; no authority widened. ABI 12 was the
 round-5 dispatch (`session_binding_digest` and the plan-approval
@@ -368,7 +368,7 @@ in the same change (10 of 17 locked files changed):
   71 to 90 with the section-4 set plus a generated-attack
   killer for the X2 mutation (Q8).
 
-## ABI 14 (2026-12-19, local, unpushed; round-7 self-audit)
+## ABI 14 (2026-12-19, local; round-7 self-audit)
 
 Narrowing only; no authority widened. A self-audit of 0.9.0
 (not an owner directive; docs/HARDENING_DIRECTIVE_7.md)
@@ -406,7 +406,7 @@ lock hashes are refreshed in the same change:
   event and verify as unbacked by name -- declared, not
   retro-backed.
 
-## ABI 15 (2026-12-19, local, unpushed; directive 7, I-USE)
+## ABI 15 (2026-12-19, local; directive 7, I-USE)
 
 Merged with the round-7 self-audit above (same tree, same
 release): the auditor's directive and the self-audit
@@ -444,8 +444,7 @@ ABI 15 shipped in 0.10.0 (commit
 self-attack on that release found the external verifier
 counting no single-use authority and judging session/grant
 descent backwards (docs/SELF_AUDIT_010.md).  This ABI is
-the fix; it is local work in 0.10.1, not yet pushed --
-pushing it is a later owner decision.
+the fix, in 0.10.1.
 
 - `gateway.py`: `action_digest` preimage carries
   `arguments_digest` instead of the raw arguments, and the

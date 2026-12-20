@@ -1,6 +1,31 @@
 #!/usr/bin/env python3
 """Fail if STATUS.md disagrees with the actual outputs (T10).
 
+H-01 (0.10.2): also fail if any official document carries a
+self-referential publication-state claim -- prose asserting that
+this project/release is or is not pushed/published, that pushing
+is a pending owner decision, or a claimed HEAD fingerprint.
+Such text freezes at commit time and turns false on push (it did
+twice, in both directions), so the class is banned, not updated.
+Official docs state version and scope only, whose truth does not
+change when the tree is pushed.
+
+Technical uses are NOT banned and the patterns below are shaped
+to exclude them: deployment prose (نشر عملية النواة، تُنشر النواة
+بمستخدم مستقل، النشر عقدة), component-version prose (النسخ
+المنشورة لا تضخّم العدد), kernel_config deployment mode (وضع
+النشر), and payment senses of دفع.  A bare نشر/دفع never matches;
+only publication-state collocations about this project do.
+
+Allowlist (narrow, documented): (1) the frozen per-round records
+docs/HARDENING_DIRECTIVE*.md, only while each carries the
+HISTORICAL_MARKER line stating its publication-state phrases
+describe that round's time/instructions, not a current claim;
+(2) a single line carrying both an ISO date and an explicit
+historical marker (سرد تاريخي / historical).  Everything else in
+README.md, STATUS.md, CHANGELOG.md, docs/*.md and
+docs/claims.json must be clean.
+
 STATUS.md's generated block must match ``release.json`` (the
 release-check report) field for field: package version, verdict,
 test count, mutation counts, scope, ``trust_model`` and
@@ -26,6 +51,91 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BEGIN = "<!-- GENERATED:BEGIN -->"
 END = "<!-- GENERATED:END -->"
+
+HISTORICAL_MARKER = "سجل تاريخي مؤرخ بجولته"
+HISTORICAL_RECORD_FILES = {
+    "docs/HARDENING_DIRECTIVE.md",
+    "docs/HARDENING_DIRECTIVE_2.md",
+    "docs/HARDENING_DIRECTIVE_3.md",
+    "docs/HARDENING_DIRECTIVE_4.md",
+    "docs/HARDENING_DIRECTIVE_5.md",
+    "docs/HARDENING_DIRECTIVE_6.md",
+    "docs/HARDENING_DIRECTIVE_7.md",
+}
+# (name, regex) -- Arabic and English publication-state claims
+# about this project/release.  See module docstring for the
+# technical uses deliberately excluded.
+PUBLICATION_CLAIM_PATTERNS = [
+    ("ar-not-pushed", r"لم\s+[يت]ُ?دفع|لم\s+يدفعها?"),
+    ("ar-not-committed", r"لم\s+يلتزم"),
+    ("ar-pushed", r"مدفوع|دُفع|دُفعت"),
+    ("ar-push-decision",
+     r"الدفع\s+(?:حينها\s+)?قرار|دفعها\s+قرار|دفعه\s+قرار"
+     r"|دفع\s+[\d.]+\s+إلى\s+GitHub|تجاوزه\s+دفع"
+     r"|دفع\s+دفعة\s+واحدة"),
+    ("ar-unpublished", r"غير\s+منشور"),
+    ("ar-published",
+     r"(?:المشروع|المستودع|الإصدار|النسخة)\s+(?:\S+\s+)?منشور"
+     r"|منشورًا|منشورة\s+على|commit\s+منشور|آخر\s+commit"),
+    ("ar-no-commits", r"بلا\s+commits|لا\s+commit"),
+    ("head-claim", r"\bHEAD\b"),
+    ("en-unpushed", r"\bunpushed\b|\bnot\s+(?:yet\s+)?pushed\b"),
+    ("en-pushed", r"\bpushed\b|\bpushing\b[^.\n]*owner decision"),
+    ("en-unpublished", r"\bunpublished\b"),
+    ("en-published",
+     r"\b(?:is|was|not)\s+published\b|\bpublished\s+commit\b"),
+    ("en-not-committed",
+     r"\bnot\s+(?:been\s+)?committed\b|\bno\s+commits?\b"),
+    ("commit-push-state", r"commit/push"),
+]
+_COMPILED_PATTERNS = [
+    (name, re.compile(pattern, re.IGNORECASE))
+    for name, pattern in PUBLICATION_CLAIM_PATTERNS
+]
+_DATED_HISTORICAL = re.compile(
+    r"\d{4}-\d{2}-\d{2}.*(?:سرد تاريخي|historical)"
+    r"|(?:سرد تاريخي|historical).*\d{4}-\d{2}-\d{2}",
+    re.IGNORECASE)
+
+
+def scan_publication_claims_text(text: str, label: str) -> list[str]:
+    """Publication-state claims in one document's text (H-01)."""
+    scan_problems: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if _DATED_HISTORICAL.search(line):
+            continue
+        for name, pattern in _COMPILED_PATTERNS:
+            match = pattern.search(line)
+            if match:
+                scan_problems.append(
+                    f"{label}:{lineno}: self-referential "
+                    f"publication-state claim [{name}] "
+                    f"{match.group(0)!r}; state version/scope "
+                    "only (H-01)")
+    return scan_problems  # H-01 gate
+
+
+def scan_publication_claims(root: Path) -> list[str]:
+    """Scan every official document under root (H-01)."""
+    docs = [root / "README.md", root / "STATUS.md",
+            root / "CHANGELOG.md", root / "docs" / "claims.json"]
+    docs += sorted((root / "docs").glob("*.md"))
+    problems: list[str] = []
+    for path in docs:
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        if rel in HISTORICAL_RECORD_FILES:
+            if HISTORICAL_MARKER in text:
+                continue
+            problems.append(
+                f"{rel}: frozen round record lacks the "
+                "historical marker; its publication-state "
+                "phrases are not exempt (H-01)")
+            continue
+        problems.extend(scan_publication_claims_text(text, rel))
+    return problems
 
 
 def _field(block: str, label: str) -> str | None:
@@ -55,6 +165,7 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
         return ["STATUS.md has no generated block; run "
                 "scripts/gen-status.py --write"]
     block = match.group(1)
+    problems.extend(scan_publication_claims(root))
 
     init_text = (root / "src" / "uao" / "__init__.py").read_text(
         encoding="utf-8")
@@ -173,7 +284,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--status", default=str(ROOT / "STATUS.md"))
     parser.add_argument("--release", default=str(ROOT / "release.json"))
     parser.add_argument("--root", default=str(ROOT))
+    parser.add_argument(
+        "--scan-doc", default=None,
+        help="scan one document for self-referential "
+             "publication-state claims (H-01) and exit")
     args = parser.parse_args(argv)
+    if args.scan_doc:
+        doc = Path(args.scan_doc)
+        found = scan_publication_claims_text(
+            doc.read_text(encoding="utf-8"), str(doc))
+        for problem in found:
+            print(f"check-status-truth: {problem}",
+                  file=sys.stderr)
+        if found:
+            return 1
+        print(f"{doc}: no publication-state claim (H-01)")
+        return 0
     problems = check(
         Path(args.status), Path(args.release), Path(args.root))
     if problems:

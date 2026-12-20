@@ -8,9 +8,12 @@ hand-written number: if release.json is missing, unreadable, not a
 passing release-check report, or its version disagrees with the
 package version, this script fails and writes nothing.
 
-The local tree may have no commits (pushing is the owner's
-decision); then the generated block says so explicitly instead of
-claiming a clean HEAD fingerprint.
+H-01 (0.10.2): the generated block states version and scope
+only -- never a HEAD fingerprint or any self-referential
+publication-state claim, whose truth would flip when the tree
+is pushed.  Generation also refuses (writes nothing) if the
+resulting STATUS.md, manual section included, carries such a
+claim, using the same scanner as check-status-truth.py.
 
     python3 scripts/gen-status.py --write [--status PATH] [--release PATH]
     python3 scripts/gen-status.py --check [--status PATH] [--release PATH]
@@ -23,7 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -38,18 +41,6 @@ def package_version(root: Path) -> str:
     if not match:
         raise SystemExit("__version__ not found in src/uao/__init__.py")
     return match.group(1)
-
-
-def git_head(root: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=root,
-            capture_output=True, text=True, timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    sha = result.stdout.strip()
-    return sha if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
 def load_release(release_path: Path, root: Path) -> dict:
@@ -97,7 +88,6 @@ def generated_block(root: Path, release_path: Path) -> str:
     tests_run = unit.get("tests_run")
     mutations = hardening.get("mutations")
     survived = hardening.get("mutations_survived")
-    head = git_head(root)
     # T10: trust_model + approval_independence are generated from
     # the release report, never hand-written; a report without
     # them cannot generate STATUS.
@@ -159,16 +149,18 @@ def generated_block(root: Path, release_path: Path) -> str:
         "- authority_fields_unattacked: "
         + str(report["authority_fields_unattacked"]),
     ]
-    if head:
-        lines.append(f"- git HEAD: {head}")
-    else:
-        lines.append(
-            "- بصمة HEAD: غير متاحة في هذه الشجرة — دُفعت 0.10.0 "
-            "في ed1c1498967305d7cf683571bd34239b93f0941c، و"
-            "الإصدار الحالي عمل محلي لم يُدفع ودفعه قرار مالك "
-            "لاحق؛ هذا حد صريح، ولا ادعاء HEAD نظيف.")
     lines.append(END)
     return "\n".join(lines)
+
+
+def _publication_claims(text: str) -> list[str]:
+    """H-01 scanner shared with check-status-truth.py."""
+    spec = importlib.util.spec_from_file_location(
+        "check_status_truth",
+        Path(__file__).with_name("check-status-truth.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.scan_publication_claims_text(text, "STATUS.md")
 
 
 def splice(text: str, block: str) -> str:
@@ -201,6 +193,14 @@ def main(argv: list[str] | None = None) -> int:
     current = (status_path.read_text(encoding="utf-8")
                if status_path.is_file() else "")
     updated = splice(current, block)
+    claims = _publication_claims(updated)
+    if claims:
+        for claim in claims:
+            print(f"gen-status: {claim}", file=sys.stderr)
+        print("gen-status: refusing to generate STATUS with a "
+              "self-referential publication-state claim (H-01); "
+              "nothing written.", file=sys.stderr)
+        return 1
     if args.check:
         if updated == current:
             print("STATUS generated block is current")

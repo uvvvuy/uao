@@ -1,7 +1,7 @@
 # Self-audit of 0.10.0 (generative attack) -- fixed in 0.10.1
 
-Base attacked: 0.10.0 as pushed in commit
-`ed1c1498967305d7cf683571bd34239b93f0941c` (750 tests, 120
+Base attacked: 0.10.0 (commit
+`ed1c1498967305d7cf683571bd34239b93f0941c`) (750 tests, 120
 mutations, 0 survivors).  Attacker model, unchanged from
 round 7: a compromised kernel rewriting the export and
 rechaining it, no owner anchor.  Red proof:
@@ -182,7 +182,6 @@ counts.  The four mutations were re-run and killed.
 
 ## Release state
 
-0.10.0 was pushed (`ed1c149...`).  0.10.1 is local work
-from this self-audit; it has not been committed or pushed
-by the implementer.  Pushing 0.10.1 is a later owner
-decision.
+This record states version and scope only; it makes no
+self-referential publication-state claim (H-01, fixed in
+0.10.2).

@@ -1,302 +1,302 @@
 {
- "schema_version": 1,
- "note_ar": "سجل ادعاءات رئيسية من README/STATUS؛ كل ادعاء مرتبط باختبارات موجودة فعلًا وبمرساة نصية source_anchor في ملف المصدر، ويتحقق tests/test_claims_have_evidence.py أن source_line هو سطر المرساة فعلًا فلا ينزاح الإسناد صامتًا (L-01 من التدقيق المستقل على ed1c149).",
- "claims": [
-  {
-   "id": "no-effect-outside-gateway",
-   "text_ar": "لا أثر خارج البوابة؛ البوابة تتحقق من الهوية والتفويض والسياسة والموافقة ومنع التكرار ثم تنفذ وتسجل",
-   "source_file": "README.md",
-   "source_line": 59,
-   "evidence_tests": [
-    "tests.test_uao.ApprovalAndAuditTests.test_approval_digest_bound_one_time_no_self_approval",
-    "tests.test_uao.GatewayTests.test_demo_read_write_replay_and_audit"
-   ],
-   "source_anchor": "القاعدة الأمنية الحاكمة: **لا أثر خارج البوابة**"
-  },
-  {
-   "id": "approval-digest-one-time",
-   "text_ar": "موافقة بشرية مرتبطة ببصمة الطلب الدقيقة، تُستهلك مرة واحدة، وتمنع الموافقة الذاتية وموافقة الوكيل",
-   "source_file": "README.md",
-   "source_line": 69,
-   "evidence_tests": [
-    "tests.test_uao.ApprovalAndAuditTests.test_approval_digest_bound_one_time_no_self_approval"
-   ],
-   "source_anchor": "موافقة بشرية مرتبطة ببصمة الطلب الدقيقة"
-  },
-  {
-   "id": "audit-hash-chain-redacted",
-   "text_ar": "سجل تدقيق بسلسلة بصمات Hash Chain مع حجب الأسرار وكشف العبث",
-   "source_file": "README.md",
-   "source_line": 70,
-   "evidence_tests": [
-    "tests.test_uao.ApprovalAndAuditTests.test_audit_chain_redacts_secrets_and_detects_tampering"
-   ],
-   "source_anchor": "سجل تدقيق بسلسلة بصمات Hash Chain"
-  },
-  {
-   "id": "child-grant-never-widens",
-   "text_ar": "التفويض الفرعي لا يوسّع العمليات أو الموارد أو الصلاحيات أو العمر أو الميزانية أو العمق",
-   "source_file": "README.md",
-   "source_line": 67,
-   "evidence_tests": [
-    "tests.test_uao.ContextAndDelegationTests.test_child_grant_cannot_widen_anything"
-   ],
-   "source_anchor": "التفويض الفرعي لا يوسّع العمليات"
-  },
-  {
-   "id": "counting-component-level",
-   "text_ar": "الوكلاء والأدوات تُعدّ عند مستوى المكوّن وإصداره فقط ولا تضخّمها النسخ أو العمليات",
-   "source_file": "README.md",
-   "source_line": 65,
-   "evidence_tests": [
-    "tests.test_uao.LifecycleAndCountingTests.test_counting_separates_components_from_everything_else"
-   ],
-   "source_anchor": "تُعدّ عند مستوى المكوّن وإصداره فقط"
-  },
-  {
-   "id": "thirteen-contracts-fail-closed",
-   "text_ar": "مدقق JSON Schema للعقود الثلاثة عشر يرفض fail-closed أي كلمة مفتاحية غير مدعومة أو مرجعًا خارجيًا",
-   "source_file": "README.md",
-   "source_line": 76,
-   "evidence_tests": [
-    "tests.test_contracts_inbox.JsonSchemaValidatorTests.test_all_thirteen_contracts_load_and_meta_check",
-    "tests.test_contracts_inbox.JsonSchemaValidatorTests.test_unknown_keyword_and_external_ref_fail_closed",
-    "tests.test_mutation_killers.MutationKillerTests.test_unevaluated_properties_is_unsupported_error"
-   ],
-   "source_anchor": "مدقق JSON Schema محلي"
-  },
-  {
-   "id": "inbox-no-skip-no-self-approve",
-   "text_ar": "خط اعتماد inbox متسلسل دون قفز مراحل والاعتماد من شخص مختلف عن المقدّم",
-   "source_file": "README.md",
-   "source_line": 78,
-   "evidence_tests": [
-    "tests.test_contracts_inbox.InboxPipelineTests.test_full_pipeline_no_skipping_and_no_self_approval"
-   ],
-   "source_anchor": "خط اعتماد inbox كامل ومتسلسل"
-  },
-  {
-   "id": "durable-resume-no-duplicate",
-   "text_ar": "استئناف آمن بعد الإغلاق: الأثر المكتمل يُعاد من النتيجة المسجلة دون تنفيذ جديد",
-   "source_file": "README.md",
-   "source_line": 72,
-   "evidence_tests": [
-    "tests.test_persistence.PersistentDemoTests.test_demo_replays_after_restart_without_duplicate_effect"
-   ],
-   "source_anchor": "استئناف آمن بعد الإغلاق أو قتل العملية"
-  },
-  {
-   "id": "benchmark-honest-limits",
-   "text_ar": "القياس المرجعي محلي أولي لا يثبت حجمًا ولا يغلق S0-013 ولا يقيس تكلفة مالية",
-   "source_file": "README.md",
-   "source_line": 79,
-   "evidence_tests": [
-    "tests.test_benchmark.BenchmarkReportTests.test_all_reference_tasks_succeed",
-    "tests.test_benchmark.BenchmarkReportTests.test_no_scale_or_gate_or_money_claims"
-   ],
-   "source_anchor": "قياس مرجعي محلي أولي (`benchmark`)"
-  },
-  {
-   "id": "signed-service-nonce-csp",
-   "text_ar": "خدمة API موقعة HMAC بـnonce أحادي دائم وواجهة بـCSP nonce دون unsafe-inline",
-   "source_file": "README.md",
-   "source_line": 93,
-   "evidence_tests": [
-    "tests.test_audit_core.ServiceTests.test_nonce_durable_across_instances",
-    "tests.test_audit_core.ServiceTests.test_query_tamper_breaks_signature",
-    "tests.test_audit_core.ServiceTests.test_get_body_smuggling_rejected_and_csp_nonce",
-    "tests.test_mutation_killers.MutationKillerTests.test_innerhtml_interpolations_all_escaped",
-    "tests.test_mutation_killers.MutationKillerTests.test_nonce_quota_exceeded_returns_429"
-   ],
-   "source_anchor": "**خدمة API محلية موقعة**"
-  },
-  {
-   "id": "workers-kill-recovery",
-   "text_ar": "عمال متعددو العمليات بـlease/fencing واسترداد بعد قتل عامل دون أثر مكرر",
-   "source_file": "README.md",
-   "source_line": 95,
-   "evidence_tests": [
-    "tests.test_service_workers.WorkerQueueTest.test_killed_worker_recovers_without_duplicate_effect"
-   ],
-   "source_anchor": "**عمال متعددو العمليات على مضيف واحد**"
-  },
-  {
-   "id": "vault-encrypted-grants",
-   "text_ar": "خزنة أسرار محلية مشفرة بمنح مقيدة وتدوير/إبطال وحجب القيم",
-   "source_file": "README.md",
-   "source_line": 87,
-   "evidence_tests": [
-    "tests.test_security_connectors_ops.VaultTests.test_encrypted_at_rest_grant_lease_rotate_revoke"
-   ],
-   "source_anchor": "**Secret Broker محلي**"
-  },
-  {
-   "id": "ssrf-guard",
-   "text_ar": "HTTP محمي من SSRF بما فيه العناوين غير العامة وCGNAT ورفض redirects",
-   "source_file": "README.md",
-   "source_line": 83,
-   "evidence_tests": [
-    "tests.test_audit_execution.IsolationTests.test_ssrf_encoded_path_and_cgnat"
-   ],
-   "source_anchor": "HTTP بـSSRF guard"
-  },
-  {
-   "id": "orchestrator-dag",
-   "text_ar": "منسق DAG باعتماديات وتوازٍ محدود وretry وتعويض واستئناف دون أثر مكرر",
-   "source_file": "README.md",
-   "source_line": 84,
-   "evidence_tests": [
-    "tests.test_orchestration.OrchestratorTests.test_dag_parallel_templates_and_selection"
-   ],
-   "source_anchor": "**منسق DAG**"
-  },
-  {
-   "id": "evaluation-hallucination",
-   "text_ar": "تقييم جودة يكشف ادعاء النجاح بلا دليل (هلوسة تشغيلية)",
-   "source_file": "README.md",
-   "source_line": 97,
-   "evidence_tests": [
-    "tests.test_evaluation.EvaluationReportTests.test_hallucination_detected_and_rates"
-   ],
-   "source_anchor": "الهلوسة التشغيلية (ادعاء نجاح بلا دليل)"
-  },
-  {
-   "id": "sbom-cyclonedx",
-   "text_ar": "SBOM بصيغة CycloneDX ضمن سلسلة إمداد محلية fail-closed",
-   "source_file": "README.md",
-   "source_line": 100,
-   "evidence_tests": [
-    "tests.test_release_audit_supply.SbomTests.test_cyclonedx_shape"
-   ],
-   "source_anchor": "SBOM بصيغتي CycloneDX 1.5"
-  },
-  {
-   "id": "cluster-dead-node",
-   "text_ar": "عنقود: عقدة ميتة تُعاد جدولة مهامها مع رفع epoch دون أثر مكرر",
-   "source_file": "README.md",
-   "source_line": 103,
-   "evidence_tests": [
-    "tests.test_cluster.TestNodeRegistry.test_dead_node_partitions_reassigned_with_epoch_bump"
-   ],
-   "source_anchor": "**عنقود متعدد العقد**"
-  },
-  {
-   "id": "mutation-gate-guards-security-checks",
-   "text_ar": "بوابة طفرات لا تقل عن 23 طفرة مقتولة، وفحص أمني جديد بلا طفرة تحرسه يُرفض في release-check",
-   "source_file": "README.md",
-   "source_line": 41,
-   "evidence_tests": [
-    "tests.test_mutation_killers.Q7MutationKillerTests.test_orchestrator_provider_guard_refuses_human_mode",
-    "tests.test_mutation_killers.Q7MutationKillerTests.test_fingerprint_block_stops_key_rotation"
-   ],
-   "source_anchor": "بوابة طفرات (`scripts/mutation-gate.py`) تحرس الفحوص الأمنية"
-  },
-  {
-   "id": "linear-pattern-matcher",
-   "text_ar": "أنماط مخططات JSON تُطابَق بمطابق Thompson NFA خطي، والأنماط الكارثية مرفوضة fail-closed",
-   "source_file": "README.md",
-   "source_line": 42,
-   "evidence_tests": [
-    "tests.test_linear_pattern.LinearPatternTests.test_catastrophic_patterns_refused_fail_closed",
-    "tests.test_linear_pattern.LinearPatternTests.test_all_contract_patterns_accepted_and_agree_with_re"
-   ],
-   "source_anchor": "مطابق Thompson NFA"
-  },
-  {
-   "id": "status-from-release-json-anchor-truth",
-   "text_ar": "STATUS مولّد فقط من release.json، وuao status يتحقق من المرساة ويكشف حذف ذيل التدقيق",
-   "source_file": "STATUS.md",
-   "source_line": 3,
-   "evidence_tests": [
-    "tests.test_claims_have_evidence.GenStatusTests.test_missing_release_fails_and_writes_nothing",
-    "tests.test_status_anchor.StatusAnchorTests.test_status_reports_anchor_mismatch_after_tail_deletion"
-   ],
-   "source_anchor": "كل الأرقام في الكتلة المولّدة"
-  },
-  {
-   "id": "cluster-kill-stages-exactly-once",
-   "text_ar": "قتل عامل العنقود في ثلاث مراحل يبقي الأثر الفريد=1، ووكيل TCP يقطع العقدة شبكيًا، والعامل يصل النواة عبر KernelClient",
-   "source_file": "README.md",
-   "source_line": 43,
-   "evidence_tests": [
-    "tests.test_cluster_kill_stages.ClusterKillStageTests.test_kill_after_effect_before_effect_record",
-    "tests.test_cluster_kill_stages.ClusterKillStageTests.test_tcp_proxy_cuts_node_network_and_heals",
-    "tests.test_cluster_kill_stages.ClusterKillStageTests.test_node_worker_reaches_kernel_via_kernel_client"
-   ],
-   "source_anchor": "قتل في ثلاث مراحل مع أثر فريد واحد"
-  },
-  {
-   "id": "generated-domains-kernel-unchanged",
-   "text_ar": "20 حزمة مجال مولّدة تمر inbox موقعة وتنفذ خطة دون تغيير النواة، وsafety_envelope لا يُتجاوز بالموافقة أو النص أو الحذف",
-   "source_file": "README.md",
-   "source_line": 43,
-   "evidence_tests": [
-    "tests.test_domain_pack_proof.GeneratedDomainProofTests.test_twenty_generated_packs_inbox_plan_kernel_unchanged",
-    "tests.test_domain_pack_proof.SignedPackTests.test_unsigned_and_forged_packs_refused",
-    "tests.test_domain_pack_proof.SafetyEnvelopeTests.test_envelope_not_overridden_by_approval_string_or_missing"
-   ],
-   "source_anchor": "20 حزمة مولّدة تنفذ خطة دون تغيير النواة"
-  },
-  {
-   "id": "kernel-key-outside-state-dir-peercred",
-   "text_ar": "في غير المحاكى مفتاح النواة خارج مجلد الحالة والافتراضي مرفوض، وSO_PEERCRED يقارن uid بالمبدأ المسجل على Linux مع إعلان غيابه في status، ونموذج الثقة معلن kernel_trusted_for_execution_humans_ed25519",
-   "source_file": "README.md",
-   "source_line": 31,
-   "evidence_tests": [
-    "tests.adversarial.test_round3.Round3Tests.test_a13_kernel_key_in_state_directory_refused",
-    "tests.adversarial.test_round3.Round3Tests.test_t7_peercred_uid_mismatch_refused",
-    "tests.adversarial.test_round3.Round3Tests.test_t7_status_declares_trust_model_and_peercred"
-   ],
-   "source_anchor": "حارسة مفتاح النواة (T7)"
-  },
-  {
-   "id": "dispatch-tables-per-profile",
-   "text_ar": "جداول إرسال لكل ملف بحقول دقيقة؛ فرع approver القاموسي غائب في غير المحاكى وحقول زائدة مرفوضة، وبناء إنتاجي داخل عملية العميل مرفوض وin_process dev موسوم",
-   "source_file": "README.md",
-   "source_line": 33,
-   "evidence_tests": [
-    "tests.adversarial.test_round3.Round3Tests.test_a10_approve_approver_dict_unknown_field",
-    "tests.adversarial.test_round3.Round3Tests.test_a11_build_universal_service_in_process_refused",
-    "tests.adversarial.test_round3.Round3Tests.test_t9_unknown_field_and_in_process_dev_label"
-   ],
-   "source_anchor": "جداول إرسال لكل ملف (T9)"
-  },
-  {
-   "id": "resource-template-every-operation",
-   "text_ar": "resource_template لكل عملية بما فيها القراءة أو none صريح ورفض resource مرسل حينها، وvalidate-manifest يرفض غيابه، وSTATUS مولّد بـtrust_model وapproval_independence",
-   "source_file": "README.md",
-   "source_line": 34,
-   "evidence_tests": [
-    "tests.adversarial.test_round3.Round3Tests.test_a12_read_operation_invented_resource_refused",
-    "tests.adversarial.test_round3.Round3Tests.test_t10_validate_manifest_requires_resource_template"
-   ],
-   "source_anchor": "مورد لكل عملية (T10)"
-  },
-  {
-   "id": "approval-document-exact-binding-external-rows",
-   "text_ar": "التنفيذ على وثيقة اعتماد الجلسة/المنحة بعينها لا أحدث وثيقة، وانتهاؤها يقتل الجلسة والتنفيذ، والمتحقق الخارجي لا يثق بصف/علم غير موقّع وإصدار الفرعية حدث في السلسلة",
-   "source_file": "README.md",
-   "source_line": 12,
-   "evidence_tests": [
-    "tests.adversarial.test_round7.Round7Tests.test_f13_approval_mixing_session_bound_to_its_document",
-    "tests.adversarial.test_round7.Round7Tests.test_f15_execute_after_approval_expiry_refused",
-    "tests.adversarial.test_round7.Round7Tests.test_f16_superseded_flag_not_trusted",
-    "tests.adversarial.test_round7.Round7Tests.test_f18_fabricated_child_grant_unbacked",
-    "tests.adversarial.test_round7.Round7Tests.test_f23_child_grant_issuance_audited"
-   ],
-   "source_anchor": "وثيقة بعينها لا أحدث وثيقة"
-  },
-  {
-   "id": "single-use-authority-counted",
-   "text_ar": "المحقق الخارجي يعدّ السلطة أحادية الاستعمال: موافقة واحدة لنية واحدة، واتجاه انحدار الجلسة يطابق النواة، وبصمة الإجراء يعاد حسابها من التصدير",
-   "source_file": "README.md",
-   "source_line": 7,
-   "evidence_tests": [
-    "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s1_approval_reuse_single_use",
-    "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s2a_session_on_child_intent_on_parent_unbacked",
-    "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s3_forged_write_arguments_unbacked"
-   ],
-   "source_anchor": "السلطة أحادية الاستعمال تُعدّ"
-  }
- ]
+  "schema_version": 1,
+  "note_ar": "سجل ادعاءات رئيسية من README/STATUS؛ كل ادعاء مرتبط باختبارات موجودة فعلًا وبمرساة نصية source_anchor في ملف المصدر، ويتحقق tests/test_claims_have_evidence.py أن source_line هو سطر المرساة فعلًا فلا ينزاح الإسناد صامتًا (L-01 من التدقيق المستقل على ed1c149).",
+  "claims": [
+    {
+      "id": "no-effect-outside-gateway",
+      "text_ar": "لا أثر خارج البوابة؛ البوابة تتحقق من الهوية والتفويض والسياسة والموافقة ومنع التكرار ثم تنفذ وتسجل",
+      "source_file": "README.md",
+      "source_line": 65,
+      "evidence_tests": [
+        "tests.test_uao.ApprovalAndAuditTests.test_approval_digest_bound_one_time_no_self_approval",
+        "tests.test_uao.GatewayTests.test_demo_read_write_replay_and_audit"
+      ],
+      "source_anchor": "القاعدة الأمنية الحاكمة: **لا أثر خارج البوابة**"
+    },
+    {
+      "id": "approval-digest-one-time",
+      "text_ar": "موافقة بشرية مرتبطة ببصمة الطلب الدقيقة، تُستهلك مرة واحدة، وتمنع الموافقة الذاتية وموافقة الوكيل",
+      "source_file": "README.md",
+      "source_line": 75,
+      "evidence_tests": [
+        "tests.test_uao.ApprovalAndAuditTests.test_approval_digest_bound_one_time_no_self_approval"
+      ],
+      "source_anchor": "موافقة بشرية مرتبطة ببصمة الطلب الدقيقة"
+    },
+    {
+      "id": "audit-hash-chain-redacted",
+      "text_ar": "سجل تدقيق بسلسلة بصمات Hash Chain مع حجب الأسرار وكشف العبث",
+      "source_file": "README.md",
+      "source_line": 76,
+      "evidence_tests": [
+        "tests.test_uao.ApprovalAndAuditTests.test_audit_chain_redacts_secrets_and_detects_tampering"
+      ],
+      "source_anchor": "سجل تدقيق بسلسلة بصمات Hash Chain"
+    },
+    {
+      "id": "child-grant-never-widens",
+      "text_ar": "التفويض الفرعي لا يوسّع العمليات أو الموارد أو الصلاحيات أو العمر أو الميزانية أو العمق",
+      "source_file": "README.md",
+      "source_line": 73,
+      "evidence_tests": [
+        "tests.test_uao.ContextAndDelegationTests.test_child_grant_cannot_widen_anything"
+      ],
+      "source_anchor": "التفويض الفرعي لا يوسّع العمليات"
+    },
+    {
+      "id": "counting-component-level",
+      "text_ar": "الوكلاء والأدوات تُعدّ عند مستوى المكوّن وإصداره فقط ولا تضخّمها النسخ أو العمليات",
+      "source_file": "README.md",
+      "source_line": 71,
+      "evidence_tests": [
+        "tests.test_uao.LifecycleAndCountingTests.test_counting_separates_components_from_everything_else"
+      ],
+      "source_anchor": "تُعدّ عند مستوى المكوّن وإصداره فقط"
+    },
+    {
+      "id": "thirteen-contracts-fail-closed",
+      "text_ar": "مدقق JSON Schema للعقود الثلاثة عشر يرفض fail-closed أي كلمة مفتاحية غير مدعومة أو مرجعًا خارجيًا",
+      "source_file": "README.md",
+      "source_line": 82,
+      "evidence_tests": [
+        "tests.test_contracts_inbox.JsonSchemaValidatorTests.test_all_thirteen_contracts_load_and_meta_check",
+        "tests.test_contracts_inbox.JsonSchemaValidatorTests.test_unknown_keyword_and_external_ref_fail_closed",
+        "tests.test_mutation_killers.MutationKillerTests.test_unevaluated_properties_is_unsupported_error"
+      ],
+      "source_anchor": "مدقق JSON Schema محلي"
+    },
+    {
+      "id": "inbox-no-skip-no-self-approve",
+      "text_ar": "خط اعتماد inbox متسلسل دون قفز مراحل والاعتماد من شخص مختلف عن المقدّم",
+      "source_file": "README.md",
+      "source_line": 84,
+      "evidence_tests": [
+        "tests.test_contracts_inbox.InboxPipelineTests.test_full_pipeline_no_skipping_and_no_self_approval"
+      ],
+      "source_anchor": "خط اعتماد inbox كامل ومتسلسل"
+    },
+    {
+      "id": "durable-resume-no-duplicate",
+      "text_ar": "استئناف آمن بعد الإغلاق: الأثر المكتمل يُعاد من النتيجة المسجلة دون تنفيذ جديد",
+      "source_file": "README.md",
+      "source_line": 78,
+      "evidence_tests": [
+        "tests.test_persistence.PersistentDemoTests.test_demo_replays_after_restart_without_duplicate_effect"
+      ],
+      "source_anchor": "استئناف آمن بعد الإغلاق أو قتل العملية"
+    },
+    {
+      "id": "benchmark-honest-limits",
+      "text_ar": "القياس المرجعي محلي أولي لا يثبت حجمًا ولا يغلق S0-013 ولا يقيس تكلفة مالية",
+      "source_file": "README.md",
+      "source_line": 85,
+      "evidence_tests": [
+        "tests.test_benchmark.BenchmarkReportTests.test_all_reference_tasks_succeed",
+        "tests.test_benchmark.BenchmarkReportTests.test_no_scale_or_gate_or_money_claims"
+      ],
+      "source_anchor": "قياس مرجعي محلي أولي (`benchmark`)"
+    },
+    {
+      "id": "signed-service-nonce-csp",
+      "text_ar": "خدمة API موقعة HMAC بـnonce أحادي دائم وواجهة بـCSP nonce دون unsafe-inline",
+      "source_file": "README.md",
+      "source_line": 99,
+      "evidence_tests": [
+        "tests.test_audit_core.ServiceTests.test_nonce_durable_across_instances",
+        "tests.test_audit_core.ServiceTests.test_query_tamper_breaks_signature",
+        "tests.test_audit_core.ServiceTests.test_get_body_smuggling_rejected_and_csp_nonce",
+        "tests.test_mutation_killers.MutationKillerTests.test_innerhtml_interpolations_all_escaped",
+        "tests.test_mutation_killers.MutationKillerTests.test_nonce_quota_exceeded_returns_429"
+      ],
+      "source_anchor": "**خدمة API محلية موقعة**"
+    },
+    {
+      "id": "workers-kill-recovery",
+      "text_ar": "عمال متعددو العمليات بـlease/fencing واسترداد بعد قتل عامل دون أثر مكرر",
+      "source_file": "README.md",
+      "source_line": 101,
+      "evidence_tests": [
+        "tests.test_service_workers.WorkerQueueTest.test_killed_worker_recovers_without_duplicate_effect"
+      ],
+      "source_anchor": "**عمال متعددو العمليات على مضيف واحد**"
+    },
+    {
+      "id": "vault-encrypted-grants",
+      "text_ar": "خزنة أسرار محلية مشفرة بمنح مقيدة وتدوير/إبطال وحجب القيم",
+      "source_file": "README.md",
+      "source_line": 93,
+      "evidence_tests": [
+        "tests.test_security_connectors_ops.VaultTests.test_encrypted_at_rest_grant_lease_rotate_revoke"
+      ],
+      "source_anchor": "**Secret Broker محلي**"
+    },
+    {
+      "id": "ssrf-guard",
+      "text_ar": "HTTP محمي من SSRF بما فيه العناوين غير العامة وCGNAT ورفض redirects",
+      "source_file": "README.md",
+      "source_line": 89,
+      "evidence_tests": [
+        "tests.test_audit_execution.IsolationTests.test_ssrf_encoded_path_and_cgnat"
+      ],
+      "source_anchor": "HTTP بـSSRF guard"
+    },
+    {
+      "id": "orchestrator-dag",
+      "text_ar": "منسق DAG باعتماديات وتوازٍ محدود وretry وتعويض واستئناف دون أثر مكرر",
+      "source_file": "README.md",
+      "source_line": 90,
+      "evidence_tests": [
+        "tests.test_orchestration.OrchestratorTests.test_dag_parallel_templates_and_selection"
+      ],
+      "source_anchor": "**منسق DAG**"
+    },
+    {
+      "id": "evaluation-hallucination",
+      "text_ar": "تقييم جودة يكشف ادعاء النجاح بلا دليل (هلوسة تشغيلية)",
+      "source_file": "README.md",
+      "source_line": 103,
+      "evidence_tests": [
+        "tests.test_evaluation.EvaluationReportTests.test_hallucination_detected_and_rates"
+      ],
+      "source_anchor": "الهلوسة التشغيلية (ادعاء نجاح بلا دليل)"
+    },
+    {
+      "id": "sbom-cyclonedx",
+      "text_ar": "SBOM بصيغة CycloneDX ضمن سلسلة إمداد محلية fail-closed",
+      "source_file": "README.md",
+      "source_line": 106,
+      "evidence_tests": [
+        "tests.test_release_audit_supply.SbomTests.test_cyclonedx_shape"
+      ],
+      "source_anchor": "SBOM بصيغتي CycloneDX 1.5"
+    },
+    {
+      "id": "cluster-dead-node",
+      "text_ar": "عنقود: عقدة ميتة تُعاد جدولة مهامها مع رفع epoch دون أثر مكرر",
+      "source_file": "README.md",
+      "source_line": 109,
+      "evidence_tests": [
+        "tests.test_cluster.TestNodeRegistry.test_dead_node_partitions_reassigned_with_epoch_bump"
+      ],
+      "source_anchor": "**عنقود متعدد العقد**"
+    },
+    {
+      "id": "mutation-gate-guards-security-checks",
+      "text_ar": "بوابة طفرات لا تقل عن 23 طفرة مقتولة، وفحص أمني جديد بلا طفرة تحرسه يُرفض في release-check",
+      "source_file": "README.md",
+      "source_line": 47,
+      "evidence_tests": [
+        "tests.test_mutation_killers.Q7MutationKillerTests.test_orchestrator_provider_guard_refuses_human_mode",
+        "tests.test_mutation_killers.Q7MutationKillerTests.test_fingerprint_block_stops_key_rotation"
+      ],
+      "source_anchor": "بوابة طفرات (`scripts/mutation-gate.py`) تحرس الفحوص الأمنية"
+    },
+    {
+      "id": "linear-pattern-matcher",
+      "text_ar": "أنماط مخططات JSON تُطابَق بمطابق Thompson NFA خطي، والأنماط الكارثية مرفوضة fail-closed",
+      "source_file": "README.md",
+      "source_line": 48,
+      "evidence_tests": [
+        "tests.test_linear_pattern.LinearPatternTests.test_catastrophic_patterns_refused_fail_closed",
+        "tests.test_linear_pattern.LinearPatternTests.test_all_contract_patterns_accepted_and_agree_with_re"
+      ],
+      "source_anchor": "مطابق Thompson NFA"
+    },
+    {
+      "id": "status-from-release-json-anchor-truth",
+      "text_ar": "STATUS مولّد فقط من release.json، وuao status يتحقق من المرساة ويكشف حذف ذيل التدقيق",
+      "source_file": "STATUS.md",
+      "source_line": 3,
+      "evidence_tests": [
+        "tests.test_claims_have_evidence.GenStatusTests.test_missing_release_fails_and_writes_nothing",
+        "tests.test_status_anchor.StatusAnchorTests.test_status_reports_anchor_mismatch_after_tail_deletion"
+      ],
+      "source_anchor": "كل الأرقام في الكتلة المولّدة"
+    },
+    {
+      "id": "cluster-kill-stages-exactly-once",
+      "text_ar": "قتل عامل العنقود في ثلاث مراحل يبقي الأثر الفريد=1، ووكيل TCP يقطع العقدة شبكيًا، والعامل يصل النواة عبر KernelClient",
+      "source_file": "README.md",
+      "source_line": 49,
+      "evidence_tests": [
+        "tests.test_cluster_kill_stages.ClusterKillStageTests.test_kill_after_effect_before_effect_record",
+        "tests.test_cluster_kill_stages.ClusterKillStageTests.test_tcp_proxy_cuts_node_network_and_heals",
+        "tests.test_cluster_kill_stages.ClusterKillStageTests.test_node_worker_reaches_kernel_via_kernel_client"
+      ],
+      "source_anchor": "قتل في ثلاث مراحل مع أثر فريد واحد"
+    },
+    {
+      "id": "generated-domains-kernel-unchanged",
+      "text_ar": "20 حزمة مجال مولّدة تمر inbox موقعة وتنفذ خطة دون تغيير النواة، وsafety_envelope لا يُتجاوز بالموافقة أو النص أو الحذف",
+      "source_file": "README.md",
+      "source_line": 49,
+      "evidence_tests": [
+        "tests.test_domain_pack_proof.GeneratedDomainProofTests.test_twenty_generated_packs_inbox_plan_kernel_unchanged",
+        "tests.test_domain_pack_proof.SignedPackTests.test_unsigned_and_forged_packs_refused",
+        "tests.test_domain_pack_proof.SafetyEnvelopeTests.test_envelope_not_overridden_by_approval_string_or_missing"
+      ],
+      "source_anchor": "20 حزمة مولّدة تنفذ خطة دون تغيير النواة"
+    },
+    {
+      "id": "kernel-key-outside-state-dir-peercred",
+      "text_ar": "في غير المحاكى مفتاح النواة خارج مجلد الحالة والافتراضي مرفوض، وSO_PEERCRED يقارن uid بالمبدأ المسجل على Linux مع إعلان غيابه في status، ونموذج الثقة معلن kernel_trusted_for_execution_humans_ed25519",
+      "source_file": "README.md",
+      "source_line": 37,
+      "evidence_tests": [
+        "tests.adversarial.test_round3.Round3Tests.test_a13_kernel_key_in_state_directory_refused",
+        "tests.adversarial.test_round3.Round3Tests.test_t7_peercred_uid_mismatch_refused",
+        "tests.adversarial.test_round3.Round3Tests.test_t7_status_declares_trust_model_and_peercred"
+      ],
+      "source_anchor": "حارسة مفتاح النواة (T7)"
+    },
+    {
+      "id": "dispatch-tables-per-profile",
+      "text_ar": "جداول إرسال لكل ملف بحقول دقيقة؛ فرع approver القاموسي غائب في غير المحاكى وحقول زائدة مرفوضة، وبناء إنتاجي داخل عملية العميل مرفوض وin_process dev موسوم",
+      "source_file": "README.md",
+      "source_line": 39,
+      "evidence_tests": [
+        "tests.adversarial.test_round3.Round3Tests.test_a10_approve_approver_dict_unknown_field",
+        "tests.adversarial.test_round3.Round3Tests.test_a11_build_universal_service_in_process_refused",
+        "tests.adversarial.test_round3.Round3Tests.test_t9_unknown_field_and_in_process_dev_label"
+      ],
+      "source_anchor": "جداول إرسال لكل ملف (T9)"
+    },
+    {
+      "id": "resource-template-every-operation",
+      "text_ar": "resource_template لكل عملية بما فيها القراءة أو none صريح ورفض resource مرسل حينها، وvalidate-manifest يرفض غيابه، وSTATUS مولّد بـtrust_model وapproval_independence",
+      "source_file": "README.md",
+      "source_line": 40,
+      "evidence_tests": [
+        "tests.adversarial.test_round3.Round3Tests.test_a12_read_operation_invented_resource_refused",
+        "tests.adversarial.test_round3.Round3Tests.test_t10_validate_manifest_requires_resource_template"
+      ],
+      "source_anchor": "مورد لكل عملية (T10)"
+    },
+    {
+      "id": "approval-document-exact-binding-external-rows",
+      "text_ar": "التنفيذ على وثيقة اعتماد الجلسة/المنحة بعينها لا أحدث وثيقة، وانتهاؤها يقتل الجلسة والتنفيذ، والمتحقق الخارجي لا يثق بصف/علم غير موقّع وإصدار الفرعية حدث في السلسلة",
+      "source_file": "README.md",
+      "source_line": 18,
+      "evidence_tests": [
+        "tests.adversarial.test_round7.Round7Tests.test_f13_approval_mixing_session_bound_to_its_document",
+        "tests.adversarial.test_round7.Round7Tests.test_f15_execute_after_approval_expiry_refused",
+        "tests.adversarial.test_round7.Round7Tests.test_f16_superseded_flag_not_trusted",
+        "tests.adversarial.test_round7.Round7Tests.test_f18_fabricated_child_grant_unbacked",
+        "tests.adversarial.test_round7.Round7Tests.test_f23_child_grant_issuance_audited"
+      ],
+      "source_anchor": "وثيقة بعينها لا أحدث وثيقة"
+    },
+    {
+      "id": "single-use-authority-counted",
+      "text_ar": "المحقق الخارجي يعدّ السلطة أحادية الاستعمال: موافقة واحدة لنية واحدة، واتجاه انحدار الجلسة يطابق النواة، وبصمة الإجراء يعاد حسابها من التصدير",
+      "source_file": "README.md",
+      "source_line": 13,
+      "evidence_tests": [
+        "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s1_approval_reuse_single_use",
+        "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s2a_session_on_child_intent_on_parent_unbacked",
+        "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s3_forged_write_arguments_unbacked"
+      ],
+      "source_anchor": "السلطة أحادية الاستعمال تُعدّ"
+    }
+  ]
 }
