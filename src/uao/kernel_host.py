@@ -90,7 +90,7 @@ from .kernel import Kernel
 from .kernel.bootstrap import activate_components, ensure_bootstrap
 from .models import (
     Component, ComponentKind, ContextPack, Identity, LifecycleState,
-    Operation, SideEffect, plan_approval_fields,
+    Operation, SideEffect, grant_terms_digest, plan_approval_fields,
     plan_approval_fields_digest, plan_definition_digest,
     plan_task_idempotency_key,
     root_grant_fields, root_grant_fields_digest, utcnow,
@@ -968,7 +968,12 @@ def _handle_plan_approval_register(
         "allowed_operations": template["operations"],
         "allowed_resources": template["resources"],
         "policy_profile": "approved_write",
-        "risk_level": "medium"})
+        "risk_level": "medium",
+        # 0.10.3: the context lives in the signing owner's
+        # tenant/deployment (the signed envelope's), never
+        # a silent local default the verifier cannot bind.
+        "tenant_id": signer.tenant_id,
+        "deployment_id": signer.deployment_id})
     registered_context = _contexts(host)._record(RegisteredContext(
         fields=context_fields, created_by=signer.id,
         trust="enrolled"))
@@ -3715,6 +3720,16 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                          grant.plan_approval_bound,
                      "parent_terms_digest":
                          grant.parent_terms_digest,
+                     # 0.10.3: full historical child terms
+                     # + their digest, so the external
+                     # verifier proves the issued grant,
+                     # not only a row inside parent bounds.
+                     "tenant_id": grant.tenant_id,
+                     "deployment_id": grant.deployment_id,
+                     "depth_remaining": grant.depth_remaining,
+                     "issued_at": grant.issued_at.isoformat(),
+                     "child_terms_digest":
+                         grant_terms_digest(grant),
                      "issued_via": (
                          f"plan_approval:{bound_approval_id}"
                          if bound_approval_id

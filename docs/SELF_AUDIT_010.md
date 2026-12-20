@@ -185,3 +185,47 @@ counts.  The four mutations were re-run and killed.
 This record states version and scope only; it makes no
 self-referential publication-state claim (H-01, fixed in
 0.10.2).
+
+## Generative attack on verify_use 0.10.2, fixed in 0.10.3
+
+Red: `docs/evidence/verifyuse0102-red.txt` -- honest export
+ok, attacks 1/2/3/3b/4/5 all `ok:true unbacked:0` on 0.10.2.
+Fixes by class: (1) context fields checked against their
+signed-document derivation, tenant/deployment equal across
+context/grant/binding/action_binding and the signing
+envelopes; (2) compensate phase requires a signed
+compensation definition pinning operation/arguments/resource,
+poll phase is check_task-shaped only; (3) signed plan
+arguments resolve $refs from succeeded execute results in
+the export and arguments_digest must equal the resolved
+digest -- $ref, redaction markers and non-dict shapes are
+named refusals, never disabled comparisons, and attempt_no
+is inside the signed retries bound; (4) grant.child_issued
+carries the child's full historical terms plus
+child_terms_digest, parent_terms_digest is mandatory, and
+inheritance is total (tenant/deployment/context/depth/
+issued window); pre-0.10.3 child events are unbacked by
+name; (5) resource_pattern_is_narrower fixed in models.py
+and the verify_use copy (strict /* parent bounds the
+child's shortest matched resource; ** child segments never
+hide under a parent *), brute-force tested against the
+matcher semantics in both copies.  Low findings: fake
+denied/approval_required/replay_denied/recovered events are
+bound to their chain (real actor binding, system recovery
+actor, manifest that actually requires approval), and
+temporal coherence is causal with a documented 300s
+tolerance (intent after session/context/grant/binding
+existed, attempt created inside the intent window, outcome
+after intent, sequence/time agreement).
+Declared limits, unchanged in kind: without an owner
+anchor a fully consistent rewrite + rechain can re-issue
+child terms inside the parent's bounds and invent result
+content for an authorised intent (the verifier proves
+authorisation and consistency, not content truth); deleting
+one handler_registered event of several remains a named
+escape; a capability-only task's operation capability is
+not provable from the export (the signed manifest carries
+no capability field); redacted non-plan arguments are
+unbacked by name because their digest cannot be proven
+from the export.  ABI 17.  Local single host, tested scope
+only; no stability claim.

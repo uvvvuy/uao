@@ -290,7 +290,10 @@ class RowComparisonUnitTests(unittest.TestCase):
             "resources": ["notes/*"], "scopes": ["read"],
             "max_calls": 10, "budget_units": 10,
             "depth_remaining": 2,
+            "issued_at": "2026-12-19T00:00:00+00:00",
             "expires_at": "2026-12-20T00:00:00+00:00",
+            "tenant_id": "tenant-local",
+            "deployment_id": "deployment-local",
             "context_pack_id": "ctx", "plan_bound": "plan",
             "plan_approval_bound": "plan-approval-x"}
 
@@ -307,10 +310,14 @@ class RowComparisonUnitTests(unittest.TestCase):
                  "plan_bound": "", "plan_approval_bound": ""}
         violations = _child_grant_violations(child, parent)
         self.assertGreaterEqual(len(violations), 8, violations)
+        from uao.verify_use import grant_terms_digest
         narrow = {**parent, "id": "grant-child",
                   "parent_grant_id": "grant-parent",
                   "issuer": "agent-a", "max_calls": 5,
-                  "budget_units": 5, "depth_remaining": 1}
+                  "budget_units": 5, "depth_remaining": 1,
+                  "issued_at": "2026-12-19T01:00:00+00:00",
+                  "parent_terms_digest":
+                      grant_terms_digest(parent)}
         self.assertEqual(
             _child_grant_violations(narrow, parent), [])
 

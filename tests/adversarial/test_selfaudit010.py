@@ -302,13 +302,23 @@ class SelfAudit010Tests(unittest.TestCase):
             tampered = copy.deepcopy(rows)
             self.find(tampered, row="actor_binding")[field] = value
             with self.subTest(field=field):
+                # Pin the tenant check by name (m130): the
+                # binding/context check alone must not mask
+                # a disabled binding/grant check.
+                needle = ("actor_binding tenant/deployment "
+                          "!= grant tenant/deployment"
+                          if field == "tenant_id"
+                          else "actor_binding")
                 self.assertUnbackedRows(
-                    setup, tampered, "actor_binding")
+                    setup, tampered, needle)
 
     # S6 -- fake replayed / recovered / reconciled events.
     def test_s6_fake_replayed_recovered_reconciled(self):
         with self.arranged():
             setup, rows = self.honest_export("plan-s6", "ctx-s6")
+        honest_time = max(
+            r["occurred_at"] for r in rows
+            if r.get("row") == "audit_event")
         _, attempt, _ = self.write_parts(rows)
         cases = [
             ("tool_call.replayed",
@@ -346,7 +356,7 @@ class SelfAudit010Tests(unittest.TestCase):
                 "subject": payload.get("operation_key")
                 or "uao.notes-writer2:write_note",
                 "payload": payload,
-                "occurred_at": "2026-12-20T07:00:00+00:00"})
+                "occurred_at": honest_time})
             with self.subTest(event_type=event_type, payload=payload):
                 self.assertUnbackedRows(setup, forged, needle)
         # Reconciled by claimed probe, unknown inserted, but no
@@ -359,7 +369,7 @@ class SelfAudit010Tests(unittest.TestCase):
             "subject": "uao.notes-writer2:write_note",
             "payload": {"attempt_id": attempt["id"],
                         "reconciliation_case_id": "recon-fake"},
-            "occurred_at": "2026-12-20T07:00:00+00:00"})
+            "occurred_at": honest_time})
         forged.append({
             "row": "audit_event",
             "event_type": "tool_call.reconciled",
@@ -372,7 +382,7 @@ class SelfAudit010Tests(unittest.TestCase):
                         "evidence_ref": "probe:x",
                         "result_digest": attempt.get("result") and
                         "sha256:" + "0" * 64},
-            "occurred_at": "2026-12-20T07:01:00+00:00"})
+            "occurred_at": honest_time})
         self.assertUnbackedRows(setup, forged, "reconciliation")
 
     # S7 -- single-use class: consumed approval with no
@@ -617,17 +627,21 @@ class SelfAudit010Tests(unittest.TestCase):
         intent["payload"]["attempt_terms_digest"] = _digest(
             {"attempt_terms": terms})
         self.assertUnbackedRows(
-            setup, rows, "compensation")
+            setup, rows,
+            "compensation without a prior execute")
 
     # S14 -- unknown external event and fake task transition.
     def test_s14_unknown_external_and_task_transition(self):
         with self.arranged():
             setup, rows = self.honest_export("plan-s14", "ctx-s14")
+        honest_time = max(
+            r["occurred_at"] for r in rows
+            if r.get("row") == "audit_event")
         forged = copy.deepcopy(rows)
         forged.append({
             "row": "audit_event", "event_type": "external.evil",
             "actor": "agent-a", "subject": "x", "payload": {},
-            "occurred_at": "2026-12-20T07:00:00+00:00"})
+            "occurred_at": honest_time})
         self.assertUnbackedRows(setup, forged, "external.evil")
         forged = copy.deepcopy(rows)
         forged.append({
@@ -638,7 +652,7 @@ class SelfAudit010Tests(unittest.TestCase):
                         "status": "succeeded",
                         "attempt_id": "attempt-nope",
                         "result_digest": "sha256:" + "0" * 64},
-            "occurred_at": "2026-12-20T07:00:00+00:00"})
+            "occurred_at": honest_time})
         self.assertUnbackedRows(setup, forged, "task_transition")
         forged = copy.deepcopy(rows)
         forged.append({
@@ -648,7 +662,7 @@ class SelfAudit010Tests(unittest.TestCase):
             "payload": {"plan_id": "plan-nope",
                         "task_id": "write",
                         "status": "running"},
-            "occurred_at": "2026-12-20T07:00:00+00:00"})
+            "occurred_at": honest_time})
         self.assertUnbackedRows(setup, forged, "task_transition")
 
     # S15 -- generated delete/duplicate sweep over every

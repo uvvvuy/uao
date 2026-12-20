@@ -128,24 +128,41 @@ def resource_pattern_is_narrower(child: Any, parent: Any) -> bool:
         return False
     # Parent ending in /** covers anything at/below its base; parent
     # ending in /* covers anything strictly below its base.
+    # 0.10.3: the strict /* case must also bound the child's
+    # shortest matched resource -- narrower("notes", "notes/*")
+    # was True while "notes" itself is outside "notes/*"
+    # (brute-force unsoundness, fixed in both copies).
     if p_parts and p_parts[-1] in {"*", "**"} and len(p_parts) > 1:
         base = p_parts[:-1]
+        if "**" in base:
+            return False  # base length is not a bound; conservative
         child_base = c_parts[:-1] if c_parts and c_parts[-1] in {"*", "**"} else c_parts
         if len(child_base) < len(base):
             return False
-        if p_parts[-1] == "*" and c_parts and c_parts[-1] == "**" and child_base == base:
-            return False  # child also matches the base itself
+        if c_parts and c_parts[-1] == "*" and len(c_parts) > 1:
+            # subtree: own base (its ** may match zero) + >=1
+            child_min = len([p for p in c_parts[:-1]
+                             if p != "**"]) + 1
+        else:
+            child_min = len([p for p in c_parts if p != "**"])
+        if p_parts[-1] == "*" and child_min <= len(base):
+            return False  # child can match the base itself
+        if p_parts[-1] == "**" and child_min < len(base):
+            return False
         return all(
-            (fnmatch.fnmatchcase(child_base[i], base[i]) if "*" not in child_base[i]
+            (fnmatch.fnmatchcase(child_base[i], base[i])
+             if not any(ch in child_base[i] for ch in "*?[")
              else child_base[i] == base[i])
             for i in range(len(base))
         )
     if len(c_parts) != len(p_parts):
         return False
     for c_seg, p_seg in zip(c_parts, p_parts):
+        if c_seg == "**" and p_seg != "**":
+            return False  # ** matches zero/many segments
         if p_seg == "*":
             continue
-        if "*" in c_seg:
+        if any(ch in c_seg for ch in "*?["):
             # A glob child is narrower only if identical to the parent glob.
             if c_seg != p_seg:
                 return False

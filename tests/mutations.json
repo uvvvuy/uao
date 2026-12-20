@@ -796,8 +796,8 @@
       "id": "context-template-unchecked",
       "file": "src/uao/audit.py",
       "killer_test": "tests.test_audit_external.RowComparisonUnitTests.test_approval_rows_vs_signed_template",
-      "original": "    if str(context.get(\"created_by\") or \"\") != str(\n            document.get(\"owner_id\") or \"\"):\n        violations.append(\"created_by is not the document owner\")\n    return violations",
-      "mutant": "    if str(context.get(\"created_by\") or \"\") != str(\n            document.get(\"owner_id\") or \"\"):\n        violations.append(\"created_by is not the document owner\")\n    return []",
+      "original": "    if list(context.get(\"success_criteria\") or []) != []:\n        violations.append(\n            \"success_criteria differs from the signed document\")\n    return violations",
+      "mutant": "    if list(context.get(\"success_criteria\") or []) != []:\n        violations.append(\n            \"success_criteria differs from the signed document\")\n    return []",
       "why_ar": "توسيع allowed_operations/resources في صف سياق إلى * يمر (F19)"
     },
     {
@@ -924,8 +924,8 @@
       "id": "m100-parent-terms-digest-unchecked",
       "file": "src/uao/audit.py",
       "killer_test": "tests.adversarial.test_round7.Round7UseTests.test_p3_parent_terms_digest_mismatch_unbacked",
-      "original": "    if recorded and recorded != grant_terms_digest(parent):",
-      "mutant": "    if False and recorded and recorded != grant_terms_digest(parent):",
+      "original": "    elif recorded != grant_terms_digest(parent):",
+      "mutant": "    elif False and recorded != grant_terms_digest(parent):",
       "why_ar": "إعادة كتابة صف الأم لا تُرى"
     },
     {
@@ -1156,8 +1156,8 @@
       "id": "m130-binding-tenant-unchecked",
       "file": "src/uao/verify_use.py",
       "killer_test": "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s5_actor_binding_row_checked",
-      "original": "                if grant is not None and (",
-      "mutant": "                if False and grant is not None and (",
+      "original": "                if grant is not None and (\n                        str(binding_row.get(\"tenant_id\") or \"\")",
+      "mutant": "                if False and grant is not None and (\n                        str(binding_row.get(\"tenant_id\") or \"\")",
       "why_ar": "تزوير مستأجر صف ربط الفاعل يمر"
     },
     {
@@ -1183,6 +1183,206 @@
       "mutant": "    return []  # H-01 gate",
       "original": "    return scan_problems  # H-01 gate",
       "why_ar": "تعطيل فحص عبارات حالة النشر ذاتية المرجع يعيد فتح H-01 بلا إنذار"
+    },
+    {
+      "id": "m134-narrower-strict-parent-models",
+      "file": "src/uao/models.py",
+      "original": "        if p_parts[-1] == \"*\" and child_min <= len(base):",
+      "mutant": "        if p_parts[-1] == \"*\" and child_min < len(base):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.NarrowerSoundnessTests.test_narrower_brute_force_sound_both_copies",
+      "why_ar": "إضعاف حد الأب الصارم /* يعيد narrower('notes','notes/*')=True غير السليم"
+    },
+    {
+      "id": "m135-narrower-strict-parent-verifyuse",
+      "file": "src/uao/verify_use.py",
+      "original": "        if p_parts[-1] == \"*\" and child_min <= len(base):",
+      "mutant": "        if p_parts[-1] == \"*\" and child_min < len(base):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.NarrowerSoundnessTests.test_narrower_brute_force_sound_both_copies",
+      "why_ar": "إضعاف نسخة المحقق من حكم التضييق يكسر تطابقها مع النواة وسلامتها"
+    },
+    {
+      "id": "m136-narrower-child-doublestar",
+      "file": "src/uao/models.py",
+      "original": "        if c_seg == \"**\" and p_seg != \"**\":",
+      "mutant": "        if False and c_seg == \"**\" and p_seg != \"**\":",
+      "killer_test": "tests.adversarial.test_verifyuse0103.NarrowerSoundnessTests.test_narrower_brute_force_sound_both_copies",
+      "why_ar": "ترك ** الابن تختبئ تحت * الأب يجعل الحكم غير سليم"
+    },
+    {
+      "id": "m137-context-envelope-tenant-unchecked",
+      "file": "src/uao/audit.py",
+      "original": "    envelope = document.get(\"envelope\") or {}\n    for field in (\"tenant_id\", \"deployment_id\"):\n        if str(context.get(field) or \"\") != str(\n                envelope.get(field) or \"\"):",
+      "mutant": "    envelope = document.get(\"envelope\") or {}\n    for field in ():\n        if str(context.get(field) or \"\") != str(\n                envelope.get(field) or \"\"):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t1_context_rewrite_unbacked",
+      "why_ar": "تعطيل فحص مستأجر السياق ضد الغلاف الموقّع يعيد ثغرة إعادة كتابة السياق"
+    },
+    {
+      "id": "m138-context-goal-derivation-unchecked",
+      "file": "src/uao/audit.py",
+      "original": "    if str(context.get(\"goal\") or \"\") != \\\n            f\"plan approval {document.get('plan_id')}\":",
+      "mutant": "    if False and str(context.get(\"goal\") or \"\") != \\\n            f\"plan approval {document.get('plan_id')}\":",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t1_context_rewrite_unbacked",
+      "why_ar": "تعطيل اشتقاق هدف السياق من المستند الموقّع يترك حقل سياق غير مربوط"
+    },
+    {
+      "id": "m139-context-grant-tenant-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "                if grant is not None and (\n                        str(context_row.get(\"tenant_id\") or \"\")",
+      "mutant": "                if False and grant is not None and (\n                        str(context_row.get(\"tenant_id\") or \"\")",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t1_context_rewrite_unbacked",
+      "why_ar": "تعطيل تطابق مستأجر السياق والمنحة في المحقق يعيد باب السياق المجاور"
+    },
+    {
+      "id": "m140-action-binding-grant-tenant-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "            if grant is not None and (\n                    str(binding.get(\"tenant_id\") or \"\")",
+      "mutant": "            if False and grant is not None and (\n                    str(binding.get(\"tenant_id\") or \"\")",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t1_context_rewrite_unbacked",
+      "why_ar": "تعطيل تطابق action_binding مع المنحة يترك ربط فعل بمستأجر آخر"
+    },
+    {
+      "id": "m141-compensate-definition-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "                                if not compensation:",
+      "mutant": "                                if False and not compensation:",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t2_compensate_without_definition_unbacked",
+      "why_ar": "تعطيل اشتراط تعريف التعويض الموقّع يعيد طور تعويض مختلقًا"
+    },
+    {
+      "id": "m142-signed-arguments-digest-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "                                bound = [c for c in candidates\n                                         if _digest(c)\n                                         == args_digest]",
+      "mutant": "                                bound = candidates",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t3_signed_arguments_total",
+      "why_ar": "قبول أي حجج محلولة دون بصمة الموقّع يعيد تجاوز $ref/الحجب"
+    },
+    {
+      "id": "m143-arguments-nondict-accepted",
+      "file": "src/uao/verify_use.py",
+      "original": "                            elif not isinstance(\n                                    intent_args, dict):",
+      "mutant": "                            elif False and not isinstance(\n                                    intent_args, dict):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t3_signed_arguments_total",
+      "why_ar": "قبول حجج نية غير كائن يعطّل مقارنة الحجج الموقّعة صامتًا"
+    },
+    {
+      "id": "m144-redacted-arguments-accepted",
+      "file": "src/uao/verify_use.py",
+      "original": "            if signed_bound.get(attempt_id) != \\\n                    arguments_digest:",
+      "mutant": "            if False and signed_bound.get(attempt_id) != \\\n                    arguments_digest:",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t3_signed_arguments_total",
+      "why_ar": "قبول حجج محجوبة بلا إثبات موقّع يعيد تعطيل المقارنة بالحجب"
+    },
+    {
+      "id": "m145-retries-bound-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "                            if isinstance(retries, bool) or \\\n                                    not isinstance(retries, int) \\\n                                    or not 0 <= retries <= 10 \\\n                                    or attempt_no > retries + 1:",
+      "mutant": "                            if False and (isinstance(retries, bool) or \\\n                                    not isinstance(retries, int) \\\n                                    or not 0 <= retries <= 10 \\\n                                    or attempt_no > retries + 1):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t3_signed_arguments_total",
+      "why_ar": "تعطيل حد retries الموقّع يسمح بإعادة تنفيذ مهمة مستنفدة"
+    },
+    {
+      "id": "m146-poll-operation-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "                            if not operation.endswith(\n                                    \":check_task\"):",
+      "mutant": "                            if False and not operation.endswith(\n                                    \":check_task\"):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t3_signed_arguments_total",
+      "why_ar": "تعطيل قيد طور poll بـcheck_task يفتح تنفيذًا حرًا باسم الاستطلاع"
+    },
+    {
+      "id": "m147-signed-task-resource-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "                                if task_resource and \\\n                                        \"{\" not in task_resource \\",
+      "mutant": "                                if False and task_resource and \\\n                                        \"{\" not in task_resource \\",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t3_signed_arguments_total",
+      "why_ar": "تعطيل مورد المهمة الموقّع يسمح بإعادة كتابة المورد داخل المنحة"
+    },
+    {
+      "id": "m148-ref-allowed-set-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "        if ref_task not in allowed_refs:",
+      "mutant": "        if False and ref_task not in allowed_refs:",
+      "killer_test": "tests.adversarial.test_verifyuse0103.ResolveRefsTests.test_ref_outside_dependencies_refused",
+      "why_ar": "تعطيل مجموعة مراجع الاعتماديات يسمح بمرجع مهمة لم يوقّعها الاعتماد"
+    },
+    {
+      "id": "m149-child-terms-digest-unchecked",
+      "file": "src/uao/audit.py",
+      "original": "                if str(payload.get(\"child_terms_digest\")\n                       or \"\") != grant_terms_digest(grant):",
+      "mutant": "                if False and str(payload.get(\"child_terms_digest\")\n                       or \"\") != grant_terms_digest(grant):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t4_child_terms_proven_at_issuance",
+      "why_ar": "تعطيل بصمة شروط الابن عند الإصدار يعيد إعادة كتابة الابن داخل حدود الأب"
+    },
+    {
+      "id": "m150-parent-terms-required-audit",
+      "file": "src/uao/audit.py",
+      "original": "    if not recorded:\n        violations.append(\n            \"parent_terms_digest missing in child grant row\")",
+      "mutant": "    if False and not recorded:\n        violations.append(\n            \"parent_terms_digest missing in child grant row\")",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t4_child_terms_proven_at_issuance",
+      "why_ar": "جعل parent_terms_digest اختيارية في audit يعيد حذفها الصامت"
+    },
+    {
+      "id": "m151-child-tenant-inheritance-audit",
+      "file": "src/uao/audit.py",
+      "original": "    for field in (\"tenant_id\", \"deployment_id\"):\n        if str(child.get(field) or \"\") != str(\n                parent.get(field) or \"\"):",
+      "mutant": "    for field in ():\n        if str(child.get(field) or \"\") != str(\n                parent.get(field) or \"\"):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t4_child_terms_proven_at_issuance",
+      "why_ar": "تعطيل وراثة مستأجر الابن في audit يعيد ابنًا بمستأجر مخترع"
+    },
+    {
+      "id": "m152-child-issued-window-unchecked",
+      "file": "src/uao/audit.py",
+      "original": "                if issued_at is None or event_at is None or \\\n                        not 0 <= (event_at - issued_at) \\\n                        .total_seconds() <= 300:",
+      "mutant": "                if False and (issued_at is None or event_at is None or \\\n                        not 0 <= (event_at - issued_at) \\\n                        .total_seconds() <= 300):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t4_child_terms_proven_at_issuance",
+      "why_ar": "تعطيل نافذة زمن إصدار الابن يسمح بإزاحة issued_at مع بصمات معادة"
+    },
+    {
+      "id": "m153-child-depth-exact-audit",
+      "file": "src/uao/audit.py",
+      "original": "            or child_depth < 0 \\\n            or child_depth != parent_depth - 1:",
+      "mutant": "            or child_depth < 0 \\\n            or child_depth >= parent_depth:",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t4_child_terms_proven_at_issuance",
+      "why_ar": "إرخاء عمق الابن إلى أي تضييق يخالف إصدار النواة بعمق ناقص واحد"
+    },
+    {
+      "id": "m154-denied-actor-binding-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "            if not actor_bindings:",
+      "mutant": "            if False and not actor_bindings:",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t6_fake_non_effect_events",
+      "why_ar": "قبول حدث رفض بفاعل بلا ربط يعيد أحداث mallory المزيفة"
+    },
+    {
+      "id": "m155-approval-required-manifest-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "                if not manifest.get(\"approval_required\") \\\n                        and str(manifest.get(",
+      "mutant": "                if False and not manifest.get(\"approval_required\") \\\n                        and str(manifest.get(",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t6_fake_non_effect_events",
+      "why_ar": "قبول approval_required لعملية لا تشترط موافقة يزوّر تاريخ رفض"
+    },
+    {
+      "id": "m156-recovered-actor-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "            elif str(event.get(\"actor\") or \"\") != \"system\":",
+      "mutant": "            elif False and str(event.get(\"actor\") or \"\") != \"system\":",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t6_fake_non_effect_events",
+      "why_ar": "قبول recovered بفاعل غير system يزوّر استرداد انهيار"
+    },
+    {
+      "id": "m157-intent-before-session-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "            if opened_at is not None and (\n                    occurred is None or occurred < opened_at):",
+      "mutant": "            if False and opened_at is not None and (\n                    occurred is None or occurred < opened_at):",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t7_temporal_coherence",
+      "why_ar": "تعطيل سببية فتح الجلسة يسمح بنية قبل جلستها"
+    },
+    {
+      "id": "m158-attempt-created-window-unchecked",
+      "file": "src/uao/verify_use.py",
+      "original": "            if created is not None and occurred is not None \\\n                    and abs((created - occurred)\n                            .total_seconds()) > TIME_TOLERANCE:",
+      "mutant": "            if False and created is not None and occurred is not None \\\n                    and abs((created - occurred)\n                            .total_seconds()) > TIME_TOLERANCE:",
+      "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t7_temporal_coherence",
+      "why_ar": "تعطيل نافذة إنشاء المحاولة يسمح بأزمنة محاولة منفصلة عن نيتها"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

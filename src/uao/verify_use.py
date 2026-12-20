@@ -199,25 +199,38 @@ def resource_pattern_is_narrower(child: Any, parent: Any) -> bool:
     if c.startswith("/") != par.startswith("/"):
         return False
     if p_parts and p_parts[-1] in {"*", "**"} and len(p_parts) > 1:
+        # 0.10.3: strict /* parent -- the child's shortest
+        # matched resource must lie strictly below the base;
+        # narrower("notes", "notes/*") was unsoundly True.
         base = p_parts[:-1]
+        if "**" in base:
+            return False
         child_base = c_parts[:-1] if c_parts and \
             c_parts[-1] in {"*", "**"} else c_parts
         if len(child_base) < len(base):
             return False
-        if p_parts[-1] == "*" and c_parts and \
-                c_parts[-1] == "**" and child_base == base:
+        if c_parts and c_parts[-1] == "*" and len(c_parts) > 1:
+            child_min = len([p for p in c_parts[:-1]
+                             if p != "**"]) + 1
+        else:
+            child_min = len([p for p in c_parts if p != "**"])
+        if p_parts[-1] == "*" and child_min <= len(base):
+            return False
+        if p_parts[-1] == "**" and child_min < len(base):
             return False
         return all(
             (fnmatch.fnmatchcase(child_base[i], base[i])
-             if "*" not in child_base[i]
+             if not any(ch in child_base[i] for ch in "*?[")
              else child_base[i] == base[i])
             for i in range(len(base)))
     if len(c_parts) != len(p_parts):
         return False
     for c_seg, p_seg in zip(c_parts, p_parts):
+        if c_seg == "**" and p_seg != "**":
+            return False  # ** matches zero/many segments
         if p_seg == "*":
             continue
-        if "*" in c_seg:
+        if any(ch in c_seg for ch in "*?["):
             if c_seg != p_seg:
                 return False
         elif not fnmatch.fnmatchcase(c_seg, p_seg):
@@ -254,7 +267,114 @@ def _contains_redacted(value: Any) -> bool:
         return any(_contains_redacted(v) for v in value.values())
     if isinstance(value, (list, tuple)):
         return any(_contains_redacted(v) for v in value)
-    return value == "[redacted]"
+    return value in ("[redacted]", "[REDACTED]")
+
+
+# -- copied redaction (not imported; equivalence-tested) -------
+# The gateway records intent arguments through canonical.redact;
+# the verifier must reproduce that exact shape to compare the
+# recorded arguments with the signed plan arguments.  Registered
+# secret values are process-local and cannot be reproduced from
+# an export; the arguments_digest over the real arguments is
+# the binding, this copy only shapes the display comparison.
+_SECRET_WORDS = {
+    "secret", "password", "passwd", "pwd", "token",
+    "credential", "credentials", "authorization", "auth",
+    "cookie", "cookies", "session", "bearer", "passphrase",
+    "private", "apikey", "accesskey", "secretkey",
+    "clientsecret",
+}
+_SECRET_JOINED = ("apikey", "privatekey", "clientsecret",
+                  "accesskey", "secretkey", "sessionid",
+                  "cookie")
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(
+        r"(?i)\b(?:authorization|cookie|set-cookie|x-api-key|"
+        r"api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|"
+        r"session(?:id)?|password|passwd|secret|"
+        r"private[-_ ]?key)\s*[:=](?!//)\s*[^\s,;]+"),
+    re.compile(
+        r"\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|"
+        r"github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
+        r"AKIA[0-9A-Z]{16})\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\."
+               r"[A-Za-z0-9_-]{8,}\b"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?"
+               r"-----END [A-Z ]*PRIVATE KEY-----", re.S),
+)
+
+
+def _is_secret_field_name(key: Any) -> bool:
+    text = str(key)
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
+    text = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", text)
+    words = [w for w in re.split(r"[^A-Za-z0-9]+",
+                                 text.lower()) if w]
+    if not words:
+        return False
+    if words[-1] in {"ref", "refs", "reference", "references"}:
+        return False
+    if any(word in _SECRET_WORDS for word in words):
+        return True
+    joined = "".join(words)
+    return any(marker in joined for marker in _SECRET_JOINED)
+
+
+def _redact_copy(value: Any, _depth: int = 0) -> Any:
+    if _depth > 100:
+        return "[REDACTED:too-deep]"
+    if isinstance(value, dict):
+        return {str(k): ("[REDACTED]"
+                         if _is_secret_field_name(k)
+                         else _redact_copy(v, _depth + 1))
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_copy(v, _depth + 1) for v in value]
+    if isinstance(value, str):
+        out = value
+        for pattern in _SECRET_PATTERNS:
+            out = pattern.sub("[REDACTED]", out)
+        return out
+    return value
+
+
+def _resolve_signed_refs(value: Any, results: dict,
+                         allowed_refs: set) -> Any:
+    """Copy of kernel _kernel_resolve_refs over exported results.
+
+    Raises ValueError with a named reason; a reference the
+    signed plan may not make, or whose result is not in the
+    export as a succeeded execute attempt, never resolves
+    silently to a carrier-chosen value.
+    """
+    if isinstance(value, str) and value.startswith("$"):
+        parts = value[1:].split(".")
+        ref_task = parts[0]
+        if ref_task not in allowed_refs:
+            raise ValueError(
+                f"template reference {value!r} names task "
+                f"{ref_task!r} outside the signed dependencies")
+        if ref_task not in results:
+            raise ValueError(
+                f"template reference {value!r} has no succeeded "
+                "execute attempt result in the export")
+        current: Any = results[ref_task]
+        for part in parts[1:]:
+            if not isinstance(current, dict) \
+                    or part not in current:
+                raise ValueError(
+                    f"template reference {value!r} path not "
+                    "found in the referenced result")
+            current = current[part]
+        return current
+    if isinstance(value, dict):
+        return {k: _resolve_signed_refs(v, results, allowed_refs)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_signed_refs(v, results, allowed_refs)
+                for v in value]
+    return value
 
 
 def _operation_definition(manifest: dict) -> dict:
@@ -411,10 +531,54 @@ def child_grant_violations(child: dict, parent: dict) -> list[str]:
         violations.append(
             "child grant exceeds parent: plan_approval_bound "
             "not inherited")
+    # 0.10.3: inheritance is total, mirroring issue_child --
+    # tenant/deployment/context are the parent's, the issuer
+    # is the parent subject, depth narrows by exactly one,
+    # and issuance happens inside the parent's lifetime.
+    for field in ("tenant_id", "deployment_id",
+                  "context_pack_id"):
+        if str(child.get(field) or "") != str(
+                parent.get(field) or ""):
+            violations.append(
+                f"child grant exceeds parent: {field} not "
+                "inherited from parent")
+    if str(child.get("issuer") or "") != str(
+            parent.get("subject") or ""):
+        violations.append(
+            "child grant exceeds parent: issuer is not the "
+            "parent subject")
+    child_depth = child.get("depth_remaining")
+    parent_depth = parent.get("depth_remaining")
+    if not isinstance(child_depth, int) \
+            or isinstance(child_depth, bool) \
+            or not isinstance(parent_depth, int) \
+            or child_depth != parent_depth - 1 \
+            or child_depth < 0:
+        violations.append(
+            "child grant exceeds parent: depth_remaining "
+            "is not parent depth minus one")
+    child_issued = _parse_dt(child.get("issued_at"))
+    parent_issued = _parse_dt(parent.get("issued_at"))
+    if child_issued is None or parent_issued is None \
+            or parent_expiry is None \
+            or child_issued < parent_issued \
+            or child_issued >= parent_expiry \
+            or child_expiry is None \
+            or child_issued >= child_expiry:
+        violations.append(
+            "child grant exceeds parent: issued_at outside "
+            "the parent lifetime")
     # P3: the parent row itself must be the parent the child
     # was issued under (rewriting the parent is visible).
+    # 0.10.3: the digest is mandatory -- deleting it was a
+    # silent pass.
     recorded = str(child.get("parent_terms_digest") or "")
-    if recorded and recorded != grant_terms_digest(parent):
+    if not recorded:
+        violations.append(
+            "parent_terms_digest missing: a child grant "
+            "without the parent terms it was issued under "
+            "is unbacked by name")
+    elif recorded != grant_terms_digest(parent):
         violations.append(
             "parent_terms_digest does not match the exported "
             "parent grant terms")
@@ -462,7 +626,39 @@ def verify_use(*, events, grants, grant_backing, sessions,
     session_opened: dict[str, dict] = {}
     session_closed: dict[str, dict] = {}
     grant_issued_seq: dict[str, int] = {}
+    grant_issued_event: dict[str, dict] = {}
+    context_registered_event: dict[str, dict] = {}
+    binding_created_event: dict[str, dict] = {}
+    plan_approval_registered_event: dict[str, dict] = {}
     plan_approval_revoked_seq: dict[str, int] = {}
+    # 0.10.3 temporal coherence: sequence order and wall
+    # time must roughly agree.  One host, one clock: an
+    # event stamped more than TIME_TOLERANCE before an
+    # earlier-sequence event is a rewritten timeline, not
+    # clock skew.  Forward jumps are bounded per intent by
+    # the validity windows it claims (grant/session/
+    # approval/context expiry) and per attempt by its
+    # intent/outcome window below.
+    TIME_TOLERANCE = 300.0
+    latest_occurred = None
+    for event in ordered:
+        occurred = _parse_dt(event.get("occurred_at"))
+        if occurred is None:
+            fail(f"event {event.get('event_type')} sequence "
+                 f"{event.get('sequence')}: occurred_at "
+                 "missing or unparseable (temporal coherence)")
+        elif latest_occurred is not None and (
+                latest_occurred - occurred).total_seconds() \
+                > TIME_TOLERANCE:
+            fail(f"event {event.get('event_type')} sequence "
+                 f"{event.get('sequence')}: occurred_at "
+                 f"{event.get('occurred_at')} is more than "
+                 f"{int(TIME_TOLERANCE)}s before an "
+                 "earlier-sequence event (temporal "
+                 "coherence: rewritten timeline)")
+        elif latest_occurred is None \
+                or occurred > latest_occurred:
+            latest_occurred = occurred
     for event in ordered:
         etype = str(event.get("event_type") or "")
         payload = event.get("payload") \
@@ -495,6 +691,19 @@ def verify_use(*, events, grants, grant_backing, sessions,
                 fail(f"grant {gid}: duplicate grant issuance "
                      "event (single-use grant issuance)")
             grant_issued_seq[gid] = seq
+            grant_issued_event[gid] = event
+        elif etype == "context.registered":
+            context_registered_event.setdefault(
+                str(event.get("subject") or ""), event)
+        elif etype in ("actor.bound", "actor_binding.created",
+                       "actor_binding.human_consented"):
+            binding_created_event[
+                f"{event.get('subject')}|"
+                f"{payload.get('bound_runtime_principal')}"] \
+                = event
+        elif etype == "plan_approval.registered":
+            plan_approval_registered_event.setdefault(
+                str(event.get("subject") or ""), event)
         elif etype == "plan_approval.revoked":
             plan_approval_revoked_seq[
                 str(event.get("subject") or "")] = seq
@@ -551,6 +760,21 @@ def verify_use(*, events, grants, grant_backing, sessions,
     approval_uses: dict[str, list[str]] = {}
     idempotency_uses: dict[tuple, str] = {}
     task_history: dict[tuple, list[str]] = {}
+    # attempt_id -> arguments_digest proven against signed
+    # plan arguments (0.10.3); redacted recorded arguments
+    # are acceptable only behind this proof.
+    signed_bound: dict[str, str] = {}
+    intent_occurred: dict[str, datetime] = {}
+    intent_seq_by_attempt: dict[str, int] = {}
+    for event in ordered:
+        if str(event.get("event_type") or "") == \
+                "tool_call.intent_recorded":
+            payload = event.get("payload") \
+                if isinstance(event.get("payload"), dict) else {}
+            intent_seq_by_attempt.setdefault(
+                str(payload.get("attempt_id")
+                    or event.get("subject") or ""),
+                int(event.get("sequence") or 0))
 
     for event in events:
         event_type = str(event.get("event_type") or "")
@@ -643,6 +867,17 @@ def verify_use(*, events, grants, grant_backing, sessions,
             if occurred is None or expiry is None \
                     or occurred >= expiry:
                 fail(f"{label}: intent outside session validity")
+            # 0.10.3: causal time, not only sequence -- an
+            # intent stamped before its session opened (or
+            # its context/grant/binding/document existed)
+            # is a rewritten timeline.
+            opened_event = session_opened.get(session_id)
+            opened_at = _parse_dt(
+                (opened_event or {}).get("occurred_at"))
+            if opened_at is not None and (
+                    occurred is None or occurred < opened_at):
+                fail(f"{label}: intent occurred before "
+                     "session opened (temporal coherence)")
             # Context binding: the intent context is the
             # session context, backed, live, covering the
             # operation/resource (self-audit 0.10.1).
@@ -684,6 +919,29 @@ def verify_use(*, events, grants, grant_backing, sessions,
                         or occurred >= ctx_expiry):
                     fail(f"{label}: intent outside context "
                          "validity")
+                # 0.10.3: context tenant/deployment are the
+                # grant's (the gateway refuses a mismatch);
+                # rewriting the context row + digests to
+                # another tenant no longer verifies.
+                if grant is not None and (
+                        str(context_row.get("tenant_id") or "")
+                        != str(grant.get("tenant_id") or "")
+                        or str(context_row.get(
+                            "deployment_id") or "")
+                        != str(grant.get("deployment_id")
+                               or "")):
+                    fail(f"{label}: context tenant/deployment "
+                         "!= grant tenant/deployment")
+                registered = context_registered_event.get(
+                    intent_context)
+                registered_at = _parse_dt(
+                    (registered or {}).get("occurred_at"))
+                if registered_at is not None and (
+                        occurred is None
+                        or occurred < registered_at):
+                    fail(f"{label}: intent occurred before "
+                         "context registered (temporal "
+                         "coherence)")
             if grant is not None:
                 grant_context = str(
                     grant.get("context_pack_id") or "")
@@ -692,6 +950,14 @@ def verify_use(*, events, grants, grant_backing, sessions,
                     fail(f"{label}: grant context "
                          f"{grant_context} != intent context "
                          f"{intent_context}")
+                issued_event = grant_issued_event.get(grant_id)
+                issued_event_at = _parse_dt(
+                    (issued_event or {}).get("occurred_at"))
+                if issued_event_at is not None and (
+                        occurred is None
+                        or occurred < issued_event_at):
+                    fail(f"{label}: intent occurred before "
+                         "grant issued (temporal coherence)")
             # Actor binding behind the session (0.10.1): the
             # session's bound runtime principal is the binding
             # row for this actor, live at intent time.
@@ -730,6 +996,28 @@ def verify_use(*, events, grants, grant_backing, sessions,
                         or occurred >= bind_expiry):
                     fail(f"{label}: intent outside "
                          "actor_binding validity")
+                context_row = contexts.get(intent_context)
+                if context_row is not None and (
+                        str(binding_row.get("tenant_id") or "")
+                        != str(context_row.get(
+                            "tenant_id") or "")
+                        or str(binding_row.get(
+                            "deployment_id") or "")
+                        != str(context_row.get(
+                            "deployment_id") or "")):
+                    fail(f"{label}: actor_binding tenant/"
+                         "deployment != context tenant/"
+                         "deployment")
+                binding_event = binding_created_event.get(
+                    f"{actor}|{bound_runtime}")
+                binding_at = _parse_dt(
+                    (binding_event or {}).get("occurred_at"))
+                if binding_at is not None and (
+                        occurred is None
+                        or occurred < binding_at):
+                    fail(f"{label}: intent occurred before "
+                         "actor_binding created (temporal "
+                         "coherence)")
         # 3. operation/resource/scopes inside the grant, and
         #    the grant live at intent time.
         manifest = manifests.get(operation)
@@ -826,69 +1114,277 @@ def verify_use(*, events, grants, grant_backing, sessions,
                         phase = str(payload.get("task_phase")
                                     or "")
                         if phase not in ("execute",
-                                         "compensate"):
+                                         "compensate", "poll"):
                             fail(f"{label}: plan task intent "
                                  f"task_phase {phase!r} unknown")
                         compensation = task.get("compensation") \
                             if isinstance(
                                 task.get("compensation"),
-                                dict) else {}
-                        if phase == "compensate":
-                            pinned = ""
-                            if compensation.get("component_id") \
-                                    and compensation.get(
-                                        "operation_id"):
-                                pinned = (
-                                    f"{compensation['component_id']}"
-                                    f":{compensation['operation_id']}")
-                            prior = task_history.get(
-                                (plan_id, task_id, "execute"), [])
-                            prior_statuses = [
-                                str((attempts.get(a) or {}).get(
-                                    "status") or "")
-                                for a in prior]
-                            if not any(s in (
-                                    "succeeded", "unknown_outcome",
-                                    "reconciled_succeeded",
-                                    "reconciled_failed",
-                                    "reconciled")
-                                    for s in prior_statuses):
-                                fail(f"{label}: compensation "
-                                     "without a prior execute "
-                                     "attempt for this plan task "
-                                     "(compensate phase needs "
-                                     "execute evidence)")
-                        else:
-                            pinned = ""
-                            if task.get("component_id") and \
-                                    task.get("operation_id"):
-                                pinned = (
-                                    f"{task['component_id']}:"
-                                    f"{task['operation_id']}")
-                        if pinned and pinned != operation:
-                            fail(f"{label}: operation {operation} "
-                                 f"!= plan task operation {pinned}")
-                        # Signed plan arguments bind the intent
-                        # (literal arguments only; $task refs are
-                        # resolved from prior results and the
-                        # action_digest/approval still bind).
-                        task_args = (compensation.get("arguments")
-                                     if phase == "compensate"
-                                     else task.get("arguments"))
+                                dict) else None
                         intent_args = payload.get("arguments")
-                        if isinstance(task_args, dict) and \
-                                isinstance(intent_args, dict) \
-                                and not _contains_redacted(
-                                    intent_args) and not any(
-                                    isinstance(v, str)
-                                    and v.startswith("$")
-                                    for v in task_args.values()):
-                            if intent_args != task_args:
-                                fail(f"{label}: intent arguments "
-                                     "!= signed plan task "
-                                     "arguments")
+                        attempt_row = attempts.get(attempt_id) \
+                            or {}
+                        if phase == "poll":
+                            # Kernel poll phase: only
+                            # check_task, only human_task_id/
+                            # assignee arguments.  The pinned
+                            # human task id lives in the kernel
+                            # task record, not the export, so
+                            # shape + digest + derived key are
+                            # what the verifier can prove.
+                            if not operation.endswith(
+                                    ":check_task"):
+                                fail(f"{label}: plan task poll "
+                                     f"phase operation "
+                                     f"{operation} is not "
+                                     "check_task")
+                            if not isinstance(intent_args, dict) \
+                                    or set(intent_args) - {
+                                        "human_task_id",
+                                        "assignee"} or not str(
+                                        intent_args.get(
+                                            "human_task_id")
+                                        or ""):
+                                fail(f"{label}: plan task poll "
+                                     "arguments must carry only "
+                                     "human_task_id/assignee")
+                            elif _contains_redacted(intent_args):
+                                fail(f"{label}: plan task poll "
+                                     "arguments redacted; "
+                                     "arguments_digest cannot "
+                                     "recompute (redaction "
+                                     "disables comparison)")
+                            signed_bound[attempt_id] = \
+                                _digest(intent_args) \
+                                if isinstance(
+                                    intent_args, dict) else ""
+                        else:
+                            if phase == "compensate":
+                                # 0.10.3: no compensation
+                                # definition in the signed
+                                # plan, no compensate phase --
+                                # the kernel refuses it, so
+                                # the verifier refuses it.
+                                if not compensation:
+                                    fail(f"{label}: compensate "
+                                         "phase for plan task "
+                                         f"{task_id} with no "
+                                         "compensation definition "
+                                         "in the signed plan")
+                                    compensation = {}
+                                pinned = ""
+                                if compensation.get(
+                                        "component_id") and \
+                                        compensation.get(
+                                            "operation_id"):
+                                    pinned = (
+                                        f"{compensation['component_id']}"
+                                        f":{compensation['operation_id']}")
+                                else:
+                                    fail(f"{label}: signed "
+                                         "compensation definition "
+                                         "for plan task "
+                                         f"{task_id} pins no "
+                                         "component/operation")
+                                prior = task_history.get(
+                                    (plan_id, task_id,
+                                     "execute"), [])
+                                prior_statuses = [
+                                    str((attempts.get(a) or {})
+                                        .get("status") or "")
+                                    for a in prior]
+                                if not any(s in (
+                                        "succeeded",
+                                        "unknown_outcome",
+                                        "reconciled_succeeded",
+                                        "reconciled_failed",
+                                        "reconciled")
+                                        for s in prior_statuses):
+                                    fail(f"{label}: compensation "
+                                         "without a prior execute "
+                                         "attempt for this plan "
+                                         "task (compensate phase "
+                                         "needs execute evidence)")
+                                definition = compensation
+                                task_resource = str(
+                                    compensation.get(
+                                        "resource",
+                                        task.get("resource", "")))
+                            else:
+                                pinned = ""
+                                if task.get("component_id") \
+                                        and task.get(
+                                            "operation_id"):
+                                    pinned = (
+                                        f"{task['component_id']}:"
+                                        f"{task['operation_id']}")
+                                definition = task
+                                task_resource = str(
+                                    task.get("resource", ""))
+                            if pinned and pinned != operation:
+                                fail(f"{label}: operation "
+                                     f"{operation} != plan task "
+                                     f"operation {pinned}")
+                            # Signed plan arguments bind the
+                            # intent totally (0.10.3): $refs
+                            # resolve from succeeded execute
+                            # results in the export, redaction
+                            # shapes only the recorded copy,
+                            # and arguments_digest must equal
+                            # the digest of the resolved
+                            # signed arguments.  Any shape
+                            # that would disable comparison
+                            # is a named refusal.
+                            task_args = definition.get(
+                                "arguments")
+                            if task_args is None:
+                                task_args = {}
+                            depends = [str(d) for d in
+                                       task.get("depends_on")
+                                       or []]
+                            allowed_refs = set(depends) | (
+                                {task_id}
+                                if phase == "compensate"
+                                else set())
+                            results = {}
+                            result_operations = {}
+                            for other_id, other in \
+                                    attempts.items():
+                                if str(other.get("plan_id")
+                                       or "") != plan_id or \
+                                        str(other.get(
+                                            "task_phase") or "") \
+                                        != "execute" or str(
+                                            other.get("status")
+                                            or "") != "succeeded":
+                                    continue
+                                other_seq = \
+                                    intent_seq_by_attempt.get(
+                                        other_id)
+                                if other_seq is None or (
+                                        isinstance(sequence, int)
+                                        and other_seq >= sequence):
+                                    continue
+                                if isinstance(
+                                        other.get("result"),
+                                        dict):
+                                    results[str(other.get(
+                                        "task_id") or "")] = \
+                                        other["result"]
+                                    result_operations[str(
+                                        other.get("task_id")
+                                        or "")] = str(other.get(
+                                            "operation_key")
+                                            or "")
+                            resolved = None
+                            if not isinstance(task_args, dict):
+                                fail(f"{label}: signed plan "
+                                     "task arguments are not "
+                                     "an object; comparison "
+                                     "cannot be disabled")
+                            elif not isinstance(
+                                    intent_args, dict):
+                                fail(f"{label}: intent "
+                                     "arguments are not an "
+                                     "object; signed plan "
+                                     "argument comparison "
+                                     "cannot be disabled")
+                            else:
+                                try:
+                                    resolved = \
+                                        _resolve_signed_refs(
+                                            task_args, results,
+                                            allowed_refs)
+                                except ValueError as exc:
+                                    fail(f"{label}: signed "
+                                         f"plan arguments do "
+                                         f"not resolve: {exc}")
+                            if resolved is not None:
+                                # The kernel marks model
+                                # results untrusted before
+                                # resolution; the export
+                                # cannot prove the mark, so
+                                # either kernel-plausible
+                                # resolution may bind, never
+                                # a carrier-chosen third.
+                                marked_results = {
+                                    tid: {**res,
+                                          "_untrusted": True,
+                                          "_source_operation":
+                                              result_operations.get(
+                                                  tid, "")}
+                                    for tid, res
+                                    in results.items()}
+                                candidates = [resolved]
+                                try:
+                                    marked = \
+                                        _resolve_signed_refs(
+                                            task_args,
+                                            marked_results,
+                                            allowed_refs)
+                                    if marked != resolved:
+                                        candidates.append(marked)
+                                except ValueError:
+                                    pass
+                                args_digest = str(
+                                    attempt_row.get(
+                                        "arguments_digest")
+                                    or "")
+                                bound = [c for c in candidates
+                                         if _digest(c)
+                                         == args_digest]
+                                if not bound:
+                                    fail(f"{label}: "
+                                         "arguments_digest "
+                                         "does not match the "
+                                         "resolved signed plan "
+                                         "task arguments "
+                                         "(signed arguments "
+                                         "bind the intent; "
+                                         "$ref/redacted/non-dict "
+                                         "shapes do not disable "
+                                         "comparison)")
+                                else:
+                                    signed_bound[attempt_id] \
+                                        = args_digest
+                                    if intent_args != \
+                                            _redact_copy(
+                                                bound[0]):
+                                        fail(f"{label}: intent "
+                                             "arguments != "
+                                             "signed plan task "
+                                             "arguments "
+                                             "(redaction-shaped "
+                                             "copy)")
+                                # Resource: the signed task
+                                # resource, or the manifest
+                                # template derived over the
+                                # resolved signed arguments
+                                # (kernel rule).
+                                intent_resource = str(
+                                    payload.get("resource")
+                                    or "")
+                                derived = None
+                                if manifest is not None:
+                                    derived = _derive_resource(
+                                        manifest.get(
+                                            "resource_template"),
+                                        bound[0] if bound
+                                        else resolved)
+                                if task_resource and \
+                                        "{" not in task_resource \
+                                        and intent_resource != \
+                                        task_resource and \
+                                        derived != intent_resource:
+                                    fail(f"{label}: resource "
+                                         f"{intent_resource!r} "
+                                         "!= signed plan task "
+                                         f"resource "
+                                         f"{task_resource!r}")
                         # Resource derives from the manifest
-                        # template over the intent arguments.
+                        # template over the real arguments:
+                        # signed-resolved for plan tasks,
+                        # recorded for poll (checked above).
                         if manifest is not None and isinstance(
                                 intent_args, dict) and not \
                                 _contains_redacted(intent_args):
@@ -903,46 +1399,71 @@ def verify_use(*, events, grants, grant_backing, sessions,
                                      "does not derive from "
                                      "arguments via manifest "
                                      "resource_template")
-                        # Kernel-derived idempotency key.
-                        attempt_row = attempts.get(attempt_id) or {}
+                        # Kernel-derived idempotency key,
+                        # attempt_no inside the signed
+                        # retries bound (poll exempt: its
+                        # attempt_no encodes the poll count).
                         idem = str(attempt_row.get(
                             "idempotency_key") or "")
-                        derived_keys = {
-                            "plan-task:" + _digest({
-                                "plan_id": plan_id,
-                                "task_id": task_id,
-                                "task_phase": phase,
-                                "attempt_no": n})[:32]
-                            for n in range(1, 65)}
-                        if idem and idem not in derived_keys:
+                        attempt_no = None
+                        search = 50000 if phase == "poll" \
+                            else 64
+                        for n in range(1, search + 1):
+                            if idem == "plan-task:" + _digest({
+                                    "plan_id": plan_id,
+                                    "task_id": task_id,
+                                    "task_phase": phase,
+                                    "attempt_no": n})[:32]:
+                                attempt_no = n
+                                break
+                        if idem and attempt_no is None:
                             fail(f"{label}: plan task "
                                  "idempotency_key is not "
                                  "kernel-derived for this task")
+                        if phase in ("execute", "compensate") \
+                                and attempt_no is not None:
+                            retries = task.get("retries", 0)
+                            if isinstance(retries, bool) or \
+                                    not isinstance(retries, int) \
+                                    or not 0 <= retries <= 10 \
+                                    or attempt_no > retries + 1:
+                                fail(f"{label}: plan task "
+                                     f"attempt_no {attempt_no} "
+                                     "exceeds the signed "
+                                     f"retries bound {retries!r}")
                         # One success per task phase: a second
                         # intent after success is reuse, the
-                        # kernel replays instead.
-                        history_key = (plan_id, task_id, phase)
-                        for prior_id in task_history.get(
-                                history_key, []):
-                            prior_status = str(
-                                (attempts.get(prior_id) or {})
-                                .get("status") or "")
-                            if prior_status in (
-                                    "succeeded",
-                                    "reconciled_succeeded",
-                                    "reconciled"):
-                                fail(f"{label}: plan task "
-                                     f"{task_id} phase {phase} "
-                                     "already succeeded in "
-                                     f"attempt {prior_id} "
-                                     "(single-use task success)")
-                            if prior_status == "unknown_outcome":
-                                fail(f"{label}: plan task "
-                                     f"{task_id} phase {phase} "
-                                     "retried over an open "
-                                     "unknown_outcome")
-                        task_history.setdefault(
-                            history_key, []).append(attempt_id)
+                        # kernel replays instead.  Polling a
+                        # human task succeeds repeatedly by
+                        # design and is exempt.
+                        if phase != "poll":
+                            history_key = (plan_id, task_id,
+                                           phase)
+                            for prior_id in task_history.get(
+                                    history_key, []):
+                                prior_status = str(
+                                    (attempts.get(prior_id)
+                                     or {}).get("status")
+                                    or "")
+                                if prior_status in (
+                                        "succeeded",
+                                        "reconciled_succeeded",
+                                        "reconciled"):
+                                    fail(f"{label}: plan task "
+                                         f"{task_id} phase "
+                                         f"{phase} already "
+                                         "succeeded in attempt "
+                                         f"{prior_id} (single-use "
+                                         "task success)")
+                                if prior_status == \
+                                        "unknown_outcome":
+                                    fail(f"{label}: plan task "
+                                         f"{task_id} phase "
+                                         f"{phase} retried over "
+                                         "an open unknown_outcome")
+                            task_history.setdefault(
+                                history_key, []).append(
+                                    attempt_id)
                     approval_id = str(
                         (session or {}).get("plan_approval_id")
                         or grant.get("plan_approval_bound") or "")
@@ -988,11 +1509,24 @@ def verify_use(*, events, grants, grant_backing, sessions,
         arguments_digest = str(attempt_for_idem.get(
             "arguments_digest") or "")
         intent_args = payload.get("arguments")
-        if isinstance(intent_args, dict) and not \
-                _contains_redacted(intent_args):
-            if arguments_digest != _digest(intent_args):
-                fail(f"{label}: arguments_digest does not "
-                     "recompute from intent arguments")
+        # 0.10.3: no shape disables argument comparison.
+        # Non-dict arguments, or redacted recorded arguments
+        # without a signed-plan proof of the real digest,
+        # are named refusals -- never a silent pass.
+        if not isinstance(intent_args, dict):
+            fail(f"{label}: intent arguments are not an "
+                 "object; argument comparison cannot be "
+                 "disabled")
+        elif _contains_redacted(intent_args):
+            if signed_bound.get(attempt_id) != \
+                    arguments_digest:
+                fail(f"{label}: intent arguments redacted "
+                     "with no signed plan proof of "
+                     "arguments_digest (redaction disables "
+                     "comparison)")
+        elif arguments_digest != _digest(intent_args):
+            fail(f"{label}: arguments_digest does not "
+                 "recompute from intent arguments")
         if not _is_digest(arguments_digest):
             fail(f"{label}: arguments_digest malformed")
         recomputed = _recompute_action_digest(
@@ -1051,6 +1585,13 @@ def verify_use(*, events, grants, grant_backing, sessions,
                             "deployment_id") or ""):
                     fail(f"{label}: action_binding tenant/"
                          "deployment != context row")
+            if grant is not None and (
+                    str(binding.get("tenant_id") or "")
+                    != str(grant.get("tenant_id") or "")
+                    or str(binding.get("deployment_id") or "")
+                    != str(grant.get("deployment_id") or "")):
+                fail(f"{label}: action_binding tenant/"
+                     "deployment != grant tenant/deployment")
             state, handler = handler_at(
                 operation, int(sequence or 0))
             if state == "removed":
@@ -1240,6 +1781,19 @@ def verify_use(*, events, grants, grant_backing, sessions,
             if created is None or updated is None \
                     or updated < created:
                 fail(f"{label}: attempt timestamps invalid")
+            # 0.10.3: the attempt row is created by the same
+            # gateway act that records the intent, on the
+            # same clock; a created_at far from the intent
+            # (e.g. year 2999) is a rewritten timeline.
+            if created is not None and occurred is not None \
+                    and abs((created - occurred)
+                            .total_seconds()) > TIME_TOLERANCE:
+                fail(f"{label}: attempt created_at "
+                     f"{attempt.get('created_at')} outside "
+                     "the intent time window (temporal "
+                     "coherence)")
+            if occurred is not None:
+                intent_occurred[attempt_id] = occurred
 
     # -- approval single-use, both directions (hole 1) ------
     for approval_id, uses in sorted(approval_uses.items()):
@@ -1285,6 +1839,22 @@ def verify_use(*, events, grants, grant_backing, sessions,
                 intent_payload.get("operation") or ""):
             fail(f"outcome {event_type} attempt {attempt_id}: "
                  "subject != intent operation")
+        outcome_at = _parse_dt(event.get("occurred_at"))
+        intent_at = intent_occurred.get(attempt_id)
+        if outcome_at is not None and intent_at is not None \
+                and outcome_at < intent_at:
+            fail(f"outcome {event_type} attempt {attempt_id}: "
+                 "occurred before its intent (temporal "
+                 "coherence)")
+        attempt_updated = _parse_dt(
+            (attempts.get(attempt_id) or {}).get("updated_at"))
+        if outcome_at is not None \
+                and attempt_updated is not None and (
+                    attempt_updated - outcome_at
+                ).total_seconds() > TIME_TOLERANCE:
+            fail(f"outcome {event_type} attempt {attempt_id}: "
+                 "attempt updated_at after the outcome "
+                 "window (temporal coherence)")
         outcomes.setdefault(attempt_id, []).append(event)
         attempt = attempts.get(attempt_id) or {}
         if event_type == "tool_call.succeeded":
@@ -1421,6 +1991,13 @@ def verify_use(*, events, grants, grant_backing, sessions,
                     outcome_seqs + rec_seqs):
                 fail(f"tool_call.replayed attempt "
                      f"{attempt_id}: replay before outcome")
+            replay_at = _parse_dt(event.get("occurred_at"))
+            intent_at = intent_occurred.get(attempt_id)
+            if replay_at is not None and intent_at is not None \
+                    and replay_at < intent_at:
+                fail(f"tool_call.replayed attempt "
+                     f"{attempt_id}: occurred before its "
+                     "intent (temporal coherence)")
         elif event_type == "tool_call.replay_denied":
             attempt_id = str(payload.get("attempt_id") or "")
             attempt = attempts.get(attempt_id)
@@ -1439,6 +2016,17 @@ def verify_use(*, events, grants, grant_backing, sessions,
                 fail(f"tool_call.replay_denied attempt "
                      f"{attempt_id}: actor/subject/reasons "
                      "mismatch")
+            elif str(attempt.get("status") or "") not in (
+                    "succeeded", "reconciled_succeeded",
+                    "reconciled"):
+                # The gateway only replay-denies a succeeded
+                # attempt whose replay now fails policy.
+                fail(f"tool_call.replay_denied attempt "
+                     f"{attempt_id}: attempt did not succeed "
+                     "(fake replay_denied event)")
+            elif seq <= intent_sequence.get(attempt_id, 0):
+                fail(f"tool_call.replay_denied attempt "
+                     f"{attempt_id}: before its intent")
         elif event_type in ("tool_call.denied",
                             "tool_call.approval_required"):
             operation = str(payload.get("operation")
@@ -1468,22 +2056,113 @@ def verify_use(*, events, grants, grant_backing, sessions,
                      "approval_required event)")
             if event_type == "tool_call.denied":
                 reasons = payload.get("reasons")
-                if not isinstance(reasons, list) or not reasons:
+                if not isinstance(reasons, list) or not reasons \
+                        or not all(isinstance(r, str) and r
+                                   for r in reasons):
                     fail(f"tool_call.denied sequence {seq}: "
                          "no reasons recorded")
+            # 0.10.3: a refusal is bound to the same chain
+            # as an effect -- a real context, a real actor
+            # binding in that tenant/deployment, binding
+            # terms matching the context row and the signed
+            # manifest.  An invented actor (mallory) with a
+            # copied binding no longer verifies.
             context_id = str(payload.get("context_id") or "")
-            if context_id and context_id not in contexts:
+            context_row = contexts.get(context_id)
+            if not context_id or context_row is None:
                 fail(f"{event_type} sequence {seq}: context "
-                     f"{context_id} missing")
+                     f"{context_id!r} missing (fake "
+                     "denied/approval_required event)")
+            actor = str(event.get("actor") or "")
+            actor_bindings = [
+                row for row in bindings.values()
+                if str(row.get("actor_id") or "") == actor]
+            if not actor_bindings:
+                fail(f"{event_type} sequence {seq}: actor "
+                     f"{actor!r} has no actor_binding row "
+                     "(fake denied/approval_required event)")
+            elif context_row is not None and not any(
+                    str(row.get("tenant_id") or "") == str(
+                        context_row.get("tenant_id") or "")
+                    and str(row.get("deployment_id") or "")
+                    == str(context_row.get(
+                        "deployment_id") or "")
+                    for row in actor_bindings):
+                fail(f"{event_type} sequence {seq}: actor "
+                     "binding tenant/deployment != context "
+                     "tenant/deployment")
+            if isinstance(binding, dict) \
+                    and context_row is not None:
+                if str(binding.get("tenant_id") or "") != str(
+                        context_row.get("tenant_id") or "") \
+                        or str(binding.get(
+                            "deployment_id") or "") != str(
+                            context_row.get(
+                                "deployment_id") or ""):
+                    fail(f"{event_type} sequence {seq}: "
+                         "action_binding tenant/deployment "
+                         "!= context row")
+                manifest = manifests.get(operation) or {}
+                if str(binding.get("component_version")
+                       or "") != str(manifest.get("version")
+                                     or "") or binding.get(
+                        "operation_definition") != \
+                        _operation_definition(manifest):
+                    fail(f"{event_type} sequence {seq}: "
+                         "action_binding terms != signed "
+                         "manifest terms")
+            if not _is_digest(str(payload.get(
+                    "arguments_digest") or "")) or not str(
+                    payload.get("idempotency_key") or ""):
+                fail(f"{event_type} sequence {seq}: "
+                     "arguments_digest/idempotency_key "
+                     "malformed")
+            if event_type == "tool_call.approval_required":
+                manifest = manifests.get(operation) or {}
+                if not manifest.get("approval_required") \
+                        and str(manifest.get(
+                            "approval_mode") or "") != \
+                        "policy_based":
+                    fail(f"tool_call.approval_required "
+                         f"sequence {seq}: manifest for "
+                         f"{operation} requires no approval "
+                         "(fake approval_required event)")
+                state, handler = handler_at(operation, seq)
+                if state != "registered" or (
+                        isinstance(binding, dict) and handler
+                        and str(binding.get(
+                            "handler_identity") or "")
+                        != handler):
+                    fail(f"tool_call.approval_required "
+                         f"sequence {seq}: no registered "
+                         "handler matching action_binding")
             grant_id = str(payload.get("grant_id") or "")
             if grant_id and grant_id not in grants:
                 fail(f"{event_type} sequence {seq}: grant "
                      f"{grant_id} missing")
+            elif grant_id and context_row is not None and (
+                    str(grants[grant_id].get("tenant_id")
+                        or "") != str(context_row.get(
+                            "tenant_id") or "")
+                    or str(grants[grant_id].get(
+                        "deployment_id") or "") != str(
+                        context_row.get("deployment_id")
+                        or "")):
+                fail(f"{event_type} sequence {seq}: grant "
+                     "tenant/deployment != context "
+                     "tenant/deployment")
             session_id = str(payload.get(
                 "actor_session_ref") or "")
             if session_id and session_id not in sessions:
                 fail(f"{event_type} sequence {seq}: session "
                      f"{session_id} missing")
+            elif session_id and (
+                    str(sessions[session_id].get("actor_id")
+                        or "") != actor
+                    or str(sessions[session_id].get(
+                        "context_id") or "") != context_id):
+                fail(f"{event_type} sequence {seq}: session "
+                     "actor/context mismatch")
         elif event_type == \
                 "tool_call.recovered_unknown_outcome":
             attempt_id = str(payload.get("attempt_id") or "")
@@ -1495,6 +2174,13 @@ def verify_use(*, events, grants, grant_backing, sessions,
                 fail(f"tool_call.recovered_unknown_outcome "
                      f"sequence {seq} attempt {attempt_id}: "
                      "no such attempt (fake recovered event)")
+            elif str(event.get("actor") or "") != "system":
+                # Crash recovery is the gateway itself, never
+                # a caller-named actor.
+                fail(f"tool_call.recovered_unknown_outcome "
+                     f"attempt {attempt_id}: actor "
+                     f"{event.get('actor')!r} is not system "
+                     "(fake recovered event)")
             elif case is None or str(case.get("attempt_id")
                                     or "") != attempt_id:
                 fail(f"tool_call.recovered_unknown_outcome "
@@ -1512,6 +2198,10 @@ def verify_use(*, events, grants, grant_backing, sessions,
                     attempt.get("operation_key") or ""):
                 fail(f"tool_call.recovered_unknown_outcome "
                      f"attempt {attempt_id}: subject mismatch")
+            elif seq <= intent_sequence.get(attempt_id, 0):
+                fail(f"tool_call.recovered_unknown_outcome "
+                     f"attempt {attempt_id}: before its "
+                     "intent")
         elif event_type == "tool_call.reconciled":
             attempt_id = str(payload.get("attempt_id") or "")
             case_id = str(payload.get(

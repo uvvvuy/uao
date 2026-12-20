@@ -1,0 +1,15 @@
+verify-use generative attack on 0.10.2 red proof
+base: 0.10.2 tree as delivered (774 tests, 148 mutations, 0 survived)
+command: python3 ~/workspace/proactivity/uao-verify-use-attack-0102/repro_holes_0102.py
+result: honest ok=True unbacked=0; attacks 1,2,3,3b,4,5 all ok=True unbacked=0 (ATTACK_ACCEPTED)
+---
+honest A: ok=True unbacked=0 failures=[]
+attack1 context tenant_id=evil-tenant read effect: ok=True unbacked=0 failures=[]
+attack2 compensate upstream (no compensation in signed plan): ok=True unbacked=0 failures=[]
+attack3 downstream $ref task evil arguments: ok=True unbacked=0 failures=[]
+attack3b upstream redacted marker forged arguments_digest: ok=True unbacked=0 failures=[]
+attack4 child grant tenant=evil + parent_terms_digest deleted: ok=True unbacked=0 failures=[]
+narrower('notes','notes/*') = True | matches('notes/*','notes') = False | matches('notes','notes') = True
+attack5 child+grandchild resources=['notes'] under parent ['none','notes/*']: ok=True unbacked=0 failures=[]
+verify calls in repro: 7
+rc=0

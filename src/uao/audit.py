@@ -748,9 +748,27 @@ def _child_grant_violations(child: dict[str, Any],
     child_depth, parent_depth = (
         child.get("depth_remaining"), parent.get("depth_remaining"))
     if not isinstance(child_depth, int) \
+            or isinstance(child_depth, bool) \
             or not isinstance(parent_depth, int) \
-            or child_depth < 0 or child_depth >= parent_depth:
-        violations.append("depth_remaining does not narrow")
+            or child_depth < 0 \
+            or child_depth != parent_depth - 1:
+        violations.append(
+            "depth_remaining does not narrow by exactly one")
+    # 0.10.3: tenant/deployment are inherited, never chosen
+    # by the child row; issuance is inside the parent life.
+    for field in ("tenant_id", "deployment_id"):
+        if str(child.get(field) or "") != str(
+                parent.get(field) or ""):
+            violations.append(f"{field} differs from parent {field}")
+    child_issued = _parse_dt(child.get("issued_at"))
+    parent_issued = _parse_dt(parent.get("issued_at"))
+    if child_issued is None or parent_issued is None \
+            or parent_expiry is None \
+            or child_issued < parent_issued \
+            or child_issued >= parent_expiry \
+            or child_expiry is None \
+            or child_issued >= child_expiry:
+        violations.append("issued_at outside the parent lifetime")
     if str(child.get("context_pack_id") or "") != str(
             parent.get("context_pack_id") or ""):
         violations.append("context_pack_id differs from parent")
@@ -766,7 +784,10 @@ def _child_grant_violations(child: dict[str, Any],
     # Directive 7 P3: the child names the parent terms it was
     # issued under; rewriting the parent row is visible.
     recorded = str(child.get("parent_terms_digest") or "")
-    if recorded and recorded != grant_terms_digest(parent):
+    if not recorded:
+        violations.append(
+            "parent_terms_digest missing in child grant row")
+    elif recorded != grant_terms_digest(parent):
         violations.append(
             "parent_terms_digest does not match the exported "
             "parent grant terms")
@@ -805,6 +826,12 @@ def _approval_grant_violations(
     if str(grant.get("context_pack_id") or "") != str(
             document.get("context_id") or ""):
         violations.append("context_pack_id differs from document")
+    envelope = document.get("envelope") or {}
+    for field in ("tenant_id", "deployment_id"):
+        if str(grant.get(field) or "") != str(
+                envelope.get(field) or ""):
+            violations.append(
+                f"{field} differs from the signed envelope")
     plan_bound = str(grant.get("plan_bound") or "")
     if plan_bound and plan_bound != str(document.get("plan_id") or ""):
         violations.append("plan_bound differs from document plan_id")
@@ -844,6 +871,36 @@ def _approval_context_violations(
     if str(context.get("created_by") or "") != str(
             document.get("owner_id") or ""):
         violations.append("created_by is not the document owner")
+    # 0.10.3: every context field is derived from the
+    # signed document at registration (kernel rule), so
+    # every field is checked against that derivation --
+    # tenant/deployment from the signed envelope, the rest
+    # fixed.  Rewriting any field + recomputing digests
+    # no longer verifies.
+    envelope = document.get("envelope") or {}
+    for field in ("tenant_id", "deployment_id"):
+        if str(context.get(field) or "") != str(
+                envelope.get(field) or ""):
+            violations.append(
+                f"{field} differs from the signed envelope")
+    if str(context.get("goal") or "") != \
+            f"plan approval {document.get('plan_id')}":
+        violations.append("goal differs from the signed document")
+    if str(context.get("policy_profile") or "") != \
+            "approved_write":
+        violations.append(
+            "policy_profile differs from the signed document")
+    if str(context.get("risk_level") or "") != "medium":
+        violations.append(
+            "risk_level differs from the signed document")
+    if str(context.get("version") or "") != "1":
+        violations.append("version differs from the signed document")
+    if context.get("expires_at") is not None:
+        violations.append(
+            "expires_at differs from the signed document")
+    if list(context.get("success_criteria") or []) != []:
+        violations.append(
+            "success_criteria differs from the signed document")
     return violations
 
 
@@ -1314,6 +1371,49 @@ def verify_external(allowed_signers_path: str, export_path: str,
                         violations.append(
                             f"grant.child_issued event {field} "
                             "does not match the grant row")
+                # 0.10.3: the issuance event carries the
+                # child's full historical terms and their
+                # digest; the row must be exactly the grant
+                # that was issued, not a later rewrite
+                # inside the parent's bounds.  Events from
+                # before 0.10.3 lack the terms and are
+                # unbacked by name, never grandfathered.
+                for field in ("tenant_id", "deployment_id",
+                              "depth_remaining",
+                              "parent_terms_digest"):
+                    if payload.get(field) != grant.get(field):
+                        violations.append(
+                            f"grant.child_issued event {field} "
+                            "does not match the grant row "
+                            "(child terms not proven at "
+                            "issuance; pre-0.10.3 child event "
+                            "is unbacked by name)")
+                if _parse_dt(payload.get("issued_at")) != \
+                        _parse_dt(grant.get("issued_at")):
+                    violations.append(
+                        "grant.child_issued event issued_at "
+                        "does not match the grant row "
+                        "(child terms not proven at issuance)")
+                if str(payload.get("child_terms_digest")
+                       or "") != grant_terms_digest(grant):
+                    violations.append(
+                        "grant.child_issued child_terms_digest "
+                        "does not match the grant row terms "
+                        "(child terms not proven at issuance)")
+                issued_at = _parse_dt(grant.get("issued_at"))
+                event_at = _parse_dt(event.get("occurred_at"))
+                if issued_at is None or event_at is None or \
+                        not 0 <= (event_at - issued_at) \
+                        .total_seconds() <= 300:
+                    violations.append(
+                        "grant.child_issued event time is "
+                        "outside the issuance window of the "
+                        "grant row issued_at")
+                if str(payload.get("transport_principal")
+                       or "") != str(event.get("actor") or ""):
+                    violations.append(
+                        "grant.child_issued transport_principal "
+                        "!= event actor")
             if violations:
                 grant_reasons[grant_id] = "; ".join(violations)
                 grant_memo[grant_id] = "unbacked"
@@ -2961,6 +3061,14 @@ def _check_artifact_linkage(kind: str, subject_id: str,
                 payload.get("bound_runtime_principal") not in (
                     None, runtime):
             raise UAOError("actor_bind envelope binds another binding")
+        binding = bindings.get(subject_id)
+        if binding is not None:
+            for field in ("tenant_id", "deployment_id"):
+                if str(envelope.get(field) or "") != str(
+                        binding.get(field) or ""):
+                    raise UAOError(
+                        f"actor_bind envelope {field} does not "
+                        "match the binding row")
     elif kind == "context_register":
         context = contexts.get(subject_id)
         if context is not None and payload.get("context_digest") \
@@ -2968,12 +3076,31 @@ def _check_artifact_linkage(kind: str, subject_id: str,
             raise UAOError(
                 "context_register envelope digest does not match "
                 "the context row")
+        if context is not None:
+            for field in ("tenant_id", "deployment_id"):
+                if str(envelope.get(field) or "") != str(
+                        context.get(field) or ""):
+                    raise UAOError(
+                        f"context_register envelope {field} "
+                        "does not match the context row")
+            if str(context.get("created_by") or "") not in (
+                    "", str(envelope.get("signer_id") or "")):
+                raise UAOError(
+                    "context created_by is not the "
+                    "context_register signer")
     elif kind == "grant_issue_root":
         grant = grants.get(subject_id)
         if grant is not None and envelope.get("signer_id") != \
                 grant.get("issuer"):
             raise UAOError(
                 "grant_issue_root signer is not the grant issuer")
+        if grant is not None:
+            for field in ("tenant_id", "deployment_id"):
+                if str(envelope.get(field) or "") != str(
+                        grant.get(field) or ""):
+                    raise UAOError(
+                        f"grant_issue_root envelope {field} "
+                        "does not match the grant row")
     elif kind == "actor_session":
         for field in ("actor_id", "context_id", "grant_id"):
             if field not in payload:
