@@ -1,0 +1,346 @@
+self-audit 0.10.0 red proof (generative attack on I-USE)
+base: 0.10.0 tree as delivered (ed1c1498967305d7cf683571bd34239b93f0941c, 750 tests, 120 mutations)
+command: PYTHONPATH=src python3 -m unittest tests.adversarial.test_selfaudit010 -v
+declared-setup-error: none (every case prints ARRANGED_OK before its attack)
+result: Ran 16 tests, FAILED (failures=28 incl. subtests); S11 honest replay passes on baseline
+---
+test_s10_lifecycle_direction (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s10_lifecycle_direction) ... ARRANGED_OK
+FAIL
+test_s11_honest_replay_ok (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s11_honest_replay_ok) ... ARRANGED_OK
+ok
+test_s12_approval_time_binding (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s12_approval_time_binding) ... ARRANGED_OK
+FAIL
+test_s13_compensation_without_execute_unbacked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s13_compensation_without_execute_unbacked) ... ARRANGED_OK
+FAIL
+test_s14_unknown_external_and_task_transition (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s14_unknown_external_and_task_transition) ... ARRANGED_OK
+FAIL
+test_s15_generated_delete_duplicate_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s15_generated_delete_duplicate_sweep) ... ARRANGED_OK
+FAIL
+test_s1_approval_reuse_single_use (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s1_approval_reuse_single_use) ... ARRANGED_OK
+FAIL
+test_s2a_session_on_child_intent_on_parent_unbacked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s2a_session_on_child_intent_on_parent_unbacked) ... ARRANGED_OK
+FAIL
+test_s2b_session_on_parent_intent_on_child_ok (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s2b_session_on_parent_intent_on_child_ok) ... ARRANGED_OK
+FAIL
+test_s3_forged_write_arguments_unbacked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s3_forged_write_arguments_unbacked) ... ARRANGED_OK
+FAIL
+test_s4_outcome_bidirectional (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s4_outcome_bidirectional) ... ARRANGED_OK
+FAIL
+test_s5_actor_binding_row_checked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s5_actor_binding_row_checked) ... ARRANGED_OK
+FAIL
+test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) ... ARRANGED_OK
+
+  test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.replayed', payload={'attempt_id': 'attempt-nope', 'action_digest': 'x'}) ... FAIL
+  test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.replayed', payload={'attempt_id': 'attempt-5fe0014f3ec84497', 'action_digest': 'sha256:0000000000000000000000000000000000000000000000000000000000000000'}) ... FAIL
+  test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.recovered_unknown_outcome', payload={'attempt_id': 'attempt-5fe0014f3ec84497', 'reconciliation_case_id': 'recon-fake'}) ... FAIL
+  test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.recovered_unknown_outcome', payload={'attempt_id': 'attempt-nope', 'reconciliation_case_id': 'recon-fake'}) ... FAIL
+  test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.replay_denied', payload={'attempt_id': 'attempt-nope', 'reasons': ['x']}) ... FAIL
+  test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.denied', payload={'reasons': ['x'], 'action_digest': 'x'}) ... FAIL
+  test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.approval_required', payload={'action_digest': 'x'}) ... FAIL
+  test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.handler_registered', payload={'operation_key': 'evil:op', 'handler': 'evil.handler'}) ... FAIL
+test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) ... FAIL
+test_s7_single_use_class_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s7_single_use_class_sweep) ... ARRANGED_OK
+FAIL
+test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) ... ARRANGED_OK
+
+  test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='context.registered') ... FAIL
+  test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='grant.issued') ... FAIL
+  test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='plan_approval.registered') ... FAIL
+  test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='orchestration.plan_saved') ... FAIL
+  test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='principal.rotation_attested') ... FAIL
+test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) ... FAIL
+test_s9_plan_definition_tamper_unbacked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s9_plan_definition_tamper_unbacked) ... ARRANGED_OK
+FAIL
+
+======================================================================
+FAIL: test_s10_lifecycle_direction (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s10_lifecycle_direction)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 507, in test_s10_lifecycle_direction
+    self.assertUnbackedRows(setup, revoked, "revoked")
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 51, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-4099eb3e86114777': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s12_approval_time_binding (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s12_approval_time_binding)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 577, in test_s12_approval_time_binding
+    self.assertUnbackedRows(setup, late,
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 51, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-3f5cfd4da0b2424f': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s13_compensation_without_execute_unbacked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s13_compensation_without_execute_unbacked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 605, in test_s13_compensation_without_execute_unbacked
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 51, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-b5f2880a41f64945': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s14_unknown_external_and_task_transition (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s14_unknown_external_and_task_transition)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 617, in test_s14_unknown_external_and_task_transition
+    self.assertUnbackedRows(setup, forged, "external.evil")
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-143d10f76b63428c': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s15_generated_delete_duplicate_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s15_generated_delete_duplicate_sweep)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 672, in test_s15_generated_delete_duplicate_sweep
+    self.assertEqual(
+AssertionError: Lists differ: [('duplicate', 'event', 'actor_binding.create[955 chars]st')] != [('delete', 'event', 'tool_call.handler_regis[44 chars]st')]
+
+First differing element 0:
+('duplicate', 'event', 'actor_binding.created')
+('delete', 'event', 'tool_call.handler_registered')
+
+First list contains 19 additional elements.
+First extra element 2:
+('duplicate', 'event', 'context.registered')
+
+Diff is 1134 characters long. Set self.maxDiff to None to see it. : generated delete/duplicate escapes changed; each escape is a hole to name, not hide
+
+======================================================================
+FAIL: test_s1_approval_reuse_single_use (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s1_approval_reuse_single_use)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 196, in test_s1_approval_reuse_single_use
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 57, 'chain_ok': True, 'backed_ed25519': 11, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 5, 'outcomes': 5, 'calls_used': {'grant-25ba144fae784086': 5}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s2a_session_on_child_intent_on_parent_unbacked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s2a_session_on_child_intent_on_parent_unbacked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 209, in test_s2a_session_on_child_intent_on_parent_unbacked
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 51, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-15846798a6b24b1c': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s2b_session_on_parent_intent_on_child_ok (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s2b_session_on_parent_intent_on_child_ok)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 236, in test_s2b_session_on_parent_intent_on_child_ok
+    self.assertHonestOk(setup, rows)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 117, in assertHonestOk
+    self.assertIs(report.get("ok"), True, report)
+AssertionError: False is not True : {'ok': False, 'ok_with_declared_hmac': False, 'chain_events': 49, 'chain_ok': True, 'backed_ed25519': 7, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 1, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 7, 'use_chain': {'intents': 1, 'outcomes': 1, 'calls_used': {'grant-69c25ca9f89840aa': 1, 'grant-e9195d91b570423c': 1}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': ['unbacked use: intent sequence 48 attempt attempt-0b604f19b94a46ba: session grant grant-e9195d91b570423c does not descend from intent grant grant-69c25ca9f89840aa'], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s3_forged_write_arguments_unbacked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s3_forged_write_arguments_unbacked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 261, in test_s3_forged_write_arguments_unbacked
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 51, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-d58ae87f2cd949d5': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s4_outcome_bidirectional (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s4_outcome_bidirectional)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 272, in test_s4_outcome_bidirectional
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 49, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 0, 'calls_used': {'grant-6f7632753ae04801': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s5_actor_binding_row_checked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s5_actor_binding_row_checked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 291, in test_s5_actor_binding_row_checked
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 51, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-2b3afa7478084d57': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.replayed', payload={'attempt_id': 'attempt-nope', 'action_digest': 'x'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 351, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.replayed', payload={'attempt_id': 'attempt-5fe0014f3ec84497', 'action_digest': 'sha256:0000000000000000000000000000000000000000000000000000000000000000'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 351, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.recovered_unknown_outcome', payload={'attempt_id': 'attempt-5fe0014f3ec84497', 'reconciliation_case_id': 'recon-fake'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 351, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.recovered_unknown_outcome', payload={'attempt_id': 'attempt-nope', 'reconciliation_case_id': 'recon-fake'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 351, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.replay_denied', payload={'attempt_id': 'attempt-nope', 'reasons': ['x']})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 351, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.denied', payload={'reasons': ['x'], 'action_digest': 'x'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 351, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.approval_required', payload={'action_digest': 'x'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 351, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled) (event_type='tool_call.handler_registered', payload={'operation_key': 'evil:op', 'handler': 'evil.handler'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 351, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 52, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s6_fake_replayed_recovered_reconciled (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s6_fake_replayed_recovered_reconciled)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 376, in test_s6_fake_replayed_recovered_reconciled
+    self.assertUnbackedRows(setup, forged, "reconciliation")
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 53, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 1, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 3, 'calls_used': {'grant-8afe94bd41b24785': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s7_single_use_class_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s7_single_use_class_sweep)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 395, in test_s7_single_use_class_sweep
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 49, 'chain_ok': True, 'backed_ed25519': 7, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 1, 'outcomes': 1, 'calls_used': {'grant-2d3f478ea66b45ea': 1}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='context.registered')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 455, in test_s8_row_event_bidirectional_sweep
+    self.assertUnbackedRows(setup, deleted, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 50, 'chain_ok': True, 'backed_ed25519': 7, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-e7a8a2c130eb4635': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='grant.issued')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 455, in test_s8_row_event_bidirectional_sweep
+    self.assertUnbackedRows(setup, deleted, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 50, 'chain_ok': True, 'backed_ed25519': 7, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-e7a8a2c130eb4635': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='plan_approval.registered')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 455, in test_s8_row_event_bidirectional_sweep
+    self.assertUnbackedRows(setup, deleted, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 50, 'chain_ok': True, 'backed_ed25519': 7, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-e7a8a2c130eb4635': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='orchestration.plan_saved')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 455, in test_s8_row_event_bidirectional_sweep
+    self.assertUnbackedRows(setup, deleted, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 50, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-e7a8a2c130eb4635': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep) (delete_event='principal.rotation_attested')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 455, in test_s8_row_event_bidirectional_sweep
+    self.assertUnbackedRows(setup, deleted, needle)
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 50, 'chain_ok': True, 'backed_ed25519': 7, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-e7a8a2c130eb4635': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s8_row_event_bidirectional_sweep (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s8_row_event_bidirectional_sweep)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 473, in test_s8_row_event_bidirectional_sweep
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 51, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 9, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-e7a8a2c130eb4635': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+======================================================================
+FAIL: test_s9_plan_definition_tamper_unbacked (tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s9_plan_definition_tamper_unbacked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 496, in test_s9_plan_definition_tamper_unbacked
+    self.assertUnbackedRows(
+  File "/home/hatch/workspace/projects/uao/tests/adversarial/test_selfaudit010.py", line 109, in assertUnbackedRows
+    self.assertIs(report.get("ok"), False, report)
+AssertionError: True is not False : {'ok': True, 'ok_with_declared_hmac': False, 'chain_events': 51, 'chain_ok': True, 'backed_ed25519': 8, 'hmac_backed_human_artifacts': 0, 'hmac_artifacts': [], 'hmac_humans': [], 'unbacked': 0, 'superseded_hmac_artifacts': 4, 'superseded_events': 7, 'probe_backed': 0, 'checked_human_artifacts': 8, 'use_chain': {'intents': 2, 'outcomes': 2, 'calls_used': {'grant-468bcfba38b44357': 2}}, 'use_checked_intents': 1, 'manifest_unbacked_components': [], 'anchors': [], 'failures': [], 'signers': ['approver-1', 'vooo']}
+
+----------------------------------------------------------------------
+Ran 16 tests in 133.276s
+
+FAILED (failures=28)

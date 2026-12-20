@@ -1,9 +1,9 @@
 {
-  "abi": "15",
+  "abi": "16",
   "files": {
-    "src/uao/gateway.py": "66fe23bca38d76b8d3f06cf0a4289cd3a2f2d042a84938ffd5fbe0a2567a4a97",
+    "src/uao/gateway.py": "5c32d59ca2b500c651ec73fd3ada57ca2f7e04384904a6d608db1ba4e4e1c955",
     "src/uao/security.py": "0ce5a2055d386fb764594ba342bbc2781dd4bbec94d6fca223ed68eeab05025a",
-    "src/uao/models.py": "17b7bcf134eae25e5ca1d495adb2ea15e56a3bb9737a657cb6f393d66a4b6095",
+    "src/uao/models.py": "8b2a491c39be1234b7b3f54cc733f9f292142c05418c2bb4d144747e17b3381a",
     "src/uao/canonical.py": "d681b53d08d4902ca28b388a7af94d2689c854fb693086206b0f09d899285825",
     "src/uao/errors.py": "7f092307ec87b86c41b2b2e8ba71316beeea90587720e63110d4598807c2978b",
     "src/uao/registry.py": "4e5d55dbf8d4db78faabf2cb00f4643c81f4718d6244079d47bfc60ad7e028bc",

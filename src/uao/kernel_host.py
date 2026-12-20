@@ -1849,7 +1849,10 @@ def _handle_actor_session_open(
                 "descend from it")
         proof_type = "parent_session"
         proof_digest = digest({
-            "parent_session_id": parent_session_id,
+            # *_ref: an identifier, not a secret; the plain
+            # parent_session_id name was redacted by the audit
+            # log, hiding the derivation chain (0.10.1).
+            "parent_actor_session_ref": parent_session_id,
             "session_binding_digest": binding_digest})
     else:
         fields = {

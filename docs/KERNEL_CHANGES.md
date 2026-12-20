@@ -436,3 +436,47 @@ F13-F24 ship together or not at all.
   actor_session/attempt/operation_manifest/bootstrap/plan
   rows and demands signed manifests (inbox approver or
   bootstrap Ed25519 over component manifest digests).
+
+## ABI 16 (2026-12-20, local; self-audit of 0.10.0)
+
+ABI 15 shipped in 0.10.0 (commit
+`ed1c1498967305d7cf683571bd34239b93f0941c`).  A generative
+self-attack on that release found the external verifier
+counting no single-use authority and judging session/grant
+descent backwards (docs/SELF_AUDIT_010.md).  This ABI is
+the fix; it is local work in 0.10.1, not yet pushed --
+pushing it is a later owner decision.
+
+- `gateway.py`: `action_digest` preimage carries
+  `arguments_digest` instead of the raw arguments, and the
+  intent/denied/approval_required events carry an explicit
+  `action_binding` (tenant/deployment, context digest,
+  component version, manifest digest, operation definition,
+  handler identity, policy version) plus `context_id` and
+  `task_phase`, so the external verifier recomputes the
+  human-signed digest from the export alone.  Approvals
+  minted against the pre-16 preimage fail closed at consume
+  time (digest mismatch), never silently.
+- `models.py`: signed operation-manifest terms extended
+  (`approval_mode`, `manifest_side_effect`,
+  `resource_patterns`, `data_classes`, `reversible`,
+  `idempotency_required`, `outcome_probe`); bootstrap
+  manifest digests regenerated
+  (`scripts/gen-bootstrap-manifests.py`), the shipped
+  document remains deliberately unsigned.
+- `kernel_host.py` (outside the lock): session-opened event
+  names the parent as `parent_actor_session_ref`; the plain
+  `parent_session_id` field was redacted by the audit log,
+  hiding the derivation chain from the verifier.
+- Outside the lock: `uao.verify_use` counts single-use
+  authority (approval, idempotency scope, task success),
+  judges session descent in the kernel's direction, and
+  demands bidirectional attempt/outcome correspondence and
+  a full chain for every executable event; `audit.py`
+  demands bidirectional row/event correspondence for every
+  row kind, exact-duplicate event rejection, full
+  actor_binding agreement, plan-definition recomputation
+  against the signed document, session TTL/document caps,
+  and an allowlist for `external.*`.  Pre-16 intents
+  (no `action_binding`/`context_id`) verify unbacked by
+  name -- declared, not retro-backed.

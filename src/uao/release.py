@@ -39,7 +39,10 @@ def _run_unit_tests() -> dict[str, Any]:
         timeout=3600,
     )
     elapsed = round((time.perf_counter() - started) * 1000, 1)
-    tail = [scrub_text(line) for line in (proc.stderr or proc.stdout).strip().splitlines()[-3:]]
+    output = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    tail = [scrub_text(line) for line in output.strip().splitlines()[-3:]]
+    failures = [scrub_text(line) for line in output.splitlines()
+                if line.startswith(("FAIL: ", "ERROR: "))][:50]
     count = None
     for line in (proc.stderr or "").splitlines():
         if line.startswith("Ran ") and " test" in line:
@@ -52,6 +55,7 @@ def _run_unit_tests() -> dict[str, Any]:
         "tests_run": count,
         "elapsed_ms": elapsed,
         "tail": tail,
+        "failures": failures,
     }
 
 
@@ -463,6 +467,7 @@ def _hardening_gates() -> dict[str, Any]:
     mutation_ok = False
     mutations_count = None
     mutations_survived = None
+    mutation_survivors: list[str] = []
     # Q7 permanent rule: at least 23 mutations, and every security
     # raise site is accounted for.  A new PolicyDenied/ApprovalError/
     # IdentityError/StorageError raise above the recorded baseline
@@ -513,6 +518,8 @@ def _hardening_gates() -> dict[str, Any]:
         )
         mutation_ok = proc.returncode == 0
         for line in (getattr(proc, "stdout", None) or "").splitlines():
+            if line.startswith(("SURVIVED", "ERROR", "CLEAN-CHECK")):
+                mutation_survivors.append(scrub_text(line)[:300])
             if line.startswith("mutations:"):
                 # "mutations: N, survived: M"
                 try:
@@ -523,13 +530,16 @@ def _hardening_gates() -> dict[str, Any]:
                 except (IndexError, ValueError):
                     pass
         if not mutation_ok:
-            problems.append("mutation gate failed or a mutant survived")
+            problems.append(
+                "mutation gate failed or a mutant survived: "
+                + "; ".join(mutation_survivors[:20]))
     else:
         problems.append("mutation gate script missing")
     return {"ok": not problems, "problems": problems,
             "mutation_gate_ok": mutation_ok,
             "mutations": mutations_count,
-            "mutations_survived": mutations_survived}
+            "mutations_survived": mutations_survived,
+            "mutation_survivors": mutation_survivors}
 
 
 def _evaluation_summary() -> dict[str, Any]:

@@ -483,6 +483,8 @@ class Round7Tests(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIs(report.get("ok"), False, out)
         self.assertIn("attacker-owner2", out)
+        self.assertIn("row claims founding via", out)
+        self.assertIn("no founding event in the chain", out)
         # Directive 7 P1 arrange rotates both humans, so the
         # honest report names no live HMAC human; hmac_humans
         # naming itself is pinned by F6 (approver still HMAC).
@@ -556,6 +558,8 @@ class Round7Tests(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIs(report.get("ok"), False, out)
         self.assertIn("grant-attacker-narrow", out)
+        self.assertIn(
+            "no grant.child_issued event in the chain", out)
 
     # F19 -- context row widened beyond the signed template.
     def test_f19_context_row_widened_fails(self):
@@ -1166,6 +1170,18 @@ class Round7UseTests(Round7Tests):
                 f"upstream failed: {result}")
             self.execute_write_approved(setup)
             path, honest = self.export_rows()
+        # Pin the attempt-terms digest by name: newer redundant
+        # checks also reject tampered attempt rows, so ok=False
+        # alone would let m104 survive.
+        rows = copy.deepcopy(honest)
+        for row in rows:
+            if row.get("row") == "attempt":
+                row["budget_cost"] = int(row["budget_cost"]) + 100000
+                break
+        self.assertUnbacked(
+            setup, path, rows,
+            "attempt row terms do not match "
+            "the intent attempt_terms_digest")
         escapes = []
         checked = 0
         for kind in ("actor_session", "attempt",

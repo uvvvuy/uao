@@ -163,9 +163,10 @@ def generated_block(root: Path, release_path: Path) -> str:
         lines.append(f"- git HEAD: {head}")
     else:
         lines.append(
-            "- بصمة HEAD: غير متاحة — الشجرة المحلية بلا commits "
-            "والدفع قرار مالك لاحق؛ هذا حد صريح، ولا ادعاء HEAD "
-            "نظيف أو commit منشور.")
+            "- بصمة HEAD: غير متاحة في هذه الشجرة — دُفعت 0.10.0 "
+            "في ed1c1498967305d7cf683571bd34239b93f0941c، و"
+            "الإصدار الحالي عمل محلي لم يُدفع ودفعه قرار مالك "
+            "لاحق؛ هذا حد صريح، ولا ادعاء HEAD نظيف.")
     lines.append(END)
     return "\n".join(lines)
 

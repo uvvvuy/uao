@@ -184,9 +184,18 @@ class VerifyExternalUnitTests(unittest.TestCase):
         previous = GENESIS
         for seq in (1, 2, 3):
             # I-USE: a bare succeeded is unbacked use; anchor
-            # honesty is about the chain, so use a note event.
-            event = _event(seq, "external.owner_note",
-                           previous=previous)
+            # honesty is about the chain, so use a known
+            # external note event.  Self-audit 0.10.1: the old
+            # filler "external.owner_note" relied on the
+            # blanket external.* skip (a hole); unknown
+            # external types now fail by name, and exact
+            # duplicate events are replayed history, so each
+            # note carries a distinct payload.
+            event = _event(
+                seq, "external.owner_key_delegation",
+                subject="vooo",
+                payload={"principal_id": "vooo", "note": seq},
+                previous=previous)
             events.append(event)
             previous = event["event_digest"]
             db.execute(

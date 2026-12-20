@@ -1,38 +1,38 @@
 {
-  "payload": {
-    "kind": "uao-embedded-bootstrap",
-    "version": 1,
-    "components": [
-      "uao.demo-agent",
-      "uao.notes-reader",
-      "uao.notes-writer",
-      "uao.algorithm-stats",
-      "uao.library-text",
-      "uao.agent-planner",
-      "uao.model-local",
-      "uao.notes-writer2",
-      "uao.programming-tool",
-      "uao.local-service",
-      "uao.data-facts",
-      "company.example-ops",
-      "uao.workflow-verify"
-    ],
-    "manifests": {
-      "company.example-ops": "sha256:98d7be4d9c5712214d198d30b3247c656ccbb027f9e432c9e920238b9c9b9b24",
-      "uao.agent-planner": "sha256:6411c226656979d70de8cf11d94e4898479e6b892b8ff411d3a191ab2563f642",
-      "uao.algorithm-stats": "sha256:6368b1d75913fa54014ddeae75d9e4596811ac295c144cd43215de27bf7ce4e6",
-      "uao.data-facts": "sha256:df3758428a70c369385ec511fac6371801d63e5f5b7e645642e1f410d1779058",
-      "uao.demo-agent": "sha256:9d6fd7912c0f4fa3830e1552673811355e0b624c100f0916236ce66cb70df691",
-      "uao.library-text": "sha256:74838f65c7fbe0a0c821547a611f80ba10ed6853335b443c017f86377308f52c",
-      "uao.local-service": "sha256:2b2a9d8999a4ddc8e8f7e5975c97ac2a60ce3708c52569a52a2c93dd0cb3de19",
-      "uao.model-local": "sha256:a29c89e7a7e1dc6f933c8b25dfe678efd64c6d17ae41a996894072b249ae1515",
-      "uao.notes-reader": "sha256:77ab820a5516f4cf025708e324c512fa836a094dc5291b4e06c8fface376d047",
-      "uao.notes-writer": "sha256:5b1a4bd77d3a26f9e81c18a5f54928bd4914d6e24aea4102e0895ebc2f791b8a",
-      "uao.notes-writer2": "sha256:6f04e041ac05bf657b35584acf1f2790815173d0ad742683d34e90c528447eac",
-      "uao.programming-tool": "sha256:76f09309b0c90b3d09ca73e7113b5fce55136cb8f887be24331b4962fe12aad3",
-      "uao.workflow-verify": "sha256:a11cac6c0abd2d0878b6415f9665968bf3b70905a0f13444fe3553ab98e3d5cb"
-    }
-  },
-  "signatures": [],
-  "note_ar": "غير موقّع عمدًا: مفاتيح المالك الحقيقية قرار المالك ولا توجد في المستودع. على ملف غير محاكى لا تُخترع هوية بشرية: تفشل البداية بـNoOwnerEnrolled حتى يُنفّذ uao init بمفتاح ولّده الإنسان ويُسجّل معتمِد ويُوقّع المستند بـuao bootstrap sign --key-file. التهيئة المحاكاة الموسومة simulated_local_init للملفات المحاكاة فقط (demo/reference)."
+ "payload": {
+  "kind": "uao-embedded-bootstrap",
+  "version": 1,
+  "components": [
+   "company.example-ops",
+   "uao.agent-planner",
+   "uao.algorithm-stats",
+   "uao.data-facts",
+   "uao.demo-agent",
+   "uao.library-text",
+   "uao.local-service",
+   "uao.model-local",
+   "uao.notes-reader",
+   "uao.notes-writer",
+   "uao.notes-writer2",
+   "uao.programming-tool",
+   "uao.workflow-verify"
+  ],
+  "manifests": {
+   "company.example-ops": "sha256:3577be2585e90e4ad3c00eb6b80f0fc2529f95e32ca4e5992e2a8a4aa36bf4ee",
+   "uao.agent-planner": "sha256:925b90f8865bea5ce1471c808bb251870f1b6faaaaa9d4c0f8ec5b9341618afc",
+   "uao.algorithm-stats": "sha256:ca15c93db3601e9fded0b8b4266e77b13ac07df7fca6ce1da5e46eb99e8e35c8",
+   "uao.data-facts": "sha256:c8875014682eb912f3999e5153f54aca41ef231fa4b2e1436431efdec50d7e1e",
+   "uao.demo-agent": "sha256:b8a230773eca4d0ccf2a0ded0b8fa9426f1c08568627e295eda5ae4a0fd7ecf5",
+   "uao.library-text": "sha256:83e2b4088abdde64edb6214c791194b4d7a5d9a7b9abb477ff5f3c72a5ab388b",
+   "uao.local-service": "sha256:7909ba824b35ac90e179d6248c3a766e12da5d3f175a922702fba65506159342",
+   "uao.model-local": "sha256:671c815ac54f1c86ac6f971c994ebb2fed8f7b43250b732b8bce3d5dd8efe003",
+   "uao.notes-reader": "sha256:7ff18984a842c89d17a05b546effcab6546c2d852689fc2aeab3a41ebffaa525",
+   "uao.notes-writer": "sha256:2649175f982a0fefa88127bb528dfddc914ed3d3afa73951173a975bb1e66bb6",
+   "uao.notes-writer2": "sha256:0a4727cd20383653cd99c650e7ec02f28ac5fbecdb82d4691e302ad740bb5782",
+   "uao.programming-tool": "sha256:eba4e4147bc130429af4f16a6e2d4b948ecd50ae37d0b63e864c2fe59d34048a",
+   "uao.workflow-verify": "sha256:f8bd5b72297cc272ac144b1b51c20d604a8eb4defca782bbd1a9dacd50478d27"
+  }
+ },
+ "signatures": [],
+ "note_ar": "غير موقّع عمدًا: مفاتيح المالك الحقيقية قرار المالك ولا توجد في المستودع. على ملف غير محاكى لا تُخترع هوية بشرية: تفشل البداية بـNoOwnerEnrolled حتى يُنفّذ uao init بمفتاح ولّده الإنسان ويُسجّل معتمِد ويُوقّع المستند بـuao bootstrap sign --key-file. التهيئة المحاكاة الموسومة simulated_local_init للملفات المحاكاة فقط (demo/reference)."
 }

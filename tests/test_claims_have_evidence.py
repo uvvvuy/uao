@@ -56,6 +56,23 @@ class ClaimsHaveEvidenceTests(unittest.TestCase):
                     f"claim {claim['id']} cites missing test {evidence}",
                 )
 
+    def test_claim_source_anchor_matches_source_line(self):
+        """L-01 (independent audit of ed1c149): no placeholder
+        source_line=1; the textual anchor must sit exactly on
+        source_line, so doc edits cannot drift attribution."""
+        data = json.loads((ROOT / "docs" / "claims.json").read_text(encoding="utf-8"))
+        for claim in data["claims"]:
+            anchor = claim.get("source_anchor") or ""
+            self.assertTrue(anchor.strip(), claim["id"])
+            lines = (ROOT / claim["source_file"]).read_text(
+                encoding="utf-8").splitlines()
+            hits = [i + 1 for i, line in enumerate(lines)
+                    if anchor in line]
+            self.assertEqual(
+                hits, [claim["source_line"]],
+                f"claim {claim['id']} anchor drifted: {hits} "
+                f"!= source_line {claim['source_line']}")
+
 
 class SingleVersionSourceTests(unittest.TestCase):
     def test_pyproject_reads_version_from_package(self):

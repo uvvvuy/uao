@@ -631,6 +631,14 @@ class Round2Tests(unittest.TestCase):
             "resource-free-fallback", "grant-proof-bypass",
             "sod-same-controller",
         } <= ids, ids)
+        # A mutation whose anchor text drifted is a silent survivor
+        # in the gate; prove every original still occurs once.
+        for mutation in data["mutations"]:
+            text = (ROOT / mutation["file"]).read_text(
+                encoding="utf-8")
+            self.assertEqual(
+                text.count(mutation["original"]), 1,
+                f"mutation anchor drifted: {mutation['id']}")
 
     # R13 -- catastrophic patterns refused by the linear matcher (Q8).
     def test_r13_redos_pattern_refused(self) -> None:

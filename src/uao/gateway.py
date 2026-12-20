@@ -366,6 +366,14 @@ class ToolGateway:
         digest is stored/audited; the values themselves never are.
         Callers that can supply manifest/operation/handler/policy
         binding should: it is included whenever provided.
+
+        Self-audit 0.10.1: the preimage carries
+        ``arguments_digest`` (the digest of the real values),
+        not the values themselves, so the external verifier can
+        recompute this digest from the export alone and a forged
+        argument set cannot keep the human-signed action_digest.
+        Approvals minted against the pre-0.10.1 preimage fail
+        closed at consume time (digest mismatch), never silently.
         """
         payload: dict[str, Any] = {
             "actor": actor.id,
@@ -376,7 +384,7 @@ class ToolGateway:
             "component_version": component_version,
             "operation_id": operation_id,
             "resource": resource,
-            "arguments": arguments,
+            "arguments_digest": digest(arguments),
             "idempotency_key": idempotency_key,
         }
         if manifest_digest is not None:
@@ -389,6 +397,78 @@ class ToolGateway:
             payload["policy_version"] = policy_version
         return digest(payload)
 
+    @staticmethod
+    def _operation_definition(operation: Any) -> dict[str, Any]:
+        """Canonical plain operation terms bound into the digest.
+
+        Plain JSON shapes only (sorted lists, enum values), so
+        the external verifier recomputes the exact same
+        preimage from the exported intent binding.
+        """
+        if operation is None:
+            return {
+                "side_effect": None, "required_scopes": None,
+                "approval_required": None, "approval_mode": None,
+                "dual_approval_required": None,
+                "manifest_side_effect": None,
+                "resource_patterns": None, "data_classes": None,
+                "reversible": None, "idempotency_required": None,
+            }
+        return {
+            "side_effect": str(getattr(
+                operation.side_effect, "value",
+                operation.side_effect)),
+            "required_scopes": sorted(operation.required_scopes),
+            "approval_required": bool(operation.approval_required),
+            "approval_mode": operation.approval_mode,
+            "dual_approval_required": bool(
+                operation.dual_approval_required),
+            "manifest_side_effect": operation.manifest_side_effect,
+            "resource_patterns": list(operation.resource_patterns),
+            "data_classes": list(operation.data_classes),
+            "reversible": bool(operation.reversible),
+            "idempotency_required": bool(
+                operation.idempotency_required),
+        }
+
+    @staticmethod
+    def _handler_identity(handler: Any) -> str | None:
+        if handler is None:
+            return None
+        return (
+            f"{getattr(handler, '__module__', type(handler).__module__)}."
+            f"{getattr(handler, '__qualname__', type(handler).__qualname__)}"
+        )
+
+    def _action_binding(
+        self, *, actor: Identity, context: ContextPack,
+        component: Any, operation_id: str,
+    ) -> dict[str, Any]:
+        """Exportable action-digest preimage fields (0.10.1).
+
+        The external verifier recomputes the digest from these
+        plus actor/operation/resource/idempotency/arguments
+        digest; nothing secret is included.
+        """
+        operation = component.operation(operation_id) \
+            if component else None
+        handler = self.__handlers.get(
+            f"{component.id}:{operation_id}") if component else None
+        return {
+            "tenant_id": actor.tenant_id,
+            "deployment_id": actor.deployment_id,
+            "context_digest": context.context_digest,
+            "component_version": (
+                component.version if component else "unknown"),
+            "manifest_digest": (
+                component.manifest_digest if component else ""),
+            "operation_definition":
+                self._operation_definition(operation),
+            "handler_identity": self._handler_identity(handler),
+            "policy_version": getattr(
+                self.policy, "policy_version", "uao-policy-0.1"),
+        }
+
     def _enriched_action_digest(
         self, *, actor: Identity, context: ContextPack, component: Any,
         operation_id: str, resource: str, arguments: dict[str, Any],
@@ -396,12 +476,6 @@ class ToolGateway:
     ) -> str:
         operation = component.operation(operation_id) if component else None
         handler = self.__handlers.get(f"{component.id}:{operation_id}") if component else None
-        handler_identity = None
-        if handler is not None:
-            handler_identity = (
-                f"{getattr(handler, '__module__', type(handler).__module__)}."
-                f"{getattr(handler, '__qualname__', type(handler).__qualname__)}"
-            )
         return self.compute_action_digest(
             actor=actor, context=context,
             component_id=component.id if component else "unknown",
@@ -409,19 +483,8 @@ class ToolGateway:
             operation_id=operation_id, resource=resource,
             arguments=arguments, idempotency_key=idempotency_key,
             manifest_digest=component.manifest_digest if component else "",
-            operation_definition={
-                "side_effect": operation.side_effect if operation else None,
-                "required_scopes": operation.required_scopes if operation else None,
-                "approval_required": operation.approval_required if operation else None,
-                "approval_mode": operation.approval_mode if operation else None,
-                "dual_approval_required": operation.dual_approval_required if operation else None,
-                "manifest_side_effect": operation.manifest_side_effect if operation else None,
-                "resource_patterns": operation.resource_patterns if operation else None,
-                "data_classes": operation.data_classes if operation else None,
-                "reversible": operation.reversible if operation else None,
-                "idempotency_required": operation.idempotency_required if operation else None,
-            },
-            handler_identity=handler_identity,
+            operation_definition=self._operation_definition(operation),
+            handler_identity=self._handler_identity(handler),
             policy_version=getattr(self.policy, "policy_version", "uao-policy-0.1"),
         )
 
@@ -520,7 +583,18 @@ class ToolGateway:
                     "tool_call.denied", actor=actor.id,
                     subject=f"{component_id}:{operation_id}",
                     payload={"reasons": [
-                        "resource sent for a 'none' operation"]},
+                        "resource sent for a 'none' operation"],
+                        "operation": f"{component_id}:{operation_id}",
+                        "resource": resource,
+                        "idempotency_key": idempotency_key,
+                        "arguments_digest": digest(arguments),
+                        "context_id": context.id,
+                        "grant_id": reference or "",
+                        "actor_session_ref": session_id,
+                        "action_binding": self._action_binding(
+                            actor=actor, context=context,
+                            component=component,
+                            operation_id=operation_id),},
                 )
                 raise PolicyDenied(
                     f"resource {resource!r} refused: operation "
@@ -535,7 +609,18 @@ class ToolGateway:
                 self.audit.append(
                     "tool_call.denied", actor=actor.id,
                     subject=f"{component_id}:{operation_id}",
-                    payload={"reasons": [str(exc)]},
+                    payload={"reasons": [str(exc)],
+                        "operation": f"{component_id}:{operation_id}",
+                        "resource": resource,
+                        "idempotency_key": idempotency_key,
+                        "arguments_digest": digest(arguments),
+                        "context_id": context.id,
+                        "grant_id": reference or "",
+                        "actor_session_ref": session_id,
+                        "action_binding": self._action_binding(
+                            actor=actor, context=context,
+                            component=component,
+                            operation_id=operation_id),},
                 )
                 raise PolicyDenied(str(exc)) from None
             if resource is not None and derived is not None:
@@ -544,7 +629,18 @@ class ToolGateway:
                     self.audit.append(
                         "tool_call.denied", actor=actor.id,
                         subject=f"{component_id}:{operation_id}",
-                        payload={"reasons": ["resource does not match arguments"]},
+                        payload={"reasons": ["resource does not match arguments"],
+                        "operation": f"{component_id}:{operation_id}",
+                        "resource": resource,
+                        "idempotency_key": idempotency_key,
+                        "arguments_digest": digest(arguments),
+                        "context_id": context.id,
+                        "grant_id": reference or "",
+                        "actor_session_ref": session_id,
+                        "action_binding": self._action_binding(
+                            actor=actor, context=context,
+                            component=component,
+                            operation_id=operation_id),},
                     )
                     raise PolicyDenied("resource does not match arguments")
             resource = derived
@@ -559,7 +655,18 @@ class ToolGateway:
                 self.audit.append(
                     "tool_call.denied", actor=actor.id,
                     subject=f"{component_id}:{operation_id}",
-                    payload={"reasons": [f"input_schema: {e}" for e in errors]},
+                    payload={"reasons": [f"input_schema: {e}" for e in errors],
+                        "operation": f"{component_id}:{operation_id}",
+                        "resource": resource,
+                        "idempotency_key": idempotency_key,
+                        "arguments_digest": digest(arguments),
+                        "context_id": context.id,
+                        "grant_id": reference or "",
+                        "actor_session_ref": session_id,
+                        "action_binding": self._action_binding(
+                            actor=actor, context=context,
+                            component=component,
+                            operation_id=operation_id),},
                 )
                 raise PolicyDenied("arguments violate input_schema: " + "; ".join(errors))
         if operation_obj is not None and operation_obj.safety_envelope:
@@ -585,7 +692,7 @@ class ToolGateway:
         fingerprint = digest({
             "actor": actor.id, "component": component_id,
             "operation": operation_id, "resource": resource,
-            "arguments": arguments,
+            "arguments_digest": digest(arguments),
         })
         for other in self.attempts.values():
             if other.status == "unknown_outcome" and getattr(other, "action_fingerprint", "") == fingerprint:
@@ -728,6 +835,17 @@ class ToolGateway:
                     "reasons": list(decision.reasons),
                     "action_digest": action_digest,
                     "policy_decision_id": decision.id,
+                    "operation": operation_key,
+                    "resource": resource,
+                    "idempotency_key": idempotency_key,
+                    "arguments_digest": digest(arguments),
+                    "context_id": context.id,
+                    "grant_id": reference or "",
+                    "actor_session_ref": session_id,
+                    "action_binding": self._action_binding(
+                        actor=actor, context=context,
+                        component=component,
+                        operation_id=operation_id),
                 },
             )
             raise PolicyDenied("; ".join(decision.reasons))
@@ -737,7 +855,19 @@ class ToolGateway:
                 "tool_call.denied",
                 actor=actor.id,
                 subject=operation_key,
-                payload={"reasons": ["no registered handler"], "action_digest": action_digest},
+                payload={"reasons": ["no registered handler"],
+                    "action_digest": action_digest,
+                    "operation": operation_key,
+                    "resource": resource,
+                    "idempotency_key": idempotency_key,
+                    "arguments_digest": digest(arguments),
+                    "context_id": context.id,
+                    "grant_id": reference or "",
+                    "actor_session_ref": session_id,
+                    "action_binding": self._action_binding(
+                        actor=actor, context=context,
+                        component=component,
+                        operation_id=operation_id),},
             )
             raise PolicyDenied("no registered handler for operation")
         if decision.effect == "require_approval" and not approval_id:
@@ -745,7 +875,19 @@ class ToolGateway:
                 "tool_call.approval_required",
                 actor=actor.id,
                 subject=operation_key,
-                payload={"action_digest": action_digest, "policy_decision_id": decision.id},
+                payload={"action_digest": action_digest,
+                    "policy_decision_id": decision.id,
+                    "operation": operation_key,
+                    "resource": resource,
+                    "idempotency_key": idempotency_key,
+                    "arguments_digest": digest(arguments),
+                    "context_id": context.id,
+                    "grant_id": reference or "",
+                    "actor_session_ref": session_id,
+                    "action_binding": self._action_binding(
+                        actor=actor, context=context,
+                        component=component,
+                        operation_id=operation_id),},
             )
             raise ApprovalError("approval required for action_digest " + action_digest)
 
@@ -816,8 +958,19 @@ class ToolGateway:
                         "operation": operation_key,
                         "grant_id": attempt.grant_id,
                         "actor_session_ref": attempt.session_id,
+                        "context_id": context.id,
                         "plan_id": plan_id, "task_id": task_id,
+                        "task_phase": task_phase,
                         "budget_cost": budget_cost,
+                        # Self-audit 0.10.1: the exact action
+                        # preimage fields the external verifier
+                        # needs to recompute action_digest from
+                        # the export (arguments enter only as
+                        # their digest, bound in the attempt row).
+                        "action_binding": self._action_binding(
+                            actor=actor, context=context,
+                            component=component,
+                            operation_id=operation_id),
                         "attempt_terms_digest": digest({
                             "attempt_terms": {
                                 "id": attempt.id,

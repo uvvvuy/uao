@@ -99,6 +99,7 @@ from .models import (
     grant_terms_digest,
     context_pack_fields_digest, operation_manifest_fields,
     plan_approval_fields, plan_approval_fields_digest,
+    plan_definition_digest,
     resource_pattern_is_narrower, root_grant_fields,
     root_grant_fields_digest)
 from .verify_use import verify_use
@@ -151,6 +152,8 @@ AUTHORITY_EVENT_BACKING: dict[str, str] = {
 NON_AUTHORITY_EVENT_TYPES = frozenset({
     "actor_session.closed",
     "external.owner_key_delegation",
+    "external.orchestration.selection",
+    "external.orchestration.compensation",
     "orchestration.plan_saved",
     "orchestration.task_transition",
     "plan_approval.budget_refused",
@@ -357,8 +360,12 @@ def export_audit(state_path: str, out_path: str) -> dict[str, Any]:
             "plan_approval_id":
                 payload.get("plan_approval_id") or "",
             "parent_session_id":
-                payload.get("parent_session_id") or "",
+                payload.get("parent_actor_session_ref")
+                or payload.get("parent_session_id") or "",
             "proof_type": payload.get("proof_type") or "",
+            "bound_runtime_principal":
+                payload.get("bound_runtime_principal") or "",
+            "proof_digest": payload.get("proof_digest") or "",
             "issued_via": payload.get("issued_via") or "",
             "expires_at": payload.get("expires_at"),
             "opened_sequence": row.get("sequence"),
@@ -412,6 +419,22 @@ def export_audit(state_path: str, out_path: str) -> dict[str, Any]:
                 "resource_template":
                     operation.get("resource_template") or "",
                 "cost_units": cost,
+                # Self-audit 0.10.1: every security term the
+                # gateway binds into action_digest is exported
+                # and covered by the signed manifest digest.
+                "approval_mode":
+                    operation.get("approval_mode") or "",
+                "manifest_side_effect":
+                    operation.get("manifest_side_effect") or "",
+                "resource_patterns": list(
+                    operation.get("resource_patterns") or ()),
+                "data_classes": list(
+                    operation.get("data_classes") or ()),
+                "reversible": bool(operation.get("reversible")),
+                "idempotency_required": bool(
+                    operation.get("idempotency_required", True)),
+                "outcome_probe":
+                    operation.get("outcome_probe") or "",
             })
         component_digest = component_manifest_digest(
             str(record.get("id")), str(record.get("version")),
@@ -1053,6 +1076,7 @@ def verify_external(allowed_signers_path: str, export_path: str,
         except Exception:  # noqa: BLE001 - judged in main loop
             pass  # the artifact loop below names this failure
     seen_artifacts: set[tuple[str, str, str, str]] = set()
+    seen_envelope_nonces: dict[tuple[str, str, str], str] = {}
     for artifact in artifacts:
         checked += 1
         kind = str(artifact.get("kind") or "")
@@ -1137,6 +1161,37 @@ def verify_external(allowed_signers_path: str, export_path: str,
             failures.append(
                 f"authority artifact {kind} {subject_id}: "
                 "signer_id does not match the envelope signer")
+            artifact_status.setdefault(key, []).append("invalid")
+            continue
+        if kind not in _ARTIFACT_PURPOSES:
+            failures.append(
+                f"authority artifact {kind} {subject_id}: "
+                "unknown authority artifact kind (unbacked by "
+                "name)")
+            artifact_status.setdefault(key, []).append("invalid")
+            continue
+        nonce = str(envelope.get("nonce") or "")
+        if nonce:
+            nonce_key = (str(envelope.get("signer_id") or ""),
+                         str(envelope.get("purpose") or ""), nonce)
+            prior_subject = seen_envelope_nonces.get(nonce_key)
+            if prior_subject is not None and \
+                    prior_subject != subject_id:
+                failures.append(
+                    f"authority artifact {kind} {subject_id}: "
+                    "envelope nonce reused for another subject "
+                    "(single-use envelope)")
+                artifact_status.setdefault(key, []).append(
+                    "invalid")
+                continue
+            seen_envelope_nonces[nonce_key] = subject_id
+        issued_at = _parse_dt(envelope.get("issued_at"))
+        expires_at = _parse_dt(envelope.get("expires_at"))
+        if issued_at is not None and expires_at is not None \
+                and expires_at <= issued_at:
+            failures.append(
+                f"authority artifact {kind} {subject_id}: "
+                "envelope expires_at not after issued_at")
             artifact_status.setdefault(key, []).append("invalid")
             continue
         algorithm = envelope.get("algorithm")
@@ -1372,11 +1427,13 @@ def verify_external(allowed_signers_path: str, export_path: str,
         subject = str(event.get("subject") or "")
         issued_via = str(payload.get("issued_via") or "")
         if event_type not in AUTHORITY_EVENT_BACKING:
-            if event_type not in NON_AUTHORITY_EVENT_TYPES \
-                    and not event_type.startswith("external."):
+            if event_type not in NON_AUTHORITY_EVENT_TYPES:
+                # Self-audit 0.10.1: external.* is an allowlist,
+                # never a blanket skip.
                 record("unbacked", event,
                        "event type has no backing row in "
-                       "AUTHORITY_EVENT_BACKING")
+                       "AUTHORITY_EVENT_BACKING (unknown "
+                       "external/event type is unbacked by name)")
             continue
         backing_kind = AUTHORITY_EVENT_BACKING[event_type]
         if backing_kind == "simulated_unbacked":
@@ -1527,7 +1584,9 @@ def verify_external(allowed_signers_path: str, export_path: str,
                             "actor session is not covered by "
                             f"{via} (actor/context/grant)")
             elif proof_type == "parent_session":
-                parent_id = str(payload.get("parent_session_id") or "")
+                parent_id = str(
+                    payload.get("parent_actor_session_ref")
+                    or payload.get("parent_session_id") or "")
                 status = session_status.get(parent_id, "unbacked")
                 reason = f"parent session {parent_id} not backed"
                 if status == "unbacked":
@@ -1843,7 +1902,8 @@ def verify_external(allowed_signers_path: str, export_path: str,
         "actor_session": {
             "row", "id", "actor_id", "grant_id", "context_id",
             "plan_id", "plan_approval_id", "parent_session_id",
-            "proof_type", "issued_via", "expires_at",
+            "proof_type", "bound_runtime_principal",
+            "proof_digest", "issued_via", "expires_at",
             "opened_sequence", "closed_sequence"},
         "attempt": {
             "row", "id", "actor", "operation_key", "resource",
@@ -1857,7 +1917,10 @@ def verify_external(allowed_signers_path: str, export_path: str,
             "row", "component_id", "operation_id", "version",
             "effect_class", "side_effect", "approval_required",
             "dual_control", "required_scopes",
-            "resource_template", "cost_units",
+            "resource_template", "cost_units", "approval_mode",
+            "manifest_side_effect", "resource_patterns",
+            "data_classes", "reversible",
+            "idempotency_required", "outcome_probe",
             "component_manifest_digest", "backing"},
         "approval": {
             "row", "id", "action_digest", "requested_by",
@@ -1963,6 +2026,576 @@ def verify_external(allowed_signers_path: str, export_path: str,
                 + "; ".join(sorted(set(problems))))
             unbacked += 1
 
+    # -- 5a. self-audit 0.10.1: bidirectional row/event ------
+    # Every live row needs its issuance event and every
+    # issuance event its row; exact-duplicate events, unknown
+    # row shapes, forged bindings/plans/sessions/transitions
+    # are named failures.  No row kind is skipped.
+    def _fail5a(message: str) -> None:
+        nonlocal unbacked
+        unbacked += 1
+        failures.append(message)
+
+    _ALL_ROW_SCHEMAS = {
+        "principal": {"row", "id", "kind", "key_alg",
+                      "public_key", "roles", "status", "trust",
+                      "enrollment_root", "founding_via"},
+        "plan_approval": {"row", "plan_approval_id", "plan_id",
+                          "context_id", "grant_id", "status",
+                          "document"},
+        "grant": {"row", "id", "issuer", "subject",
+                  "operations", "resources", "scopes",
+                  "expires_at", "issued_at", "max_calls",
+                  "budget_units", "depth_remaining",
+                  "tenant_id", "deployment_id",
+                  "context_pack_id", "parent_grant_id",
+                  "plan_bound", "plan_approval_bound",
+                  "parent_terms_digest", "status"},
+        "context": {"row", "id", "goal", "allowed_operations",
+                    "allowed_resources", "policy_profile",
+                    "risk_level", "tenant_id", "deployment_id",
+                    "version", "expires_at",
+                    "success_criteria", "context_digest",
+                    "created_by", "trust"},
+        "actor_binding": {"row", "id", "actor_id",
+                          "bound_runtime_principal", "kind",
+                          "org_id", "tenant_id",
+                          "deployment_id", "created_by",
+                          "expires_at",
+                          "human_binding_max_hours"},
+        "reconciliation_case": {"row", "id", "attempt_id",
+                                "status", "owner",
+                                "evidence_refs", "resolution",
+                                "opened_at", "due_at",
+                                "resolved_at"},
+        "plan": {"row", "id", "goal", "tasks", "max_parallel",
+                 "max_calls", "max_cost_units", "max_seconds",
+                 "status", "calls_used", "cost_used",
+                 "root_grant_id", "cancel_requested",
+                 "feedback", "created_at", "started_at_epoch"},
+    }
+    for kind, table in (("principal", principals),
+                        ("plan_approval", plan_approvals),
+                        ("grant", grants),
+                        ("context", contexts),
+                        ("actor_binding", bindings),
+                        ("reconciliation_case", cases),
+                        ("plan", plans)):
+        for row_id, row in sorted(table.items()):
+            if set(row) != _ALL_ROW_SCHEMAS[kind]:
+                _fail5a(
+                    f"{kind} row {row_id}: fields "
+                    f"{sorted(set(row) ^ _ALL_ROW_SCHEMAS[kind])} "
+                    "do not match the export schema")
+    if len(bootstrap_documents) > 1:
+        _fail5a(
+            "duplicate bootstrap_document row: exactly one "
+            "bootstrap document may be exported (single-use "
+            "bootstrap)")
+    for doc_row in bootstrap_documents:
+        if set(doc_row) != {"row", "document"}:
+            _fail5a("bootstrap_document row fields do not "
+                    "match the export schema")
+
+    # Exact-duplicate events (same type/actor/subject/payload/
+    # occurred_at) are replayed history, not re-registration:
+    # a legitimate re-registration carries a new envelope or
+    # time.  Handler registrations are exempt only where the
+    # same operation legitimately re-registers identically at
+    # a later sequence with a distinct occurred_at -- the
+    # duplicate key includes occurred_at, so that passes.
+    seen_event_shapes: dict[str, int] = {}
+    for event in events:
+        shape = digest({
+            "event_type": event.get("event_type"),
+            "actor": event.get("actor"),
+            "subject": event.get("subject"),
+            "payload": event.get("payload"),
+            "occurred_at": event.get("occurred_at")})
+        if shape in seen_event_shapes:
+            _fail5a(
+                f"duplicate event {event.get('event_type')} "
+                f"sequence {event.get('sequence')} subject "
+                f"{event.get('subject')}: exact duplicate of "
+                f"sequence {seen_event_shapes[shape]} "
+                "(single-use issuance event replayed)")
+        else:
+            seen_event_shapes[shape] = int(
+                event.get("sequence") or 0)
+
+    events_by_type: dict[str, list[dict[str, Any]]] = {}
+    for event in events:
+        events_by_type.setdefault(
+            str(event.get("event_type") or ""), []).append(event)
+
+    def _subjects(event_type: str) -> list[str]:
+        return [str(e.get("subject") or "")
+                for e in events_by_type.get(event_type, [])]
+
+    def _payload_of(event: dict[str, Any]) -> dict[str, Any]:
+        payload = event.get("payload")
+        return payload if isinstance(payload, dict) else {}
+
+    # Issuance uniqueness per subject (re-registration with a
+    # fresh envelope/time is a new act for contexts and
+    # principals; grants/sessions/documents/plans issue once).
+    for event_type in ("grant.issued", "grant.child_issued",
+                       "actor_session.opened",
+                       "plan_approval.registered",
+                       "principal.enrolled_first_admin",
+                       "principal.founding_admin_joined"):
+        subjects = _subjects(event_type)
+        for subject in sorted(set(subjects)):
+            if subjects.count(subject) > 1:
+                _fail5a(
+                    f"duplicate {event_type} event for "
+                    f"{subject}: single-use issuance")
+
+    # Row -> event and event -> row, per kind.
+    grant_event_subjects = set(_subjects("grant.issued")) | set(
+        _subjects("grant.child_issued")) | set(
+        _subjects("grant.wildcard_issued"))
+    for grant_id in sorted(grants):
+        if grant_id not in grant_event_subjects:
+            _fail5a(
+                f"grant row {grant_id}: no grant.issued/"
+                "grant.child_issued event in the chain "
+                "(deleted issuance event)")
+    for subject in sorted(grant_event_subjects):
+        if subject not in grants:
+            _fail5a(
+                f"grant issuance event subject {subject}: no "
+                "grant row in the export")
+    context_event_subjects = set(_subjects("context.registered"))
+    for context_id, row in sorted(contexts.items()):
+        if context_id not in context_event_subjects:
+            _fail5a(
+                f"context row {context_id}: no "
+                "context.registered event in the chain "
+                "(deleted registration event)")
+        if str(row.get("trust") or "") not in ("enrolled",):
+            _fail5a(
+                f"context row {context_id}: trust "
+                f"{row.get('trust')!r} is not enrolled "
+                "(simulated context cannot back use)")
+    for event in events_by_type.get("context.registered", []):
+        subject = str(event.get("subject") or "")
+        row = contexts.get(subject)
+        if row is None:
+            _fail5a(
+                f"context.registered event subject {subject}: "
+                "no context row in the export")
+            continue
+        payload = _payload_of(event)
+        if payload.get("allowed_operations") is not None and \
+                sorted(_str_list(
+                    payload.get("allowed_operations")) or []) \
+                != sorted(_str_list(
+                    row.get("allowed_operations")) or []):
+            _fail5a(
+                f"context.registered event {subject}: "
+                "allowed_operations do not match the context "
+                "row")
+        if payload.get("context_digest") not in (
+                None, row.get("context_digest")):
+            _fail5a(
+                f"context.registered event {subject}: "
+                "context_digest does not match the context row")
+    for approval_id in sorted(plan_approvals):
+        if approval_id not in _subjects(
+                "plan_approval.registered"):
+            _fail5a(
+                f"plan_approval row {approval_id}: no "
+                "plan_approval.registered event in the chain "
+                "(deleted registration event)")
+    for event in events_by_type.get(
+            "plan_approval.registered", []):
+        subject = str(event.get("subject") or "")
+        row = plan_approvals.get(subject)
+        if row is None:
+            _fail5a(
+                f"plan_approval.registered event subject "
+                f"{subject}: no plan_approval row")
+            continue
+        payload = _payload_of(event)
+        document = row.get("document") or {}
+        for field, expected in (
+                ("plan_id", document.get("plan_id")),
+                ("context_id", document.get("context_id")),
+                ("grant_id", row.get("grant_id")),
+                ("plan_definition_digest",
+                 document.get("plan_definition_digest")),
+                ("plan_approval_digest",
+                 document.get("plan_approval_digest"))):
+            if payload.get(field) not in (None, expected):
+                _fail5a(
+                    f"plan_approval.registered event "
+                    f"{subject}: {field} does not match the "
+                    "signed document")
+    plan_saved_subjects = set(_subjects("orchestration.plan_saved"))
+    for plan_id, row in sorted(plans.items()):
+        if plan_id not in plan_saved_subjects:
+            _fail5a(
+                f"plan row {plan_id}: no "
+                "orchestration.plan_saved event in the chain "
+                "(deleted plan_saved event)")
+        # The plan definition the owner signed is the plan
+        # definition exported (S9).
+        for approval_id, approval_row in sorted(
+                valid_approvals.items()):
+            document = approval_row.get("document") or {}
+            if str(document.get("plan_id") or "") != plan_id:
+                continue
+            try:
+                recomputed = plan_definition_digest(row)
+            except Exception:  # noqa: BLE001 - malformed row
+                recomputed = None
+            if recomputed != document.get(
+                    "plan_definition_digest"):
+                _fail5a(
+                    f"plan row {plan_id}: plan_definition_digest "
+                    f"does not recompute against signed "
+                    f"document {approval_id} (forged plan "
+                    "definition)")
+        if str(row.get("status") or "") not in (
+                "pending", "running", "succeeded", "failed",
+                "cancelled", "compensated", "blocked_unknown",
+                "waiting_human", "waiting_approval", "paused",
+                "waiting",
+                "completed"):
+            _fail5a(
+                f"plan row {plan_id}: status "
+                f"{row.get('status')!r} unknown")
+    for subject in sorted(plan_saved_subjects):
+        if subject not in plans:
+            _fail5a(
+                f"orchestration.plan_saved event subject "
+                f"{subject}: no plan row in the export")
+    for event in events_by_type.get(
+            "orchestration.task_transition", []):
+        payload = _payload_of(event)
+        plan_id = str(payload.get("plan_id")
+                      or event.get("subject") or "")
+        task_id = str(payload.get("task_id") or "")
+        plan = plans.get(plan_id)
+        task_ids = {str(t.get("id")) for t in
+                    (plan or {}).get("tasks") or []
+                    if isinstance(t, dict)}
+        if plan is None or (task_id and task_id not in task_ids):
+            _fail5a(
+                f"orchestration.task_transition sequence "
+                f"{event.get('sequence')}: plan {plan_id} / "
+                f"task {task_id} not in the export (fake "
+                "task_transition)")
+            continue
+        attempt_id = str(payload.get("attempt_id") or "")
+        if attempt_id and attempt_id not in attempts:
+            _fail5a(
+                f"orchestration.task_transition sequence "
+                f"{event.get('sequence')}: attempt "
+                f"{attempt_id} not in the export (fake "
+                "task_transition)")
+        status = str(payload.get("status")
+                     or payload.get("to_status") or "")
+        if status in ("succeeded", "compensated") and \
+                not attempt_id:
+            _fail5a(
+                f"orchestration.task_transition sequence "
+                f"{event.get('sequence')}: {status} claimed "
+                "with no attempt evidence")
+    # Principal issuance/rotation/attestation correspondence.
+    for event in events_by_type.get(
+            "principal.rotation_attested", []):
+        subject = str(event.get("subject") or "")
+        payload = _payload_of(event)
+        row = principals.get(subject)
+        if row is None or payload.get("public_key") not in (
+                None, row.get("public_key")):
+            _fail5a(
+                f"principal.rotation_attested event {subject}: "
+                "no principal row carrying the attested key "
+                "(deleted rotation attestation counterpart)")
+    rotated_subjects = set(_subjects(
+        "principal.rotated_to_ed25519"))
+    attested_subjects = set(_subjects(
+        "principal.rotation_attested"))
+    for subject in sorted(rotated_subjects):
+        if subject not in attested_subjects:
+            _fail5a(
+                f"principal {subject}: rotated_to_ed25519 "
+                "with no rotation_attested event in the chain "
+                "(deleted rotation attestation event)")
+    for subject in sorted(attested_subjects):
+        if subject not in rotated_subjects:
+            _fail5a(
+                f"principal {subject}: rotation_attested "
+                "with no rotated_to_ed25519 event")
+    enrollment_subjects = set(_subjects("principal.enrolled")) | \
+        set(_subjects("principal.enrolled_first_admin")) | set(
+            _subjects("principal.founding_admin_joined")) | set(
+                _subjects("principal.enrolled_simulated_wrapper"))
+    for principal_id in sorted(principals):
+        if principal_id not in enrollment_subjects:
+            _fail5a(
+                f"principal row {principal_id}: no enrollment "
+                "event in the chain (deleted enrollment "
+                "event)")
+    # Actor binding rows: full field/event/artifact agreement.
+    binding_created: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if str(event.get("event_type") or "") in (
+                "actor.bound", "actor_binding.created",
+                "actor_binding.human_consented"):
+            payload = _payload_of(event)
+            binding_created[
+                f"{event.get('subject')}|"
+                f"{payload.get('bound_runtime_principal')}"] = event
+    binding_revoked = {
+        f"{event.get('subject')}|"
+        f"{_payload_of(event).get('bound_runtime_principal')}"
+        for event in events_by_type.get(
+            "actor_binding.revoked", [])}
+    _HUMAN_KINDS = {"human", "user"}
+    _MACHINE_KINDS = {"agent", "system", "company", "team"}
+    for binding_id, row in sorted(bindings.items()):
+        problems: list[str] = []
+        actor_id = str(row.get("actor_id") or "")
+        bound = str(row.get("bound_runtime_principal") or "")
+        if binding_id != f"{actor_id}|{bound}":
+            problems.append("id is not actor|bound_runtime")
+        kind = str(row.get("kind") or "")
+        if kind not in _HUMAN_KINDS | _MACHINE_KINDS:
+            problems.append(f"kind {kind!r} unknown")
+        event = binding_created.get(binding_id)
+        if event is None:
+            problems.append("no actor_binding.created event")
+        else:
+            payload = _payload_of(event)
+            if str(payload.get("kind") or "") != kind:
+                problems.append("kind != binding event kind")
+            if str(payload.get("org_id") or "") != str(
+                    row.get("org_id") or ""):
+                problems.append("org_id != binding event")
+            if _parse_dt(payload.get("expires_at")) != \
+                    _parse_dt(row.get("expires_at")):
+                problems.append("expires_at != binding event")
+            if payload.get("human_binding_max_hours") != row.get(
+                    "human_binding_max_hours"):
+                problems.append(
+                    "human_binding_max_hours != binding event")
+            if str(event.get("actor") or "") != str(
+                    row.get("created_by") or ""):
+                problems.append("created_by != binding event "
+                                "actor")
+        bound_row = principals.get(bound)
+        if bound_row is None:
+            problems.append(
+                f"bound runtime principal {bound} missing")
+        elif "runtime" not in (_str_list(
+                bound_row.get("roles")) or []):
+            problems.append(
+                f"bound runtime principal {bound} has no "
+                "runtime role")
+        actor_row = principals.get(actor_id)
+        if actor_row is not None and str(
+                actor_row.get("kind") or "") != kind:
+            problems.append("kind != actor principal kind")
+        expires = _parse_dt(row.get("expires_at"))
+        if kind in _HUMAN_KINDS and expires is None:
+            problems.append(
+                "human binding without expiry (human bindings "
+                "are time-boxed)")
+        max_hours = row.get("human_binding_max_hours")
+        if max_hours is not None and (
+                not isinstance(max_hours, (int, float))
+                or isinstance(max_hours, bool)
+                or not 0 < float(max_hours) <= 720):
+            problems.append(
+                "human_binding_max_hours outside (0, 720]")
+        # Artifact payload binds the row terms.
+        for artifact in artifacts:
+            if artifact.get("kind") != "actor_binding" or str(
+                    artifact.get("subject_id")) != binding_id:
+                continue
+            envelope = artifact.get("envelope")
+            if not isinstance(envelope, dict):
+                continue
+            payload = envelope.get("payload") or {}
+            signer = str(envelope.get("signer_id") or "")
+            if kind in _HUMAN_KINDS and signer != actor_id:
+                problems.append(
+                    "human binding signer is not the human "
+                    "themselves")
+            if kind in _MACHINE_KINDS:
+                signer_row = principals.get(signer) or {}
+                if str(signer_row.get("kind") or "") not in \
+                        _HUMAN_KINDS or "owner" not in (
+                        _str_list(signer_row.get("roles"))
+                        or []):
+                    problems.append(
+                        "machine binding signer is not a human "
+                        "owner")
+            for field in ("actor_id", "bound_runtime_principal",
+                          "kind", "org_id", "tenant_id",
+                          "deployment_id"):
+                if field in payload and str(
+                        payload.get(field) or "") != str(
+                        row.get(field) or ""):
+                    problems.append(
+                        f"{field} != signed binding envelope")
+            if "expires_at" in payload and _parse_dt(
+                    payload.get("expires_at")) != expires:
+                problems.append(
+                    "expires_at != signed binding envelope")
+            if "human_binding_max_hours" in payload and \
+                    payload.get("human_binding_max_hours") != \
+                    max_hours:
+                problems.append(
+                    "human_binding_max_hours != signed "
+                    "binding envelope")
+        if problems:
+            _fail5a(
+                f"unbacked authority actor_binding row "
+                f"{binding_id}: " + "; ".join(sorted(
+                    set(problems))))
+    for binding_id in sorted(binding_created):
+        if binding_id not in bindings and \
+                binding_id not in binding_revoked:
+            _fail5a(
+                f"actor_binding.created event {binding_id}: "
+                "no actor_binding row and no revocation "
+                "(deleted actor_binding row)")
+    # Sessions: TTL, document session cap, parent derivation.
+    sessions_by_document: dict[str, int] = {}
+    opened_events = {
+        str(e.get("subject") or ""): e
+        for e in events_by_type.get("actor_session.opened", [])}
+    for session_id, row in sorted(sessions.items()):
+        event = opened_events.get(session_id)
+        if event is None:
+            continue  # named in the session backing pass
+        occurred = _parse_dt(event.get("occurred_at"))
+        expires = _parse_dt(row.get("expires_at"))
+        if occurred is None or expires is None or \
+                expires <= occurred or (
+                    expires - occurred).total_seconds() > 3600:
+            _fail5a(
+                f"actor_session row {session_id}: expiry "
+                "outside kernel session TTL (max 3600s; "
+                "forged session expiry)")
+        proof_type = str(row.get("proof_type") or "")
+        if proof_type not in ("plan_approval", "parent_session",
+                              "human_envelope",
+                              "owner_plan_envelope", "simulated"):
+            _fail5a(
+                f"actor_session row {session_id}: proof_type "
+                f"{proof_type!r} unknown")
+        if proof_type == "plan_approval":
+            approval_id = str(row.get("plan_approval_id") or "")
+            sessions_by_document[approval_id] = \
+                sessions_by_document.get(approval_id, 0) + 1
+            approval_row = valid_approvals.get(approval_id)
+            if approval_row is not None:
+                document = approval_row.get("document") or {}
+                doc_expiry = _parse_dt(document.get("expires_at"))
+                if expires is not None and doc_expiry is not None \
+                        and expires > doc_expiry:
+                    _fail5a(
+                        f"actor_session row {session_id}: "
+                        "expiry beyond plan approval document")
+                if str(row.get("proof_digest") or "") != str(
+                        document.get("plan_approval_digest")
+                        or ""):
+                    _fail5a(
+                        f"actor_session row {session_id}: "
+                        "proof_digest != plan approval digest")
+        if proof_type == "parent_session":
+            parent_id = str(row.get("parent_session_id") or "")
+            parent = sessions.get(parent_id)
+            if parent is None:
+                _fail5a(
+                    f"actor_session row {session_id}: parent "
+                    f"session {parent_id} missing (derived "
+                    "session without parent)")
+            else:
+                if str(parent.get("actor_id") or "") != str(
+                        row.get("actor_id") or "") or str(
+                        parent.get("context_id") or "") != str(
+                        row.get("context_id") or "") or str(
+                        parent.get(
+                            "bound_runtime_principal") or "") \
+                        != str(row.get(
+                            "bound_runtime_principal") or ""):
+                    _fail5a(
+                        f"actor_session row {session_id}: "
+                        "derived session changes actor/context/"
+                        "bound runtime from parent")
+                parent_expiry = _parse_dt(parent.get("expires_at"))
+                if expires is not None and \
+                        parent_expiry is not None and \
+                        expires > parent_expiry:
+                    _fail5a(
+                        f"actor_session row {session_id}: "
+                        "expiry beyond parent session")
+                # Grant must descend from the parent grant.
+                chain, seen, current = [], set(), str(
+                    row.get("grant_id") or "")
+                while current and current not in seen:
+                    seen.add(current)
+                    chain.append(current)
+                    current = str((grants.get(current) or {})
+                                  .get("parent_grant_id") or "")
+                if str(parent.get("grant_id") or "") not in chain:
+                    _fail5a(
+                        f"actor_session row {session_id}: "
+                        "grant does not descend from parent "
+                        "session grant")
+    for approval_id, count in sorted(sessions_by_document.items()):
+        approval_row = valid_approvals.get(approval_id)
+        if approval_row is None:
+            continue
+        document = approval_row.get("document") or {}
+        max_sessions = document.get("max_sessions")
+        if isinstance(max_sessions, int) and count > max_sessions:
+            _fail5a(
+                f"plan_approval {approval_id}: {count} "
+                f"sessions exceed signed max_sessions "
+                f"{max_sessions} (single-use session budget)")
+    # External notes: allowlisted shapes only.
+    for event in events:
+        event_type = str(event.get("event_type") or "")
+        if not event_type.startswith("external."):
+            continue
+        payload = _payload_of(event)
+        if event_type == "external.owner_key_delegation":
+            if not str(payload.get("principal_id")
+                       or event.get("subject") or ""):
+                _fail5a(
+                    "external.owner_key_delegation sequence "
+                    f"{event.get('sequence')}: no principal")
+        elif event_type in (
+                "external.orchestration.selection",
+                "external.orchestration.compensation"):
+            plan_id = str(payload.get("plan_id")
+                          or event.get("subject") or "")
+            if plan_id and plan_id not in plans:
+                _fail5a(
+                    f"{event_type} sequence "
+                    f"{event.get('sequence')}: plan {plan_id} "
+                    "not in the export")
+    # Refusal/migration events need their subject.
+    for event_type in ("plan_approval.budget_refused",
+                       "plan_approval.refused_expired",
+                       "plan_approval.session_bound_refused"):
+        for event in events_by_type.get(event_type, []):
+            subject = str(event.get("subject") or "")
+            if subject and subject not in plan_approvals:
+                _fail5a(
+                    f"{event_type} sequence "
+                    f"{event.get('sequence')}: plan approval "
+                    f"{subject} not in the export (fake "
+                    "refusal event)")
+
     # -- 5b. operation manifests + I-USE (directive 7) -----------
     # A manifest is backed only by a signature the kernel
     # cannot mint: the inbox approver's Ed25519 envelope over
@@ -1986,6 +2619,7 @@ def verify_external(allowed_signers_path: str, export_path: str,
         manifests[operation_key] = row
     bootstrap_manifests: dict[str, str] = {}
     bootstrap_signers: set[str] = set()
+    bootstrap_roles: dict[str, str] = {}
     for doc_row in bootstrap_documents:
         document = doc_row.get("document")
         if not isinstance(document, dict):
@@ -2002,6 +2636,12 @@ def verify_external(allowed_signers_path: str, export_path: str,
                     "bootstrap signature by "
                     f"{envelope.get('signer_id')}: HMAC human "
                     "artifact")
+                # Declared-HMAC bootstrap role: named above,
+                # never ok, but it does fill its role for the
+                # owner+approver shape check.
+                bootstrap_roles[str(
+                    envelope.get("signer_id") or "")] = str(
+                    envelope.get("role") or "")
                 continue
             signer_id = str(envelope.get("signer_id") or "")
             public_key = signers.get(signer_id)
@@ -2029,6 +2669,8 @@ def verify_external(allowed_signers_path: str, export_path: str,
                     "not match the document payload")
                 continue
             bootstrap_signers.add(signer)
+            bootstrap_roles[signer] = str(
+                envelope.get("role") or "")
             for component_id, manifest_digest in (
                     payload.get("manifests") or {}).items():
                 bootstrap_manifests[str(component_id)] = str(
@@ -2130,6 +2772,20 @@ def verify_external(allowed_signers_path: str, export_path: str,
                 f"unbacked operation_manifest {component_id}: "
                 f"{reason}")
             unbacked += 1
+    # Self-audit 0.10.1: deleting an unused component's
+    # manifest rows (and its handler events) exercises no
+    # authority and is a named escape beside the handler
+    # deletion in S15; re-adding forged rows fails the signed
+    # bootstrap digest, and deleting a used component's rows
+    # fails per intent.  See docs/SELF_AUDIT_010.md.
+    if bootstrap_documents and bootstrap_roles and not (
+            "owner" in bootstrap_roles.values()
+            and "approver" in bootstrap_roles.values()
+            and len(bootstrap_roles) >= 2):
+        failures.append(
+            "bootstrap document lacks distinct owner+approver "
+            "signatures")
+        unbacked += 1
     manifest_unbacked_components = sorted(
         component_id
         for (component_id, _version), rows_for in by_component.items()
@@ -2167,8 +2823,13 @@ def verify_external(allowed_signers_path: str, export_path: str,
                     ("plan_approval_id",
                      payload.get("plan_approval_id") or ""),
                     ("parent_session_id",
-                     payload.get("parent_session_id") or ""),
+                     payload.get("parent_actor_session_ref")
+                     or payload.get("parent_session_id") or ""),
                     ("proof_type", payload.get("proof_type") or ""),
+                    ("bound_runtime_principal",
+                     payload.get("bound_runtime_principal") or ""),
+                    ("proof_digest",
+                     payload.get("proof_digest") or ""),
                     ("issued_via", payload.get("issued_via") or ""),
                     ("expires_at", payload.get("expires_at")),
                     ("opened_sequence", opened[0].get("sequence")),
@@ -2195,7 +2856,9 @@ def verify_external(allowed_signers_path: str, export_path: str,
         approvals=approvals,
         approval_backing=approval_backing_map,
         manifests=manifests, manifest_backing=manifest_backing,
-        plans=plans, plan_approvals=valid_approvals)
+        plans=plans, plan_approvals=valid_approvals,
+        contexts=contexts, bindings=bindings,
+        reconciliation_cases=cases)
     failures.extend(use_failures)
     unbacked += use_unbacked
 

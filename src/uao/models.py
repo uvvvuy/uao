@@ -209,6 +209,14 @@ def operation_manifest_fields(row: Any) -> dict[str, Any]:
         "required_scopes": sorted(get("required_scopes") or ()),
         "resource_template": get("resource_template") or "",
         "cost_units": get("cost_units", 1),
+        "approval_mode": get("approval_mode") or "",
+        "manifest_side_effect": get("manifest_side_effect") or "",
+        "resource_patterns": list(get("resource_patterns") or ()),
+        "data_classes": list(get("data_classes") or ()),
+        "reversible": bool(get("reversible")),
+        "idempotency_required": bool(
+            get("idempotency_required", True)),
+        "outcome_probe": get("outcome_probe") or "",
     }
 
 
