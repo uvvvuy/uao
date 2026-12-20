@@ -147,6 +147,13 @@ class Kernel:
     def rotate_principal_to_ed25519(
             self, *, envelope: dict[str, Any], principal_id: str,
             public_key: str) -> PrincipalRecord:
+        # Directive 7 P4: the rotation names every HMAC
+        # artifact it supersedes, by envelope digest; the
+        # human then attests that list signed by the NEW
+        # key (attest_rotation), so superseded is temporal
+        # and covered, never inferred from a later key.
+        superseded = self.superseded_artifact_digests(
+            principal_id)
         record = self.principals.rotate_to_ed25519(
             envelope=envelope, principal_id=principal_id,
             public_key=public_key)
@@ -154,8 +161,57 @@ class Kernel:
             "principal.rotated_to_ed25519", actor=principal_id,
             subject=principal_id,
             payload={"key_alg": record.key_alg,
-                     "public_key": record.public_key})
+                     "public_key": record.public_key,
+                     "superseded_artifacts": superseded})
         return record
+
+    def superseded_artifact_digests(
+            self, principal_id: str) -> list[str]:
+        """P4: HMAC artifacts a rotation of this human covers."""
+        if self.store is None:
+            return []
+        from ..canonical import digest as _digest
+        return sorted(
+            _digest(artifact.get("envelope") or {})
+            for artifact in self.store.load_authority_artifacts()
+            if (artifact.get("envelope") or {}).get("signer_id")
+            == principal_id
+            and (artifact.get("envelope") or {}).get("algorithm")
+            == "HMAC-SHA256"
+            and artifact.get("kind") in {
+                "actor_binding", "principal_enrollment",
+                "founding_admin_join"})
+
+    def attest_rotation(self, *, envelope: dict[str, Any],
+                        principal_id: str) -> dict[str, Any]:
+        """P4: new-key signature over the superseded list."""
+        signer, payload = self.principals.verify(
+            envelope, purpose="identity_rotate_attest")
+        if signer.id != principal_id:
+            raise IdentityError(
+                "rotation attestation must be the human's own")
+        if payload.get("principal_id") != principal_id:
+            raise IdentityError(
+                "rotation attestation binds another principal")
+        record = self.principals.records.get(principal_id)
+        if record is None or record.key_alg == "HMAC-SHA256" \
+                or payload.get("public_key") != record.public_key:
+            raise IdentityError(
+                "rotation attestation does not bind the new key")
+        listed = payload.get("superseded_artifacts")
+        if not isinstance(listed, list) or any(
+                not isinstance(item, str) for item in listed):
+            raise IdentityError(
+                "superseded_artifacts must be a list of digests")
+        self._record_artifact(
+            "rotation_attestation", principal_id, envelope)
+        self.audit.append(
+            "principal.rotation_attested", actor=principal_id,
+            subject=principal_id,
+            payload={"public_key": record.public_key,
+                     "superseded_artifacts": sorted(listed)})
+        return {"principal": principal_id,
+                "superseded_artifacts": sorted(listed)}
 
     def join_founding_admin(self, *, envelope: dict[str, Any],
                             principal_id: str, kind: str,

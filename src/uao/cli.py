@@ -452,6 +452,10 @@ def main(argv: list[str] | None = None) -> int:
                                  help="مفتاح HMAC الحالي للإنسان")
     identity_rotate.add_argument("--kind", default="human",
                                  choices=("human", "user"))
+    identity_rotate.add_argument(
+        "--ssh-key-file",
+        help="المفتاح الخاص الجديد لتوقيع قائمة الاستبدال "
+             "(P4)؛ بدونه تبقى العناصر القديمة غير مستبدلة")
     audit_cmd = sub.add_parser(
         "audit", help="تصدير التدقيق والتحقق الخارجي")
     audit_sub = audit_cmd.add_subparsers(
@@ -1120,6 +1124,31 @@ def main(argv: list[str] | None = None) -> int:
                         "envelope": envelope,
                         "principal_id": args.principal_id,
                         "public_key": public_key})
+                if args.ssh_key_file:
+                    # The rotation just landed; sign with the
+                    # new backend explicitly (the registry row
+                    # may not be visible to a second reader
+                    # while this kernel owns the state).
+                    from .human_signer import ED25519_ALG, sign
+                    attest_envelope = sign(
+                        "identity_rotate_attest",
+                        {"principal_id": args.principal_id,
+                         "public_key": public_key,
+                         "superseded_artifacts": record.get(
+                             "superseded_artifacts") or []},
+                        signer=Identity(id=args.principal_id,
+                                        kind=args.kind),
+                        key_file=args.ssh_key_file,
+                        registered_alg=ED25519_ALG)
+                    # Transport as cli:local: the rotated
+                    # human's old HMAC transport key no longer
+                    # speaks for them; the envelope is authority.
+                    kernel_process.close()
+                    kernel_process = _kernel_for(args.state, "bare")
+                    record = {**record, **kernel_process.client.call(
+                        "identity_rotate_attest", {
+                            "envelope": attest_envelope,
+                            "principal_id": args.principal_id})}
             finally:
                 kernel_process.close()
             _print({
@@ -1764,7 +1793,12 @@ def main(argv: list[str] | None = None) -> int:
                 envelope = _human_envelope(
                     args.state, actor, args.key_file, "approval",
                     {"approval_id": args.approval_id,
-                     "action_digest": approval["action_digest"]})
+                     "action_digest": approval["action_digest"],
+                     "summary": approval.get("summary"),
+                     "requested_by": approval.get("requested_by"),
+                     "expires_at": approval.get("expires_at"),
+                     "required_approvals":
+                         approval.get("required_approvals") or 1})
                 updated = client.approve(
                     args.approval_id, envelope=envelope)["approval"]
             finally:

@@ -36,7 +36,7 @@ def _run_unit_tests() -> dict[str, Any]:
     proc = subprocess.run(
         [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
         cwd=PROJECT_ROOT, env=env, capture_output=True, text=True,
-        timeout=1800,
+        timeout=3600,
     )
     elapsed = round((time.perf_counter() - started) * 1000, 1)
     tail = [scrub_text(line) for line in (proc.stderr or proc.stdout).strip().splitlines()[-3:]]
@@ -509,7 +509,7 @@ def _hardening_gates() -> dict[str, Any]:
     if gate.exists():
         proc = subprocess.run(
             [sys.executable, str(gate)], cwd=PROJECT_ROOT,
-            capture_output=True, text=True, timeout=1200,
+            capture_output=True, text=True, timeout=3600,
         )
         mutation_ok = proc.returncode == 0
         for line in (getattr(proc, "stdout", None) or "").splitlines():

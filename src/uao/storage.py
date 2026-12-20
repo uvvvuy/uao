@@ -1785,6 +1785,14 @@ class SQLiteStore:
                     # (the approval-record lookup in kernel_host
                     # still binds legacy approval grants).
                     plan_bound=_opt_str(data, "plan_bound", "grant"),
+                    # Round 7: absent on pre-round-7 rows; the
+                    # approval-record lookup in kernel_host
+                    # still binds legacy approval grants to
+                    # their document.
+                    plan_approval_bound=_opt_str(
+                        data, "plan_approval_bound", "grant"),
+                    parent_terms_digest=_opt_str(
+                        data, "parent_terms_digest", "grant"),
                     issued_at=issued,
                 )
                 if (
@@ -2191,6 +2199,9 @@ class SQLiteStore:
                     task_phase=str(data.get("task_phase") or ""),
                     arguments_digest=str(
                         data.get("arguments_digest") or ""),
+                    grant_id=str(data.get("grant_id") or ""),
+                    session_id=str(data.get("session_id") or ""),
+                    budget_cost=int(data.get("budget_cost") or 1),
                     created_at=created,
                     updated_at=updated,
                 )

@@ -183,6 +183,8 @@ RPC_ROLES: dict[str, frozenset[str]] = {
     "enroll": frozenset({"admin"}),
     "identity_rotate": frozenset(
         {"runtime", "owner", "admin", "approver"}),
+    "identity_rotate_attest": frozenset(
+        {"runtime", "owner", "admin", "approver"}),
     # U4: admin_join's signer is unenrolled by definition; it is
     # dispatched before the RPC-role check, and the registry
     # founding-window + SO_PEERCRED conditions decide authority.
@@ -315,6 +317,8 @@ _MESSAGE_FIELDS: dict[str, frozenset[str]] = {
         "key_alg", "public_key"}),
     "identity_rotate": frozenset({
         "envelope", "principal_id", "public_key"}),
+    "identity_rotate_attest": frozenset({
+        "envelope", "principal_id"}),
     # U4: no os_uid field exists here -- the kernel records the
     # joiner uid from SO_PEERCRED, so asserting one is an
     # unknown field.
@@ -812,15 +816,18 @@ def _approval_put(host: HostedSystem, record: dict[str, Any]) -> None:
     _approval_memory(host)[str(record["id"])] = copy.deepcopy(record)
 
 
-def _approval_for_plan(host: HostedSystem,
-                       plan_id: str) -> dict[str, Any] | None:
-    """Latest registered approval naming this plan, if any."""
-    matches = [record for record in _approval_records(host)
-               if record.get("plan_id") == plan_id]
-    if not matches:
-        return None
-    return sorted(
-        matches, key=lambda r: str(r.get("registered_at", "")))[-1]
+def _approvals_for_plan(host: HostedSystem,
+                        plan_id: str) -> list[dict[str, Any]]:
+    """Every registered approval document naming this plan.
+
+    Round 7 (F13): several documents may approve different
+    definitions of one plan_id for different actors/contexts.
+    Nothing may silently pick the latest; execution is
+    measured on the document that issued the session/grant,
+    and plan_save must match some registered document.
+    """
+    return [record for record in _approval_records(host)
+            if record.get("plan_id") == plan_id]
 
 
 def _approval_expired(record: dict[str, Any]) -> bool:
@@ -990,7 +997,11 @@ def _handle_plan_approval_register(
         budget_units=template["budget_units"],
         # Q1 (X2): the approval grant is bound to the signed
         # plan in its MAC-protected record; children inherit.
-        plan_bound=fields["plan_id"])
+        plan_bound=fields["plan_id"],
+        # Round 7 (F13): and to this exact document, so a
+        # newer document for the same plan_id cannot lend
+        # its definition or budget to this grant's sessions.
+        plan_approval_bound=approval_id)
     record["grant_id"] = grant.id
     _approval_put(host, record)
     host.kernel.audit.append(
@@ -1451,6 +1462,76 @@ def _session_plan_bound(host: HostedSystem,
     return ""
 
 
+def _grant_approval_bound(host: HostedSystem,
+                          grant_id: str) -> str:
+    """Approval document a grant (or ancestor) issued from.
+
+    Round 7 (F13/F14): the binding lives in the grant's
+    MAC-protected record (``plan_approval_bound``) and is
+    inherited by children.  A legacy approval grant issued
+    before round 7 has no such field, so the registered
+    approval record naming an ancestor grant also binds.
+    """
+    if not grant_id:
+        return ""
+    chain = host.kernel.authority.chain(grant_id)
+    if not chain:
+        return ""
+    for grant in chain:
+        bound = str(
+            getattr(grant, "plan_approval_bound", "") or "")
+        if bound:
+            return bound
+    chain_ids = {grant.id for grant in chain}
+    for record in _approval_records(host):
+        if str(record.get("grant_id", "")) in chain_ids:
+            return str(record.get("id", "") or "")
+    return ""
+
+
+def _session_approval_bound(host: HostedSystem,
+                            session: _ActorSession,
+                            grant_id: str | None) -> str:
+    """Approval document of a session and/or the grant it uses."""
+    if session.plan_approval_id:
+        return session.plan_approval_id
+    bound = _grant_approval_bound(host, session.grant_id)
+    if bound:
+        return bound
+    if grant_id and grant_id != session.grant_id:
+        return _grant_approval_bound(host, grant_id)
+    return ""
+
+
+def _approval_live_or_refuse(host: HostedSystem,
+                             approval_id: str) -> dict[str, Any]:
+    """The bound document, live: present, unrevoked, unexpired.
+
+    Round 7 (F15): expiry kills execution and sessions just
+    as revocation does; a bound document that vanished from
+    the registry refuses instead of falling through to
+    whichever document is latest for the plan.
+    """
+    record = _approval_get(host, approval_id)
+    if record is None:
+        raise AuthorizationError(
+            f"session/grant is bound to plan approval "
+            f"{approval_id!r}, which is not a registered "
+            "approval document; refusing to execute under "
+            "another document for the same plan")
+    if record.get("status") == "revoked":
+        raise AuthorizationError(
+            f"plan approval {approval_id!r} was revoked; "
+            "sessions and execution under it are refused")
+    if _approval_expired(record):
+        raise AuthorizationError(
+            f"plan approval {approval_id!r} expired at "
+            f"{record.get('expires_at')}; sessions and "
+            "execution under an expired approval document "
+            "are refused")
+    return record
+
+
 def _require_actor_session(
         host: HostedSystem, signer_id: str, payload: dict[str, Any],
         *, actor_id: str, context_id: str | None = None,
@@ -1495,6 +1576,33 @@ def _require_actor_session(
             f"actor session {session_id!r} has expired at "
             f"{session.expires_at.isoformat()}; open a new actor "
             "session with its proof envelope")
+    if session.plan_approval_id:
+        # Round 7 (F15): the document that opened/bound this
+        # session expiring (or being revoked) closes it, even
+        # if the session's own TTL has not run out.
+        record = _approval_get(host, session.plan_approval_id)
+        dead = None
+        if record is not None and record.get("status") == "revoked":
+            dead = "plan_approval_revoked"
+        elif record is not None and _approval_expired(record):
+            dead = "plan_approval_expired"
+        if dead is not None:
+            session.closed = True
+            session.record_mac = registry.record_mac(session)
+            host.kernel.audit.append(
+                "actor_session.closed", actor=session.actor_id,
+                subject=session.session_id,
+                payload={"reason": dead,
+                         "plan_approval_id":
+                             session.plan_approval_id,
+                         "transport_principal": signer_id})
+            raise AuthorizationError(
+                f"actor session {session_id!r} is closed: its "
+                f"plan approval {session.plan_approval_id!r} "
+                + ("was revoked" if dead.endswith("revoked")
+                   else f"expired at {record.get('expires_at')}")
+                + "; open a new actor session under a live "
+                "approval document")
     mismatch: list[str] = []
     if session.actor_id != actor_id:
         mismatch.append(
@@ -1807,6 +1915,33 @@ def _handle_actor_session_open(
         session_plan_id = parent.plan_id
     if not session_plan_id:
         session_plan_id = _grant_plan_bound(host, grant_id)
+    # Round 7 (F13-F15): the session also carries the exact
+    # approval document -- named at open, inherited from the
+    # parent session, or derived from the grant's issuing
+    # document -- and never outlives that document, whatever
+    # ttl_seconds the carrier asked for.
+    session_approval_id = plan_approval_id
+    if not session_approval_id and parent is not None:
+        session_approval_id = parent.plan_approval_id
+    if not session_approval_id:
+        session_approval_id = _grant_approval_bound(host, grant_id)
+    if session_approval_id:
+        bound_record = approval_record
+        if bound_record is None:
+            bound_record = _approval_live_or_refuse(
+                host, session_approval_id)
+        doc_expiry = datetime.fromisoformat(
+            str(bound_record["expires_at"]).replace("Z", "+00:00"))
+        if doc_expiry.tzinfo is None:
+            from datetime import timezone as _tz
+            doc_expiry = doc_expiry.replace(tzinfo=_tz.utc)
+        if doc_expiry < expires_at:
+            expires_at = doc_expiry
+        if expires_at <= utcnow():
+            raise AuthorizationError(
+                f"plan approval {session_approval_id!r} expired "
+                f"at {bound_record.get('expires_at')}; sessions "
+                "from an expired approval document are refused")
     registry = _actor_sessions(host)
     session_id = "session-" + secrets.token_hex(16)
     session_key = secrets.token_hex(32)
@@ -1819,7 +1954,8 @@ def _handle_actor_session_open(
             session_id, bytes.fromhex(session_key)),
         record_mac="", proof_digest=proof_digest,
         proof_type=proof_type, parent_session_id=parent_session_id,
-        plan_approval_id=plan_approval_id, plan_id=session_plan_id)
+        plan_approval_id=session_approval_id,
+        plan_id=session_plan_id)
     registry.add(session)
     if approval_record is not None:
         approval_record["sessions_used"] = int(
@@ -1835,7 +1971,7 @@ def _handle_actor_session_open(
             "expires_at": expires_at.isoformat(),
             "proof_type": proof_type, "proof_digest": proof_digest,
             "parent_session_id": parent_session_id,
-            "plan_approval_id": plan_approval_id,
+            "plan_approval_id": session_approval_id,
             "plan_id": session_plan_id,
             "issued_via": (
                 f"plan_approval:{plan_approval_id}"
@@ -1941,6 +2077,10 @@ def _grant_record(grant: Any) -> dict[str, Any]:
         "parent_grant_id": grant.parent_grant_id,
         "budget_units": grant.budget_units,
         "plan_bound": getattr(grant, "plan_bound", ""),
+        "plan_approval_bound": getattr(
+            grant, "plan_approval_bound", ""),
+        "parent_terms_digest": getattr(
+            grant, "parent_terms_digest", ""),
     }
 
 
@@ -2332,6 +2472,7 @@ def _derived_budget_cost(host: HostedSystem, component_id: str,
 def _validate_plan_task_execute(
         host: HostedSystem, payload: dict[str, Any],
         *, actor_id: str, bound_plan_id: str = "",
+        bound_approval_id: str = "",
         budget_cost: int = 1) -> dict[str, Any] | None:
     """P3: a plan-task execute is measured on the saved plan.
 
@@ -2339,8 +2480,13 @@ def _validate_plan_task_execute(
     kernel loads the MAC-saved definition, compares
     component/operation/resource, resolves references itself and
     compares the final arguments, derives the idempotency key
-    (a carrier-chosen key refuses), and enforces the approval
-    document's call/budget bounds when one is registered.
+    (a carrier-chosen key refuses), and enforces the call/budget
+    bounds of the exact approval document that issued the
+    session/grant (round 7, F13: never the latest document
+    for the plan, and an expired/revoked/vanished bound
+    document refuses).  A replay of a recorded attempt is
+    measured but not charged again (F22), and compensation
+    requires a prior execute attempt of the task (F21).
     Refusals happen before any attempt is recorded (E3).
     """
     plan_id = payload.get("plan_id")
@@ -2384,14 +2530,44 @@ def _validate_plan_task_execute(
         raise AuthorizationError(
             f"plan task execute for unknown plan_id {plan_id!r}; "
             "save the plan with plan_save first")
-    approval = _approval_for_plan(host, plan_id)
+    # Round 7 (F13/F15): the measuring document is the one
+    # bound to this session/grant, live -- not the latest
+    # document registered for the plan_id.
+    approval = None
+    if bound_approval_id:
+        approval = _approval_live_or_refuse(
+            host, bound_approval_id)
+        if approval.get("plan_id") != plan_id:
+            raise AuthorizationError(
+                f"session/grant is bound to plan approval "
+                f"{bound_approval_id!r} for plan "
+                f"{approval.get('plan_id')!r}, not plan "
+                f"{plan_id!r}; refusing to execute under "
+                "another document")
+    elif bound_plan_id:
+        raise AuthorizationError(
+            f"session/grant is bound to plan {bound_plan_id!r} "
+            "but carries no approval document binding (the "
+            "document that issued it is gone); refusing to "
+            "execute under another document for the same plan")
+    else:
+        registered = _approvals_for_plan(host, plan_id)
+        if registered:
+            raise AuthorizationError(
+                f"plan {plan_id!r} has registered approval "
+                f"document(s) {[r.get('id') for r in registered]} "
+                "but this session/grant is not bound to any of "
+                "them; open the session from the approval "
+                "document (or its grant) that authorizes this "
+                "execution")
     if approval is not None and \
             approval.get("plan_definition_digest") != \
             plan_definition_digest(plan):
         raise AuthorizationError(
             "plan definition digest does not match the owner's "
-            f"approval {approval.get('id')!r} for plan "
-            f"{plan_id!r}; refusing to execute an edited plan")
+            f"approval {approval.get('id')!r} bound to this "
+            f"session/grant for plan {plan_id!r}; refusing to "
+            "execute a definition that document did not sign")
     task = next(
         (item for item in plan.get("tasks", [])
          if isinstance(item, dict) and item.get("id") == task_id),
@@ -2519,7 +2695,49 @@ def _validate_plan_task_execute(
                 "re-execute a spent task")
     derived_key = plan_task_idempotency_key(
         plan_id, task_id, phase, attempt_no)
-    if approval is not None:
+    # Round 7 (F21/F22): the attempt ledger decides replay
+    # and compensation eligibility before any counter moves.
+    # A replay (same actor, operation and kernel-derived key
+    # already recorded for this task) returns the recorded
+    # result through the gateway and must not burn the
+    # document's call/budget counters a second time.
+    operation_key = f"{component_id}:{operation_id}"
+    ledger = list(host.kernel.gateway.attempts.values())
+    replay = any(
+        attempt.idempotency_key == derived_key
+        and attempt.actor == actor_id
+        and attempt.operation_key == operation_key
+        and attempt.plan_id == plan_id
+        and attempt.task_id == task_id
+        for attempt in ledger)
+    if phase == "compensate" and not replay:
+        prior_execute = [
+            attempt for attempt in ledger
+            if attempt.plan_id == plan_id
+            and attempt.task_id == task_id
+            and attempt.task_phase == "execute"
+            and attempt.status in {"succeeded", "unknown_outcome"}]
+        if not prior_execute:
+            raise AuthorizationError(
+                f"plan task {plan_id}:{task_id} compensation "
+                "refused: no prior execute attempt of this task "
+                "succeeded (or ended unknown) in the kernel "
+                "ledger; compensation undoes an effect, it is "
+                "not a free-standing execution")
+        prior_compensation = [
+            attempt for attempt in ledger
+            if attempt.plan_id == plan_id
+            and attempt.task_id == task_id
+            and attempt.task_phase == "compensate"
+            and attempt.status == "succeeded"]
+        if prior_compensation:
+            raise AuthorizationError(
+                f"plan task {plan_id}:{task_id} compensation "
+                "refused: a compensation attempt already "
+                "succeeded for this task; repeating compensation "
+                "with a new attempt_no would apply the undo "
+                "twice (replay the recorded attempt instead)")
+    if approval is not None and not replay:
         # Q5: budget_cost here is kernel-derived (parameter),
         # never the carrier's number.
         if int(approval.get("calls_used", 0)) + 1 > int(
@@ -2548,7 +2766,8 @@ def _validate_plan_task_execute(
     return {
         "plan_id": plan_id, "task_id": task_id,
         "task_phase": phase, "idempotency_key": derived_key,
-        "budget_cost": budget_cost,
+        "budget_cost": budget_cost, "replay": replay,
+        "plan_approval_id": bound_approval_id,
         "arguments": expected_arguments}
 
 
@@ -2580,17 +2799,22 @@ def _handle_plan_save(host: HostedSystem, signer_id: str,
     status = str(record.get("status") or "")
     if status not in _PLAN_STATUSES:
         raise ValidationError(f"unknown plan status: {status!r}")
-    # P1/E6: a plan with a registered owner approval may only be
-    # saved with the exact approved definition.
-    approval = _approval_for_plan(host, plan_id)
-    if approval is not None and \
-            approval.get("plan_definition_digest") != \
-            plan_definition_digest(record):
+    # P1/E6: a plan with registered owner approvals may only
+    # be saved with a definition one of those documents
+    # signed exactly (round 7: some document, not silently
+    # the latest -- documents A and B may approve different
+    # definitions of one plan_id).
+    registered = _approvals_for_plan(host, plan_id)
+    if registered and not any(
+            approval.get("plan_definition_digest")
+            == plan_definition_digest(record)
+            for approval in registered):
         raise AuthorizationError(
             "plan definition digest does not match the owner's "
-            f"approval {approval.get('id')!r} for plan "
-            f"{plan_id!r}; the carrier cannot edit an approved "
-            "plan (task, argument, resource or budget)")
+            f"approval document(s) "
+            f"{[r.get('id') for r in registered]} for "
+            f"plan {plan_id!r}; the carrier cannot edit an "
+            "approved plan (task, argument, resource or budget)")
     existing = _orchestration_get(host, "plans", plan_id)
     if existing is not None and plan_definition_digest(existing) != \
             plan_definition_digest(record):
@@ -3213,6 +3437,11 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             # unbound grant (SECURITY.md).
             bound_plan_id=_session_plan_bound(
                 host, session,
+                str(grant_id) if grant_id else None),
+            # Round 7 (F13): measured on the document that
+            # issued this session/grant, by exact id.
+            bound_approval_id=_session_approval_bound(
+                host, session,
                 str(grant_id) if grant_id else None))
         result = gateway.execute(
             actor=actor,
@@ -3231,7 +3460,8 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             budget_cost=budget_cost,
             plan_id=plan_task["plan_id"] if plan_task else "",
             task_id=plan_task["task_id"] if plan_task else "",
-            task_phase=plan_task["task_phase"] if plan_task else "")
+            task_phase=plan_task["task_phase"] if plan_task else "",
+            session_id=session.session_id)
         return {"attempt_id": result.attempt_id,
                 "status": result.status, "result": result.result,
                 "idempotency_key": (
@@ -3438,6 +3668,12 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
         parent = kernel.authority.verify(str(payload["parent_grant_id"]))
         if parent is None:
             raise ValidationError("parent grant is unknown to the kernel")
+        # Round 7 (F15): delegation under an approval document
+        # dies with the document -- an expired/revoked/vanished
+        # bound document issues no new child grants.
+        bound_approval_id = _grant_approval_bound(host, parent.id)
+        if bound_approval_id:
+            _approval_live_or_refuse(host, bound_approval_id)
         # Child subject must be an actor bound to this signer (T2);
         # a sub-agent is bound by an owner envelope or a narrowed
         # parent grant, never by assertion here.
@@ -3453,6 +3689,34 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             max_calls=int(payload.get("max_calls", 10)),
             budget_units=int(payload.get("budget_units", 10)),
             context_pack_id=str(payload.get("context_pack_id", "")))
+        # Round 7 (F23): delegation is an authority act and
+        # leaves a chain event naming the child and its exact
+        # terms, so deleting the child row from an export is
+        # visible absence to the external verifier instead of
+        # erasing the delegation silently.
+        kernel.audit.append(
+            "grant.child_issued", actor=principal_id,
+            subject=grant.id,
+            payload={"issuer": grant.issuer,
+                     "subject": grant.subject,
+                     "parent_grant_id": parent.id,
+                     "operations": sorted(grant.operations),
+                     "resources": list(grant.resources),
+                     "scopes": sorted(grant.scopes),
+                     "max_calls": grant.max_calls,
+                     "budget_units": grant.budget_units,
+                     "context_pack_id": grant.context_pack_id,
+                     "expires_at": grant.expires_at.isoformat(),
+                     "plan_bound": grant.plan_bound,
+                     "plan_approval_bound":
+                         grant.plan_approval_bound,
+                     "parent_terms_digest":
+                         grant.parent_terms_digest,
+                     "issued_via": (
+                         f"plan_approval:{bound_approval_id}"
+                         if bound_approval_id
+                         else f"parent_grant:{parent.id}"),
+                     "transport_principal": principal_id})
         return {"grant": _grant_record(grant)}
     if message == "grant_status":
         grant_id = str(payload["grant_id"])
@@ -3685,7 +3949,14 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             principal_id=str(payload["principal_id"]),
             public_key=str(payload["public_key"]))
         return {"principal": record.id, "key_alg": record.key_alg,
-                "public_key": record.public_key}
+                "public_key": record.public_key,
+                "superseded_artifacts":
+                    kernel.superseded_artifact_digests(
+                        record.id)}
+    if message == "identity_rotate_attest":
+        return kernel.attest_rotation(
+            envelope=payload["envelope"],
+            principal_id=str(payload["principal_id"]))
     if message == "principal_revoke":
         record = kernel.revoke_principal(
             envelope=payload["envelope"],

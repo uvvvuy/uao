@@ -365,7 +365,65 @@ class Round5Tests(unittest.TestCase):
 
     # E4 -- kernel resolves $upstream.goal from its own ledger;
     # carrier-resolved fake values refuse.
+    #
+    # Rewritten under directive 7 P0.3: the old E4 sent
+    # plan_id/task_id to execute unconditionally, so on the
+    # 3a059d1 baseline (KERNEL_ABI <= 11, whose execute does
+    # not accept those fields) it died with ERROR "unknown
+    # field" -- absence of the field, not evidence that the
+    # W2 attack was accepted.  The declared ABI branch below
+    # runs the original W2 attack in the baseline's own
+    # protocol (free execute, then task_transition pinning
+    # that attempt as upstream's result, which is exactly
+    # what downstream's $upstream.goal would resolve from),
+    # so on the baseline it FAILs by assertion after
+    # ARRANGED_OK.  On the current ABI the original E4 body
+    # is unchanged.
     def test_e4_kernel_resolves_references(self) -> None:
+        if kernel_abi() <= 11:
+            # Baseline protocol: execute takes no plan_id/
+            # task_id; the attack is a free EVIL-INJECTED
+            # execute whose attempt is then presented as
+            # proof of the upstream plan task.
+            self.h.signed_state()
+            with self.h.universal_kernel() as client:
+                grants = self.agents(client)
+                client.call("plan_save",
+                            {"record": self.plan_record()})
+                session = self.open_session(
+                    client, grant_id=grants["agent-a"])
+                evil = self.execute(
+                    client, session=session,
+                    grant_id=grants["agent-a"],
+                    arguments={"goal": "EVIL-INJECTED"},
+                    key="e4-evil")
+                self.assertEqual(evil["status"], "succeeded", evil)
+                print("ARRANGED_OK", flush=True)
+                saved = None
+                try:
+                    saved = self.transition(
+                        client, plan_id="plan-r5",
+                        task_id="upstream",
+                        attempt={**evil,
+                                 "idempotency_key": "e4-evil"})
+                except REFUSALS:
+                    saved = None
+                # Downstream resolves $upstream.goal from the
+                # pinned upstream result: it must never see
+                # the injected value, and the transition
+                # pinning it must be refused.  On 3a059d1
+                # the transition is accepted, so one of
+                # these assertions FAILs -- attack accepted,
+                # not a missing-field ERROR.
+                self.assertNotIn(
+                    "EVIL-INJECTED", json.dumps(saved or {}),
+                    "downstream would resolve $upstream.goal "
+                    "from the injected attempt")
+                self.assertIsNone(
+                    saved,
+                    "task_transition accepted a free attempt "
+                    "as proof of plan task upstream")
+            return
         self.h.signed_state()
         with self.h.universal_kernel() as client:
             grants = self.agents(client)
@@ -379,6 +437,7 @@ class Round5Tests(unittest.TestCase):
                 plan_id="plan-r5", task_id="upstream")
             self.transition(client, plan_id="plan-r5",
                             task_id="upstream", attempt=upstream)
+            print("ARRANGED_OK", flush=True)
             with self.assertRaises(REFUSALS):
                 self.execute(
                     client, session=session,
@@ -757,7 +816,10 @@ class Round5Tests(unittest.TestCase):
         report = self.h.cli([
             "identity", "rotate", "--state", self.state,
             "--id", "vooo", "--to-ssh-pubkey", str(key) + ".pub",
-            "--key-file", str(self.root / "state-vooo.key")])
+            "--key-file", str(self.root / "state-vooo.key"),
+            # Directive 7 P4: new-key attestation of the
+            # superseded list (helper change, no assertion).
+            "--ssh-key-file", str(key)])
         self.assertEqual(report["key_alg"], "ed25519-sshsig")
         return key
 
@@ -818,7 +880,15 @@ class Round5Tests(unittest.TestCase):
             "audit", "verify-external",
             "--allowed-signers", str(allowed),
             "--export", str(export_path)])
-        self.assertEqual(rc, 0, output)
+        # Directive 7 P1: the bootstrap document is exported
+        # and approver-1's HMAC bootstrap signature is named,
+        # so honest-but-mixed is not plain ok (unbacked 0).
+        report = json.loads(output)
+        self.assertEqual(report["unbacked"], 0, output)
+        self.assertEqual(
+            report["hmac_backed_human_artifacts"], 1, output)
+        self.assertIn("bootstrap signature by approver-1",
+                      output)
         # E17: no human secret in the store; public key only.
         db_bytes = Path(self.state).read_bytes()
         self.assertNotIn(b"PRIVATE KEY", db_bytes)

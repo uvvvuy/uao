@@ -1,9 +1,18 @@
 #!/bin/sh
-# Q0 (directive 6): reproducible red proof, red for the
-# right reason.
+# Q0 (directive 6), classification hardened by directive 7
+# P0.2: reproducible red proof, red for the right reason.
 #
-# Usage: scripts/red-proof.sh [2620021|3a059d1|6|5|round6|round5]
+# Usage: scripts/red-proof.sh [b7e5093-use|7use|b7e5093|7|
+#                              2620021|6|3a059d1|5]
 #
+#   b7e5093-use / 7use / round7-use: G2-G4, H1-H8 from
+#       tests/adversarial/test_round7.py (Round7UseTests)
+#       against the 0.9.0 baseline (directive-7 use cases);
+#       evidence docs/evidence/round7-use-red.txt.
+#   b7e5093 / 7 / round7: F13-F24 from
+#       tests/adversarial/test_round7.py (Round7Tests)
+#       against the 0.9.0 baseline (self-audit round);
+#       evidence docs/evidence/round7-red.txt.
 #   2620021 / 6 / round6 (default): F1-F11 from
 #       tests/adversarial/test_round6.py against the 0.8.0
 #       baseline; evidence docs/evidence/round6-red.txt.
@@ -11,23 +20,45 @@
 #       tests/adversarial/test_round5.py against the 0.7.0
 #       baseline; evidence docs/evidence/round5-red-v2.txt.
 #
-# Each case runs alone against the baseline src/ and is
-# classified exactly one of:
-#   ATTACK_ACCEPTED  the case failed after arrange() succeeded
-#                    (the baseline accepted the attack, or the
-#                    defence the case pins does not exist yet);
-#   SETUP_ERROR      arrange() failed (the case prints
-#                    SETUP_ERROR), the case was skipped, or it
-#                    could not even be imported/collected --
-#                    this is NOT evidence and never counts red;
-#   PASS_ON_BASE     the case passed on the baseline (not an
-#                    acceptance case for this round).
-# The script exits non-zero if any case is PASS_ON_BASE or
-# SETUP_ERROR, unless that SETUP_ERROR is declared in the
-# acceptance file header as:
-#   declared-setup-error: F7 <reason>
-# (one case id per line; "declared-setup-error: none" is
-# the current state of both files).
+# Classification (directive 7 P0.2).  A case proves red
+# only when its arrange phase completed on the baseline:
+# the case prints the marker ARRANGED_OK once arrange has
+# succeeded and before the attack/assertion step.  Each
+# case run alone against the baseline src/ is classified
+# exactly one of:
+#   ATTACK_ACCEPTED  unittest FAIL (AssertionError) AND
+#                    ARRANGED_OK in the output: arrange
+#                    succeeded and the baseline accepted
+#                    the attack.  A FAIL without
+#                    ARRANGED_OK is never ATTACK_ACCEPTED.
+#   DEFENCE_ABSENT   unittest ERROR after ARRANGED_OK:
+#                    arrange succeeded but the defence the
+#                    case pins does not exist on the
+#                    baseline (missing field/message/API),
+#                    so the attack could not even be
+#                    judged.  This counts as red ONLY when
+#                    the case id is declared in advance in
+#                    the acceptance file header (first 200
+#                    lines), in either form:
+#                      expected-absent: G2 G3 H1
+#                      expected_absent = ["G2", "G3"]
+#                    An undeclared DEFENCE_ABSENT fails
+#                    the proof: an ERROR is not evidence
+#                    unless its absence was predicted.
+#   SETUP_ERROR      anything before ARRANGED_OK: arrange
+#                    failure (SETUP_ERROR marker), import/
+#                    collection failure, skip, or a FAIL/
+#                    ERROR with no ARRANGED_OK marker.
+#                    Never evidence; fails the proof
+#                    unless declared in the header as:
+#                      declared-setup-error: F7 <reason>
+#                    (one case id per line;
+#                    "declared-setup-error: none" is the
+#                    current state of the round files).
+#   PASS_ON_BASE     the case passed on the baseline.
+#                    Always fails the proof.
+# The script exits non-zero if any case is PASS_ON_BASE,
+# undeclared DEFENCE_ABSENT, or undeclared SETUP_ERROR.
 #
 # Baseline mechanism, honestly: where git history exists
 # locally the script creates a worktree on the base commit
@@ -39,12 +70,103 @@
 # substitution is recorded in the evidence file.  With
 # neither available the script refuses (exit 2) and does
 # not touch the evidence file -- it never invents a result.
+#
+# STOP (directive 7): the UAO_RED_PROOF_BASE_SRC fallback
+# is NOT final evidence for round 7.  This local tree has
+# no git history, so a fallback run only shows the cases
+# against a copied src/ whose provenance the script
+# cannot verify.  Final round-7 red evidence requires a
+# real git tree where the worktree path above checks out
+# the named base commit; until then any round7/round7-use
+# evidence produced via the fallback is provisional and
+# must be labelled as such (the mode line in the evidence
+# file does so).
+#
+# Internal test hook (classifier unit checks):
+#   scripts/red-proof.sh --classify OUTPUT_FILE EXIT_STATUS
+# prints the verdict for a captured unittest run.
 set -eu
+
+classify() {
+    # $1 = captured unittest output file, $2 = exit status.
+    _out="$1"
+    _status="$2"
+    if [ "$_status" -eq 0 ]; then
+        if grep -q "skipped" "$_out"; then
+            echo "SETUP_ERROR"
+        else
+            echo "PASS_ON_BASE"
+        fi
+        return
+    fi
+    if ! grep -q "ARRANGED_OK" "$_out"; then
+        # Died before arrange completed (or never arranged):
+        # import failure, skip, setup crash -- not evidence.
+        echo "SETUP_ERROR"
+        return
+    fi
+    if grep -q "SETUP_ERROR:" "$_out"; then
+        # A later arrange phase failed after an earlier one
+        # printed ARRANGED_OK; still setup, not the attack.
+        echo "SETUP_ERROR"
+        return
+    fi
+    if grep -q "^FAIL:" "$_out" \
+            && grep -q "AssertionError" "$_out"; then
+        echo "ATTACK_ACCEPTED"
+        return
+    fi
+    if grep -q "^ERROR:" "$_out"; then
+        echo "DEFENCE_ABSENT"
+        return
+    fi
+    echo "SETUP_ERROR"
+}
+
+if [ "${1:-}" = "--classify" ]; then
+    classify "$2" "$3"
+    exit 0
+fi
 
 ARG="${1:-2620021}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 case "$ARG" in
+    b7e5093-use|7use|round7-use)
+        BASE="b7e5093"; ROUND="7-use"
+        TEST_FILE="tests/adversarial/test_round7.py"
+        EVIDENCE="$ROOT/docs/evidence/round7-use-red.txt"
+        CASES="G2:test_g2_child_grant_wider_than_parent_unbacked
+G3:test_g3_forged_intent_without_approval_unbacked
+G4:test_g4_hmac_binding_after_rotation_not_superseded
+H1:test_h1_success_without_prior_intent_unbacked
+H2:test_h2_forged_session_read_unbacked
+H3:test_h3_manifest_approval_required_tamper_unbacked
+H4:test_h4_calls_exceed_max_calls_unbacked
+H5:test_h5_resource_matcher_equivalence
+H6:test_h6_unknown_outcome_to_success_without_reconciliation_unbacked
+H7:test_h7_honest_full_scenario_ok
+H8:test_h8_generated_row_field_attacks"
+        MODULE="tests.adversarial.test_round7.Round7UseTests"
+        ;;
+    b7e5093*|7|round7)
+        BASE="b7e5093"; ROUND="7"
+        TEST_FILE="tests/adversarial/test_round7.py"
+        EVIDENCE="$ROOT/docs/evidence/round7-red.txt"
+        CASES="F13:test_f13_approval_mixing_session_bound_to_its_document
+F14:test_f14_approval_mixing_child_grant_bound_to_document
+F15:test_f15_execute_after_approval_expiry_refused
+F16:test_f16_superseded_flag_not_trusted
+F17:test_f17_fabricated_founding_principal_unbacked
+F18:test_f18_fabricated_child_grant_unbacked
+F19:test_f19_context_row_widened_fails
+F20:test_f20_duplicate_export_rows_fail
+F21:test_f21_compensate_requires_prior_execute
+F22:test_f22_replay_does_not_burn_approval_budget
+F23:test_f23_child_grant_issuance_audited
+F24:test_f24_approval_grant_row_matches_template"
+        MODULE="tests.adversarial.test_round7.Round7Tests"
+        ;;
     2620021*|6|round6)
         BASE="2620021"; ROUND="6"
         TEST_FILE="tests/adversarial/test_round6.py"
@@ -74,7 +196,7 @@ E4:test_e4_kernel_resolves_references"
         ;;
     *)
         echo "red-proof: unknown base/round '$ARG'" >&2
-        echo "usage: scripts/red-proof.sh [2620021|3a059d1|6|5]" >&2
+        echo "usage: scripts/red-proof.sh [b7e5093-use|7use|b7e5093|2620021|3a059d1|7|6|5]" >&2
         exit 2
         ;;
 esac
@@ -96,7 +218,7 @@ if [ -n "${UAO_RED_PROOF_BASE_SRC:-}" ]; then
         echo "point it at a pristine copy of the baseline src/." >&2
         exit 2
     fi
-    MODE="fallback: pristine base src copy at $UAO_RED_PROOF_BASE_SRC (no local git history; worktree on $BASE unavailable here)"
+    MODE="fallback: pristine base src copy at $UAO_RED_PROOF_BASE_SRC (no local git history; worktree on $BASE unavailable here; provisional, not final round-7 evidence)"
     mkdir -p "$TMP/tree"
     cp -r "$UAO_RED_PROOF_BASE_SRC" "$TMP/tree/src"
     cp -r "$ROOT/tests" "$TMP/tree/tests"
@@ -113,7 +235,8 @@ elif git -C "$ROOT" rev-parse --verify "$BASE^{commit}" \
     # the current tree; everything else stays baseline.
     for f in tests/adversarial/test_round4.py \
              tests/adversarial/test_round5.py \
-             tests/adversarial/test_round6.py; do
+             tests/adversarial/test_round6.py \
+             tests/adversarial/test_round7.py; do
         if [ -f "$ROOT/$f" ]; then
             mkdir -p "$TMP/tree/$(dirname "$f")"
             cp "$ROOT/$f" "$TMP/tree/$f"
@@ -138,18 +261,23 @@ fi
 find "$TMP/tree" -name __pycache__ -type d -exec rm -rf {} + \
     2>/dev/null || true
 
-# Declared setup errors from the acceptance file header.
-DECLARED="$(sed -n '1,160p' "$ROOT/$TEST_FILE" \
-    | sed -n 's/.*declared-setup-error:[[:space:]]*\([FE][0-9][0-9]*\).*/\1/p' \
+# Declared setup errors and expected-absent cases from the
+# acceptance file header (see classification notes above).
+DECLARED="$(sed -n '1,200p' "$ROOT/$TEST_FILE" \
+    | sed -n 's/.*declared-setup-error:[[:space:]]*\([A-Z][A-Z]*[0-9][0-9]*\).*/\1/p' \
     | tr '\n' ' ')"
+EXPECTED_ABSENT="$(sed -n '1,200p' "$ROOT/$TEST_FILE" \
+    | sed -n 's/.*expected[-_]absent[[:space:]]*[:=]//p' \
+    | grep -oE '[A-Z]+[0-9]+' | tr '\n' ' ' || true)"
 
 mkdir -p "$ROOT/docs/evidence"
 {
-    echo "round$ROUND red proof (Q0: red for the right reason)"
+    echo "round$ROUND red proof (Q0/P0.2: red for the right reason)"
     echo "base: $BASE"
     echo "mode: $MODE"
-    echo "command: scripts/red-proof.sh $BASE"
+    echo "command: scripts/red-proof.sh $ARG"
     echo "declared-setup-error: ${DECLARED:-none}"
+    echo "expected-absent: ${EXPECTED_ABSENT:-none}"
     echo "---"
 } > "$EVIDENCE"
 
@@ -170,27 +298,27 @@ for entry in $CASES; do
         > "$out" 2>&1
     status=$?
     set -e
-    if [ "$status" -eq 0 ] && grep -q "skipped" "$out"; then
-        verdict="SETUP_ERROR"
-    elif [ "$status" -eq 0 ]; then
-        verdict="PASS_ON_BASE"
-    elif grep -q "SETUP_ERROR" "$out" \
-            || grep -q "ImportError" "$out" \
-            || grep -q "ModuleNotFoundError" "$out" \
-            || grep -q "unittest.loader" "$out"; then
-        verdict="SETUP_ERROR"
-    else
-        verdict="ATTACK_ACCEPTED"
-    fi
-    case " $DECLARED " in
-        *" $case_id "*)
-            if [ "$verdict" = "SETUP_ERROR" ]; then
-                verdict="SETUP_ERROR_DECLARED"
-            fi
+    verdict="$(classify "$out" "$status")"
+    accepted=0
+    case "$verdict" in
+        ATTACK_ACCEPTED)
+            accepted=1
+            ;;
+        DEFENCE_ABSENT)
+            case " $EXPECTED_ABSENT " in
+                *" $case_id "*) accepted=1 ;;
+            esac
+            ;;
+        SETUP_ERROR)
+            case " $DECLARED " in
+                *" $case_id "*)
+                    verdict="SETUP_ERROR_DECLARED"
+                    accepted=1
+                    ;;
+            esac
             ;;
     esac
-    if [ "$verdict" != "ATTACK_ACCEPTED" ] \
-            && [ "$verdict" != "SETUP_ERROR_DECLARED" ]; then
+    if [ "$accepted" -eq 0 ]; then
         FAILURES=$((FAILURES + 1))
     fi
     SUMMARY="$SUMMARY$case_id $verdict
@@ -209,9 +337,9 @@ IFS="$OLD_IFS"
     echo "---"
     printf '%s' "$SUMMARY"
     if [ "$FAILURES" -eq 0 ]; then
-        echo "RESULT: RED FOR THE RIGHT REASON -- every case is ATTACK_ACCEPTED on $BASE (declared setup errors, if any, are named above)"
+        echo "RESULT: RED FOR THE RIGHT REASON -- every case is ATTACK_ACCEPTED on $BASE (or DEFENCE_ABSENT/SETUP_ERROR declared in advance in the acceptance header, named above)"
     else
-        echo "RESULT: PROOF FAILED -- $FAILURES case(s) not ATTACK_ACCEPTED on $BASE (PASS_ON_BASE or undeclared SETUP_ERROR is not evidence)"
+        echo "RESULT: PROOF FAILED -- $FAILURES case(s) not red on $BASE (PASS_ON_BASE, undeclared DEFENCE_ABSENT, or undeclared SETUP_ERROR is not evidence)"
     fi
 } >> "$EVIDENCE"
 

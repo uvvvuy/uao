@@ -1,0 +1,332 @@
+round7 red proof (Q0: red for the right reason)
+base: b7e5093
+mode: fallback: pristine base src copy at /tmp/uao-base-090-src (no local git history; worktree on b7e5093 unavailable here)
+command: scripts/red-proof.sh b7e5093
+declared-setup-error: none
+---
+=== F13 test_f13_approval_mixing_session_bound_to_its_document: ATTACK_ACCEPTED (unittest exit 1)
+test_f13_approval_mixing_session_bound_to_its_document (tests.adversarial.test_round7.Round7Tests.test_f13_approval_mixing_session_bound_to_its_document) ... FAIL
+
+======================================================================
+FAIL: test_f13_approval_mixing_session_bound_to_its_document (tests.adversarial.test_round7.Round7Tests.test_f13_approval_mixing_session_bound_to_its_document)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 243, in test_f13_approval_mixing_session_bound_to_its_document
+    with self.assertRaises(REFUSALS) as caught:
+AssertionError: (<class 'uao.errors.AuthorizationError'>, <class 'uao.errors.IdentityError'>, <class 'uao.errors.ValidationError'>) not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 4.406s
+
+FAILED (failures=1)
+
+=== F14 test_f14_approval_mixing_child_grant_bound_to_document: ATTACK_ACCEPTED (unittest exit 1)
+test_f14_approval_mixing_child_grant_bound_to_document (tests.adversarial.test_round7.Round7Tests.test_f14_approval_mixing_child_grant_bound_to_document) ... FAIL
+
+======================================================================
+FAIL: test_f14_approval_mixing_child_grant_bound_to_document (tests.adversarial.test_round7.Round7Tests.test_f14_approval_mixing_child_grant_bound_to_document)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 288, in test_f14_approval_mixing_child_grant_bound_to_document
+    with self.assertRaises(REFUSALS) as caught:
+AssertionError: (<class 'uao.errors.AuthorizationError'>, <class 'uao.errors.IdentityError'>, <class 'uao.errors.ValidationError'>) not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 4.268s
+
+FAILED (failures=1)
+
+=== F15 test_f15_execute_after_approval_expiry_refused: ATTACK_ACCEPTED (unittest exit 1)
+test_f15_execute_after_approval_expiry_refused (tests.adversarial.test_round7.Round7Tests.test_f15_execute_after_approval_expiry_refused) ... FAIL
+
+======================================================================
+FAIL: test_f15_execute_after_approval_expiry_refused (tests.adversarial.test_round7.Round7Tests.test_f15_execute_after_approval_expiry_refused)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 336, in test_f15_execute_after_approval_expiry_refused
+    self.assertLessEqual(
+AssertionError: datetime.datetime(2026, 12, 19, 16, 49, 38, 215307, tzinfo=datetime.timezone.utc) not less than or equal to datetime.datetime(2026, 12, 19, 15, 49, 46, 866760, tzinfo=datetime.timezone.utc) : session expires 2026-12-19 16:49:38.215307+00:00 after its approval document 2026-12-19 15:49:44.866760+00:00
+
+----------------------------------------------------------------------
+Ran 1 test in 4.196s
+
+FAILED (failures=1)
+
+=== F16 test_f16_superseded_flag_not_trusted: ATTACK_ACCEPTED (unittest exit 1)
+test_f16_superseded_flag_not_trusted (tests.adversarial.test_round7.Round7Tests.test_f16_superseded_flag_not_trusted) ... FAIL
+
+======================================================================
+FAIL: test_f16_superseded_flag_not_trusted (tests.adversarial.test_round7.Round7Tests.test_f16_superseded_flag_not_trusted)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 401, in test_f16_superseded_flag_not_trusted
+    self.assertNotEqual(rc, 0, out)
+AssertionError: 0 == 0 : {
+  "anchors": [],
+  "backed_ed25519": 4,
+  "chain_events": 43,
+  "chain_ok": true,
+  "checked_human_artifacts": 6,
+  "failures": [],
+  "hmac_artifacts": [],
+  "hmac_backed_human_artifacts": 0,
+  "ok": true,
+  "ok_with_declared_hmac": false,
+  "probe_backed": 0,
+  "signers": [
+    "vooo"
+  ],
+  "superseded_events": 6,
+  "superseded_hmac_artifacts": 5,
+  "unbacked": 0
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 6.598s
+
+FAILED (failures=1)
+
+=== F17 test_f17_fabricated_founding_principal_unbacked: ATTACK_ACCEPTED (unittest exit 1)
+test_f17_fabricated_founding_principal_unbacked (tests.adversarial.test_round7.Round7Tests.test_f17_fabricated_founding_principal_unbacked) ... FAIL
+
+======================================================================
+FAIL: test_f17_fabricated_founding_principal_unbacked (tests.adversarial.test_round7.Round7Tests.test_f17_fabricated_founding_principal_unbacked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 448, in test_f17_fabricated_founding_principal_unbacked
+    self.assertNotEqual(rc, 0, out)
+AssertionError: 0 == 0 : {
+  "anchors": [],
+  "backed_ed25519": 3,
+  "chain_events": 24,
+  "chain_ok": true,
+  "checked_human_artifacts": 4,
+  "failures": [],
+  "hmac_artifacts": [],
+  "hmac_backed_human_artifacts": 0,
+  "ok": true,
+  "ok_with_declared_hmac": false,
+  "probe_backed": 0,
+  "signers": [
+    "vooo"
+  ],
+  "superseded_events": 5,
+  "superseded_hmac_artifacts": 3,
+  "unbacked": 0
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 5.159s
+
+FAILED (failures=1)
+
+=== F18 test_f18_fabricated_child_grant_unbacked: ATTACK_ACCEPTED (unittest exit 1)
+test_f18_fabricated_child_grant_unbacked (tests.adversarial.test_round7.Round7Tests.test_f18_fabricated_child_grant_unbacked) ... FAIL
+
+======================================================================
+FAIL: test_f18_fabricated_child_grant_unbacked (tests.adversarial.test_round7.Round7Tests.test_f18_fabricated_child_grant_unbacked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 484, in test_f18_fabricated_child_grant_unbacked
+    self.assertNotEqual(rc, 0, out)
+AssertionError: 0 == 0 : {
+  "anchors": [],
+  "backed_ed25519": 3,
+  "chain_events": 24,
+  "chain_ok": true,
+  "checked_human_artifacts": 4,
+  "failures": [],
+  "hmac_artifacts": [],
+  "hmac_backed_human_artifacts": 0,
+  "ok": true,
+  "ok_with_declared_hmac": false,
+  "probe_backed": 0,
+  "signers": [
+    "vooo"
+  ],
+  "superseded_events": 5,
+  "superseded_hmac_artifacts": 3,
+  "unbacked": 0
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 5.103s
+
+FAILED (failures=1)
+
+=== F19 test_f19_context_row_widened_fails: ATTACK_ACCEPTED (unittest exit 1)
+test_f19_context_row_widened_fails (tests.adversarial.test_round7.Round7Tests.test_f19_context_row_widened_fails) ... FAIL
+
+======================================================================
+FAIL: test_f19_context_row_widened_fails (tests.adversarial.test_round7.Round7Tests.test_f19_context_row_widened_fails)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 526, in test_f19_context_row_widened_fails
+    self.assertNotEqual(rc, 0, out)
+AssertionError: 0 == 0 : {
+  "anchors": [],
+  "backed_ed25519": 3,
+  "chain_events": 24,
+  "chain_ok": true,
+  "checked_human_artifacts": 4,
+  "failures": [],
+  "hmac_artifacts": [],
+  "hmac_backed_human_artifacts": 0,
+  "ok": true,
+  "ok_with_declared_hmac": false,
+  "probe_backed": 0,
+  "signers": [
+    "vooo"
+  ],
+  "superseded_events": 5,
+  "superseded_hmac_artifacts": 3,
+  "unbacked": 0
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 4.666s
+
+FAILED (failures=1)
+
+=== F20 test_f20_duplicate_export_rows_fail: ATTACK_ACCEPTED (unittest exit 1)
+test_f20_duplicate_export_rows_fail (tests.adversarial.test_round7.Round7Tests.test_f20_duplicate_export_rows_fail) ... FAIL
+
+======================================================================
+FAIL: test_f20_duplicate_export_rows_fail (tests.adversarial.test_round7.Round7Tests.test_f20_duplicate_export_rows_fail)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 551, in test_f20_duplicate_export_rows_fail
+    self.assertNotEqual(rc, 0, out)
+AssertionError: 0 == 0 : {
+  "anchors": [],
+  "backed_ed25519": 3,
+  "chain_events": 24,
+  "chain_ok": true,
+  "checked_human_artifacts": 4,
+  "failures": [],
+  "hmac_artifacts": [],
+  "hmac_backed_human_artifacts": 0,
+  "ok": true,
+  "ok_with_declared_hmac": false,
+  "probe_backed": 0,
+  "signers": [
+    "vooo"
+  ],
+  "superseded_events": 5,
+  "superseded_hmac_artifacts": 3,
+  "unbacked": 0
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 5.098s
+
+FAILED (failures=1)
+
+=== F21 test_f21_compensate_requires_prior_execute: ATTACK_ACCEPTED (unittest exit 1)
+test_f21_compensate_requires_prior_execute (tests.adversarial.test_round7.Round7Tests.test_f21_compensate_requires_prior_execute) ... FAIL
+
+======================================================================
+FAIL: test_f21_compensate_requires_prior_execute (tests.adversarial.test_round7.Round7Tests.test_f21_compensate_requires_prior_execute)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 573, in test_f21_compensate_requires_prior_execute
+    with self.assertRaises(REFUSALS) as caught:
+AssertionError: (<class 'uao.errors.AuthorizationError'>, <class 'uao.errors.IdentityError'>, <class 'uao.errors.ValidationError'>) not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 3.637s
+
+FAILED (failures=1)
+
+=== F22 test_f22_replay_does_not_burn_approval_budget: ATTACK_ACCEPTED (unittest exit 1)
+test_f22_replay_does_not_burn_approval_budget (tests.adversarial.test_round7.Round7Tests.test_f22_replay_does_not_burn_approval_budget) ... ERROR
+
+======================================================================
+ERROR: test_f22_replay_does_not_burn_approval_budget (tests.adversarial.test_round7.Round7Tests.test_f22_replay_does_not_burn_approval_budget)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 638, in test_f22_replay_does_not_burn_approval_budget
+    replay = self.execute_phase(
+             ^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 147, in execute_phase
+    return client.call("execute", payload)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.TCNjF6GjN1/tree/src/uao/kernel/client.py", line 161, in call
+    raise exc_type(message_text)
+uao.errors.AuthorizationError: AuthorizationError: plan approval 'plan-approval-sha256:2c4c91efc' budget exceeded: max_calls/budget_units bound reached; the owner's document does not cover this call
+
+----------------------------------------------------------------------
+Ran 1 test in 4.158s
+
+FAILED (errors=1)
+
+=== F23 test_f23_child_grant_issuance_audited: ATTACK_ACCEPTED (unittest exit 1)
+test_f23_child_grant_issuance_audited (tests.adversarial.test_round7.Round7Tests.test_f23_child_grant_issuance_audited) ... FAIL
+
+======================================================================
+FAIL: test_f23_child_grant_issuance_audited (tests.adversarial.test_round7.Round7Tests.test_f23_child_grant_issuance_audited)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 675, in test_f23_child_grant_issuance_audited
+    self.assertGreater(
+AssertionError: 41 not greater than 41 : grant_issue_child appended no audit event; deleting its row would erase the delegation
+
+----------------------------------------------------------------------
+Ran 1 test in 6.457s
+
+FAILED (failures=1)
+
+=== F24 test_f24_approval_grant_row_matches_template: ATTACK_ACCEPTED (unittest exit 1)
+test_f24_approval_grant_row_matches_template (tests.adversarial.test_round7.Round7Tests.test_f24_approval_grant_row_matches_template) ... FAIL
+
+======================================================================
+FAIL: test_f24_approval_grant_row_matches_template (tests.adversarial.test_round7.Round7Tests.test_f24_approval_grant_row_matches_template)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/tmp.TCNjF6GjN1/tree/tests/adversarial/test_round7.py", line 714, in test_f24_approval_grant_row_matches_template
+    self.assertNotEqual(rc, 0, out)
+AssertionError: 0 == 0 : {
+  "anchors": [],
+  "backed_ed25519": 3,
+  "chain_events": 24,
+  "chain_ok": true,
+  "checked_human_artifacts": 4,
+  "failures": [],
+  "hmac_artifacts": [],
+  "hmac_backed_human_artifacts": 0,
+  "ok": true,
+  "ok_with_declared_hmac": false,
+  "probe_backed": 0,
+  "signers": [
+    "vooo"
+  ],
+  "superseded_events": 5,
+  "superseded_hmac_artifacts": 3,
+  "unbacked": 0
+}
+
+
+----------------------------------------------------------------------
+Ran 1 test in 5.100s
+
+FAILED (failures=1)
+
+---
+F13 ATTACK_ACCEPTED
+F14 ATTACK_ACCEPTED
+F15 ATTACK_ACCEPTED
+F16 ATTACK_ACCEPTED
+F17 ATTACK_ACCEPTED
+F18 ATTACK_ACCEPTED
+F19 ATTACK_ACCEPTED
+F20 ATTACK_ACCEPTED
+F21 ATTACK_ACCEPTED
+F22 ATTACK_ACCEPTED
+F23 ATTACK_ACCEPTED
+F24 ATTACK_ACCEPTED
+RESULT: RED FOR THE RIGHT REASON -- every case is ATTACK_ACCEPTED on b7e5093 (declared setup errors, if any, are named above)

@@ -170,6 +170,9 @@ class Round6Tests(unittest.TestCase):
         """Arrange phase: any failure here is SETUP_ERROR."""
         try:
             yield
+            # Directive 7 P0.2: arrange succeeded; only a FAIL
+            # after this marker counts as ATTACK_ACCEPTED.
+            print("ARRANGED_OK", flush=True)
         except AssertionError as exc:
             if "SETUP_ERROR" in str(exc):
                 raise
@@ -199,7 +202,10 @@ class Round6Tests(unittest.TestCase):
         report = self.h.cli([
             "identity", "rotate", "--state", self.state,
             "--id", principal_id, "--to-ssh-pubkey",
-            str(key) + ".pub", "--key-file", str(old_key_file)])
+            str(key) + ".pub", "--key-file", str(old_key_file),
+            # Directive 7 P4: sign the superseded list with
+            # the new key; without it nothing is superseded.
+            "--ssh-key-file", str(key)])
         self.assertArranged(
             report.get("key_alg") == "ed25519-sshsig",
             f"rotate {principal_id}: {report}")
@@ -322,7 +328,8 @@ class Round6Tests(unittest.TestCase):
     def arrange_ed_approval(self, plan_id, context_id, *,
                             bind_agent=False, plan=None,
                             operations=PLAN_OPERATION,
-                            resources="none"):
+                            resources="none",
+                            rotate_approver=False):
         """Ed25519-owner plan approval registered (d1 shape)."""
         self.h.signed_state()
         if bind_agent:
@@ -332,6 +339,14 @@ class Round6Tests(unittest.TestCase):
         owner_key = self.rotate(
             "vooo", self.root / "state-vooo.key", "vooo-ed25519")
         self.bootstrap_sign("vooo", "owner", owner_key)
+        approver_key = self.root / "state-approver-1.key"
+        if rotate_approver:
+            # Directive 7 P1: bootstrap approver signature is
+            # exported/verified; honest-ok arranges rotate it.
+            approver_key = self.rotate(
+                "approver-1", approver_key, "approver-ed25519")
+            self.bootstrap_sign(
+                "approver-1", "approver", approver_key)
         plan = plan or self.r5.plan_record(plan_id)
         document = self.approve_plan(
             plan, key_file=owner_key, context_id=context_id,
@@ -347,7 +362,8 @@ class Round6Tests(unittest.TestCase):
             "registered": registered, "owner_key": owner_key,
             "grant_id": registered["grant"]["id"],
             "approval_id": registered["plan_approval_id"],
-            "context_id": context_id}
+            "context_id": context_id,
+            "approver_key": approver_key}
 
     def request_write_approval(self, client, *, session, grant_id,
                                context_id, plan_id):
@@ -477,10 +493,12 @@ class Round6Tests(unittest.TestCase):
     # verifier must name every unbacked authority event.
     def test_f3_deleted_approval_unbacked_authority(self):
         with self.arranged():
-            setup = self.arrange_ed_approval("plan-f3", "ctx-f3")
+            setup = self.arrange_ed_approval(
+                "plan-f3", "ctx-f3", rotate_approver=True)
             approval_id = setup["approval_id"]
             allowed = self.allowed_signers(
-                {"vooo": setup["owner_key"]})
+                {"vooo": setup["owner_key"],
+                 "approver-1": setup["approver_key"]})
             self.stack.close()  # kernel stopped; DB is a file
         # Attack: plain sqlite3, no kernel key.
         db = sqlite3.connect(self.state)
@@ -629,8 +647,13 @@ class Round6Tests(unittest.TestCase):
             allowed, export_path)
         self.assertNotEqual(rc, 0, output)
         self.assertIs(report.get("ok"), False, output)
+        # Directive 7 P1: bootstrap document is exported, so
+        # the approver's HMAC bootstrap signature is named
+        # too: write approval + bootstrap = 2, not 1.
         self.assertEqual(
-            report.get("hmac_backed_human_artifacts"), 1, output)
+            report.get("hmac_backed_human_artifacts"), 2, output)
+        self.assertIn("approver-1",
+                      report.get("hmac_humans") or [], output)
         # Declared allowance is labelled, never plain ok.
         rc, report, output = self.verify_external(
             allowed, export_path, "--allow-hmac-humans")
@@ -639,7 +662,7 @@ class Round6Tests(unittest.TestCase):
                       output)
         self.assertIsNot(report.get("ok"), True, output)
         self.assertEqual(
-            report.get("hmac_backed_human_artifacts"), 1, output)
+            report.get("hmac_backed_human_artifacts"), 2, output)
 
     # F7 -- full Ed25519 lifecycle from the CLI only.
     def test_f7_ed25519_lifecycle_cli_only(self):

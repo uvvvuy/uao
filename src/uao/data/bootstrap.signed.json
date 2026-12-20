@@ -16,7 +16,22 @@
       "uao.data-facts",
       "company.example-ops",
       "uao.workflow-verify"
-    ]
+    ],
+    "manifests": {
+      "company.example-ops": "sha256:98d7be4d9c5712214d198d30b3247c656ccbb027f9e432c9e920238b9c9b9b24",
+      "uao.agent-planner": "sha256:6411c226656979d70de8cf11d94e4898479e6b892b8ff411d3a191ab2563f642",
+      "uao.algorithm-stats": "sha256:6368b1d75913fa54014ddeae75d9e4596811ac295c144cd43215de27bf7ce4e6",
+      "uao.data-facts": "sha256:df3758428a70c369385ec511fac6371801d63e5f5b7e645642e1f410d1779058",
+      "uao.demo-agent": "sha256:9d6fd7912c0f4fa3830e1552673811355e0b624c100f0916236ce66cb70df691",
+      "uao.library-text": "sha256:74838f65c7fbe0a0c821547a611f80ba10ed6853335b443c017f86377308f52c",
+      "uao.local-service": "sha256:2b2a9d8999a4ddc8e8f7e5975c97ac2a60ce3708c52569a52a2c93dd0cb3de19",
+      "uao.model-local": "sha256:a29c89e7a7e1dc6f933c8b25dfe678efd64c6d17ae41a996894072b249ae1515",
+      "uao.notes-reader": "sha256:77ab820a5516f4cf025708e324c512fa836a094dc5291b4e06c8fface376d047",
+      "uao.notes-writer": "sha256:5b1a4bd77d3a26f9e81c18a5f54928bd4914d6e24aea4102e0895ebc2f791b8a",
+      "uao.notes-writer2": "sha256:6f04e041ac05bf657b35584acf1f2790815173d0ad742683d34e90c528447eac",
+      "uao.programming-tool": "sha256:76f09309b0c90b3d09ca73e7113b5fce55136cb8f887be24331b4962fe12aad3",
+      "uao.workflow-verify": "sha256:a11cac6c0abd2d0878b6415f9665968bf3b70905a0f13444fe3553ab98e3d5cb"
+    }
   },
   "signatures": [],
   "note_ar": "غير موقّع عمدًا: مفاتيح المالك الحقيقية قرار المالك ولا توجد في المستودع. على ملف غير محاكى لا تُخترع هوية بشرية: تفشل البداية بـNoOwnerEnrolled حتى يُنفّذ uao init بمفتاح ولّده الإنسان ويُسجّل معتمِد ويُوقّع المستند بـuao bootstrap sign --key-file. التهيئة المحاكاة الموسومة simulated_local_init للملفات المحاكاة فقط (demo/reference)."

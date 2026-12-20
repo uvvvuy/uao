@@ -62,7 +62,7 @@ _MESSAGES = {
     "principal_revoke", "actor_bind", "actor_binding_revoke",
     "identity_conflict_resolve", "context_register", "admin_join",
     "plan_approval_register", "plan_approval_revoke",
-    "identity_rotate",
+    "identity_rotate", "identity_rotate_attest",
 }
 _MAX_FRAME = 4_194_304
 

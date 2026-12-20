@@ -21,6 +21,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from uao.audit import (  # noqa: E402
     AUTHORITY_EVENT_BACKING, NON_AUTHORITY_EVENT_TYPES,
+    _approval_context_violations, _approval_grant_violations,
+    _child_grant_violations,
     export_audit, sign_anchor, verify_external)
 from uao.canonical import digest  # noqa: E402
 
@@ -162,11 +164,15 @@ class VerifyExternalUnitTests(unittest.TestCase):
         report = self.verify([event, approval, artifact])
         self.assertFalse(report["ok"])
         self.assertEqual(report["hmac_backed_human_artifacts"], 1)
-        self.assertEqual(report["unbacked"], 0, report)
+        # Directive 7 I-USE: a bare intent with no grant,
+        # session, manifest or attempt row is unbacked use,
+        # and the partial approval row fails its schema;
+        # declared-HMAC no longer launders that.
+        self.assertGreaterEqual(report["unbacked"], 1, report)
         declared = self.verify(
             [event, approval, artifact], allow_hmac_humans=True)
         self.assertFalse(declared["ok"])
-        self.assertTrue(declared["ok_with_declared_hmac"])
+        self.assertFalse(declared["ok_with_declared_hmac"])
 
     def test_anchor_behind_and_hmac_anchor_labelled(self):
         state = self.root / "state.db"
@@ -177,7 +183,9 @@ class VerifyExternalUnitTests(unittest.TestCase):
         events = []
         previous = GENESIS
         for seq in (1, 2, 3):
-            event = _event(seq, "tool_call.succeeded",
+            # I-USE: a bare succeeded is unbacked use; anchor
+            # honesty is about the chain, so use a note event.
+            event = _event(seq, "external.owner_note",
                            previous=previous)
             events.append(event)
             previous = event["event_digest"]
@@ -260,6 +268,72 @@ class VerifyExternalUnitTests(unittest.TestCase):
         text = out.read_text(encoding="utf-8")
         self.assertNotIn('"HMAC-SHA256"', text)
         self.assertIn("superseded_by_rotation", text)
+
+
+class RowComparisonUnitTests(unittest.TestCase):
+    """Round 7: unsigned rows compared with signed terms."""
+
+    def _parent(self):
+        return {
+            "id": "grant-parent", "issuer": "vooo",
+            "subject": "agent-a",
+            "operations": ["uao.agent-planner:plan"],
+            "resources": ["notes/*"], "scopes": ["read"],
+            "max_calls": 10, "budget_units": 10,
+            "depth_remaining": 2,
+            "expires_at": "2026-12-20T00:00:00+00:00",
+            "context_pack_id": "ctx", "plan_bound": "plan",
+            "plan_approval_bound": "plan-approval-x"}
+
+    def test_child_grant_widening_named(self):
+        parent = self._parent()
+        child = {**parent, "id": "grant-child",
+                 "parent_grant_id": "grant-parent",
+                 "issuer": "agent-a", "operations": ["*"],
+                 "resources": ["*"], "scopes": ["*"],
+                 "max_calls": 100000, "budget_units": 100000,
+                 "depth_remaining": 2,
+                 "expires_at": "2027-12-20T00:00:00+00:00",
+                 "context_pack_id": "ctx-other",
+                 "plan_bound": "", "plan_approval_bound": ""}
+        violations = _child_grant_violations(child, parent)
+        self.assertGreaterEqual(len(violations), 8, violations)
+        narrow = {**parent, "id": "grant-child",
+                  "parent_grant_id": "grant-parent",
+                  "issuer": "agent-a", "max_calls": 5,
+                  "budget_units": 5, "depth_remaining": 1}
+        self.assertEqual(
+            _child_grant_violations(narrow, parent), [])
+
+    def test_approval_rows_vs_signed_template(self):
+        approval = {
+            "plan_approval_id": "plan-approval-x",
+            "document": {
+                "plan_id": "plan", "context_id": "ctx",
+                "owner_id": "vooo",
+                "grant_template": {
+                    "subject": "agent-a",
+                    "operations": ["uao.agent-planner:plan"],
+                    "resources": ["none"], "scopes": [],
+                    "ttl_seconds": 3600, "max_calls": 10,
+                    "budget_units": 10, "depth_remaining": 2}}}
+        grant = {
+            "issuer": "vooo", "subject": "agent-a",
+            "operations": ["*"], "resources": ["*"],
+            "scopes": [], "max_calls": 100000,
+            "budget_units": 100000, "depth_remaining": 2,
+            "context_pack_id": "ctx", "plan_bound": "plan",
+            "plan_approval_bound": "plan-approval-x",
+            "parent_grant_id": None,
+            "issued_at": "2026-12-19T00:00:00+00:00",
+            "expires_at": "2026-12-19T01:00:00+00:00"}
+        self.assertTrue(
+            _approval_grant_violations(grant, approval))
+        context = {
+            "allowed_operations": ["*"],
+            "allowed_resources": ["*"], "created_by": "vooo"}
+        self.assertTrue(
+            _approval_context_violations(context, approval))
 
 
 if __name__ == "__main__":

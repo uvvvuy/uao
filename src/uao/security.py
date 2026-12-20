@@ -19,7 +19,8 @@ from .errors import (
 )
 from .models import (
     ContextPack, Identity, LifecycleState, Operation, SideEffect,
-    resource_allowed, resource_pattern_is_narrower, resource_pattern_matches, utcnow,
+    grant_terms_digest, resource_allowed,
+    resource_pattern_is_narrower, resource_pattern_matches, utcnow,
 )
 from .registry import CapabilityRegistry
 
@@ -96,6 +97,18 @@ class DelegationGrant:
     # in the MAC-protected record); every child inherits it
     # and no delegation can drop it.  "" = not plan-bound.
     plan_bound: str = ""
+    # Round 7 (self-audit F13/F14): the exact approval
+    # document that issued this grant (its root), inherited
+    # by every child.  plan_bound alone let a session under
+    # document A execute document B's definition/budget for
+    # the same plan_id; execution is measured on this
+    # document, never on the latest one for the plan.
+    plan_approval_bound: str = ""
+    # Directive 7 P3: digest of the parent's terms at
+    # issuance ("" for roots / pre-round-7 rows).  The
+    # external verifier recomputes it from the exported
+    # parent row; rewriting the parent is visible absence.
+    parent_terms_digest: str = ""
     issued_at: datetime = field(default_factory=utcnow)
 
     def is_expired(self, now: datetime | None = None) -> bool:
@@ -136,6 +149,8 @@ def grant_digest(grant: "DelegationGrant") -> str:
         "parent_grant_id": grant.parent_grant_id,
         "budget_units": grant.budget_units, "issued_at": grant.issued_at,
         "plan_bound": grant.plan_bound,
+        "plan_approval_bound": grant.plan_approval_bound,
+        "parent_terms_digest": grant.parent_terms_digest,
     })
 
 
@@ -255,6 +270,7 @@ class DelegationAuthority:
         context_pack_id: str = "",
         budget_units: int = 100,
         plan_bound: str = "",
+        plan_approval_bound: str = "",
     ) -> DelegationGrant:
         # T4: no machine is a root of authority.  A system principal
         # can never issue a root grant, even if an admin enrolled it
@@ -285,6 +301,7 @@ class DelegationAuthority:
             context_pack_id=context_pack_id,
             budget_units=budget_units,
             plan_bound=str(plan_bound or ""),
+            plan_approval_bound=str(plan_approval_bound or ""),
         )
         with self._lock:
             state = self._record(grant)
@@ -387,6 +404,9 @@ class DelegationAuthority:
             budget_units=budget_units,
             # Q1: plan-bound is inherited, never droppable.
             plan_bound=parent.plan_bound,
+            # Round 7: the issuing document is inherited too.
+            plan_approval_bound=parent.plan_approval_bound,
+            parent_terms_digest=grant_terms_digest(parent),
         )
         return child, self._record(child)
 

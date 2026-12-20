@@ -4,8 +4,9 @@
 ومصدرها الوحيد `release.json` الناتج عن `release-check`
 (`scripts/gen-status.py` يفشل ولا يكتب بلا تقرير ناجح).
 السرد التاريخي في `CHANGELOG.md`، وحالة مراحل التوجيه السادس في
-`docs/HARDENING_DIRECTIVE_6.md` (Q0–Q8 منجزة؛ STOPان معدودان
-أدناه). يتحقق
+`docs/HARDENING_DIRECTIVE_6.md` (Q0–Q8 منجزة)، والتدقيق
+الذاتي العدائي على 0.9.0 في `docs/HARDENING_DIRECTIVE_7.md`
+(F13–F24؛ ليست توجيه مالك؛ STOPات معدودة أدناه). يتحقق
 `scripts/check-status-truth.py` من مطابقة الكتلة المولّدة
 لـ`release.json`.
 
@@ -39,7 +40,7 @@
 - الشجرة المحلية بلا commits والدفع قرار مالك لاحق؛ لا ادعاء
   HEAD نظيف أو نشر.
 
-## STOPات معلنة (الجولة 6: اثنان، لا ثالث صامت)
+## STOPات معلنة (لا صامت منها)
 
 - `hmac_only_purposes: ["admin_join"]` — الغرض البشري الوحيد
   الذي بقي HMAC بتصميمه: المؤسس المنضم غير مسجل تعريفًا
@@ -55,7 +56,12 @@
   غير متاح محليًا (لا تاريخ git في هذه الشجرة)، فبقي
   `docs/evidence/round5-red-v2.txt` توثيقًا صريحًا بلا نتيجة
   مخترعة؛ أحمر الجولة 6 كامل في `docs/evidence/round6-red.txt`
-  (F1–F11 كلها `ATTACK_ACCEPTED`).
+  (F1–F11 كلها `ATTACK_ACCEPTED`) وأحمر التدقيق الذاتي في
+  `docs/evidence/round7-red.txt` (F13–F24 كلها
+  `ATTACK_ACCEPTED` على 0.9.0).
+- منح فرعية صادرة قبل الجولة 7 لا حدث `grant.child_issued`
+  لها، فتتحقق خارجيًا `unbacked` بالاسم؛ لا إسناد رجعي،
+  وإعادة إصدارها تحت وثيقة حيّة هي الطريق.
 
 ## القرارات المعلقة
 
@@ -67,11 +73,11 @@
 <!-- GENERATED:BEGIN -->
 ## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)
 
-- إصدار الحزمة: 0.9.0
+- إصدار الحزمة: 0.10.0
 - نتيجة release-check: pass (ok=true)
-- توليد التقرير: 2026-12-19T14:47:51.193909+00:00
-- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 710
-- بوابة الطفرات: mutations=90, survived=0
+- توليد التقرير: 2026-12-20T00:02:38.669911+00:00
+- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 750
+- بوابة الطفرات: mutations=120, survived=0
 - نطاق الفحص: local-single-host
 - trust_model: kernel_fully_trusted_hmac
 - approval_independence: simulated

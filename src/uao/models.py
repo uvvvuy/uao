@@ -154,6 +154,83 @@ def resource_pattern_is_narrower(child: Any, parent: Any) -> bool:
     return True
 
 
+def grant_terms_fields(grant: Any) -> dict[str, Any]:
+    """Canonical authority terms of a grant row/object (P3).
+
+    ``parent_terms_digest`` on a child is this digest of its
+    parent at issuance; the external verifier recomputes it
+    from the exported parent row, so rewriting the parent
+    (not only the child) after issuance is visible.
+    """
+    def get(name, default=None):
+        if isinstance(grant, dict):
+            return grant.get(name, default)
+        return getattr(grant, name, default)
+    return {
+        "id": get("id"), "issuer": get("issuer"),
+        "subject": get("subject"),
+        "operations": sorted(get("operations") or ()),
+        "resources": list(get("resources") or ()),
+        "scopes": sorted(get("scopes") or ()),
+        "expires_at": get("expires_at"),
+        "issued_at": get("issued_at"),
+        "max_calls": get("max_calls"),
+        "budget_units": get("budget_units"),
+        "depth_remaining": get("depth_remaining"),
+        "tenant_id": get("tenant_id"),
+        "deployment_id": get("deployment_id"),
+        "context_pack_id": get("context_pack_id") or "",
+        "parent_grant_id": get("parent_grant_id"),
+        "plan_bound": get("plan_bound") or "",
+        "plan_approval_bound": get("plan_approval_bound") or "",
+    }
+
+
+def grant_terms_digest(grant: Any) -> str:
+    return digest({"grant_terms": grant_terms_fields(grant)})
+
+
+def operation_manifest_fields(row: Any) -> dict[str, Any]:
+    """Canonical operation-manifest terms (P1/I-USE)."""
+    def get(name, default=None):
+        if isinstance(row, dict):
+            return row.get(name, default)
+        return getattr(row, name, default)
+    return {
+        "component_id": get("component_id"),
+        "operation_id": get("operation_id", get("id")),
+        "version": get("version") or "",
+        "effect_class": get("effect_class") or "",
+        "side_effect": str(getattr(get("side_effect"), "value",
+                                   get("side_effect")) or ""),
+        "approval_required": bool(get("approval_required")),
+        "dual_control": bool(get("dual_control",
+                                 get("dual_approval_required"))),
+        "required_scopes": sorted(get("required_scopes") or ()),
+        "resource_template": get("resource_template") or "",
+        "cost_units": get("cost_units", 1),
+    }
+
+
+def operation_manifest_digest(row: Any) -> str:
+    return digest({"operation_manifest":
+                   operation_manifest_fields(row)})
+
+
+def component_manifest_digest(component_id: str, version: str,
+                              rows: Any) -> str:
+    return digest({
+        "component_manifest": {
+            "component_id": component_id, "version": version,
+            "operations": [
+                operation_manifest_fields(row) for row in sorted(
+                    rows, key=lambda r: str(
+                        r.get("operation_id", r.get("id"))
+                        if isinstance(r, dict) else
+                        getattr(r, "operation_id",
+                                getattr(r, "id", ""))))]}})
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 

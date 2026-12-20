@@ -10,7 +10,7 @@ import uuid
 from contextvars import ContextVar
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .canonical import digest, redact, scrub_text, scrub_value
@@ -91,6 +91,13 @@ class ToolCallAttempt:
     task_id: str = ""
     task_phase: str = ""
     arguments_digest: str = ""
+    # Directive 7 I-USE: the grant/session this attempt ran
+    # under and the kernel-derived cost, stamped by the
+    # kernel (never carrier-named) so the external verifier
+    # can re-derive the use chain from the export alone.
+    grant_id: str = ""
+    session_id: str = ""
+    budget_cost: int = 1
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
 
@@ -478,6 +485,7 @@ class ToolGateway:
         plan_id: str = "",
         task_id: str = "",
         task_phase: str = "",
+        session_id: str = "",
     ) -> GatewayResult:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
             raise ValidationError("idempotency_key is required")
@@ -757,6 +765,9 @@ class ToolGateway:
             task_id=task_id,
             task_phase=task_phase,
             arguments_digest=digest(arguments),
+            grant_id=grant.id if grant is not None else "",
+            session_id=session_id,
+            budget_cost=budget_cost,
         )
         # Reserve intent, idempotency, approval consumption, grant call
         # budget, and the audit event atomically before any effect.  If
@@ -801,6 +812,49 @@ class ToolGateway:
                         "arguments": redact(arguments),
                         "policy_decision_id": decision.id,
                         "approval_id": approval_id,
+                        # I-USE: kernel-stamped use chain.
+                        "operation": operation_key,
+                        "grant_id": attempt.grant_id,
+                        "actor_session_ref": attempt.session_id,
+                        "plan_id": plan_id, "task_id": task_id,
+                        "budget_cost": budget_cost,
+                        "attempt_terms_digest": digest({
+                            "attempt_terms": {
+                                "id": attempt.id,
+                                "actor": attempt.actor,
+                                "operation_key":
+                                    attempt.operation_key,
+                                "resource": attempt.resource,
+                                "action_digest":
+                                    attempt.action_digest,
+                                "idempotency_key":
+                                    attempt.idempotency_key,
+                                "policy_decision_id":
+                                    attempt.policy_decision_id,
+                                "approval_id": attempt.approval_id,
+                                "action_fingerprint":
+                                    attempt.action_fingerprint,
+                                "plan_id": attempt.plan_id,
+                                "task_id": attempt.task_id,
+                                "task_phase": attempt.task_phase,
+                                "arguments_digest":
+                                    attempt.arguments_digest,
+                                "grant_id": attempt.grant_id,
+                                "session_id": attempt.session_id,
+                                "budget_cost": attempt.budget_cost,
+                                "created_at":
+                                    attempt.created_at.astimezone(
+                                        timezone.utc).isoformat(),
+                            }}),
+                        "approval_required": bool(
+                            operation_obj is not None
+                            and operation_obj.approval_required),
+                        "dual_control": bool(
+                            operation_obj is not None
+                            and operation_obj.dual_approval_required),
+                        "class": (
+                            operation_obj.effect_class
+                            if operation_obj is not None else ""),
                     },
                 )
         except BaseException:

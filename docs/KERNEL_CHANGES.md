@@ -367,3 +367,72 @@ in the same change (10 of 17 locked files changed):
   `trust_model.py` computes the model (Q4); mutations rise
   71 to 90 with the section-4 set plus a generated-attack
   killer for the X2 mutation (Q8).
+
+## ABI 14 (2026-12-19, local, unpushed; round-7 self-audit)
+
+Narrowing only; no authority widened. A self-audit of 0.9.0
+(not an owner directive; docs/HARDENING_DIRECTIVE_7.md)
+reproduced approval-document mixing, execution after
+document expiry, unsigned-row trust in the external
+verifier, compensation before execution, replay burning
+the approval budget, and unaudited child-grant issuance.
+One locked file changed (`security.py`); the ABI rises for
+the grant-record field and the new audit event, and the
+lock hashes are refreshed in the same change:
+
+- `security.py`: `DelegationGrant.plan_approval_bound`
+  inside `grant_digest` and the MAC grant record, inherited
+  by every child grant and never droppable -- execution is
+  measured on the exact document that issued the
+  session/grant, never the latest document for the plan.
+- `kernel_host.py` dispatch (outside the lock, named here
+  because it is the ABI surface): a plan-approval session
+  never outlives its document (expiry caps the session and
+  kills execute/derivation/child issuance like revocation);
+  compensation requires a prior succeeded/unknown execute
+  attempt and refuses repetition; replay of a recorded
+  attempt is not charged to the approval budget again;
+  `grant_issue_child` appends a `grant.child_issued` chain
+  event naming the child and its exact terms.
+- Outside the lock, same round: `audit.py` external
+  verification trusts no unsigned row or flag (superseded
+  only for identity kinds with a chain-proven rotation,
+  founding only by chain event, child grants need their
+  issuance event and must narrow the parent, approval
+  grant/context rows match the signed template, duplicate
+  identity rows fail, live HMAC humans are named in
+  `hmac_humans`); mutations rise by the round-7 set.
+  Child grants issued before this round have no issuance
+  event and verify as unbacked by name -- declared, not
+  retro-backed.
+
+## ABI 15 (2026-12-19, local, unpushed; directive 7, I-USE)
+
+Merged with the round-7 self-audit above (same tree, same
+release): the auditor's directive and the self-audit
+F13-F24 ship together or not at all.
+
+- New kernel message `identity_rotate_attest`: the rotated
+  human signs, with the NEW Ed25519 key, the exact list of
+  HMAC artifact digests the rotation supersedes (P4).
+  Superseded is temporal and attested, never inferred.
+- `security.py`: `DelegationGrant.parent_terms_digest`
+  inside `grant_digest`; every child names the parent terms
+  it was issued under (P3/G2).
+- `gateway.py`: attempts stamp grant/session/budget_cost;
+  the intent event carries the I-USE chain (operation,
+  grant, actor_session_ref, plan/task, cost, approval
+  terms, attempt_terms_digest).
+- `kernel/core.py` + `kernel/server.py` +
+  `kernel/authority_table.py`: rotation computes and names
+  `superseded_artifacts`; attestation recorded as an
+  artifact and a `principal.rotation_attested` event.
+- `kernel/ed25519_verify.py` is now a re-export; the
+  verifier lives at `uao.ed25519_verify` so the external
+  verifier imports nothing from `uao.kernel` (rule 4).
+- Outside the lock: `uao.verify_use` (independent, copied
+  matcher/digests, AST-pinned imports) re-forces the
+  gateway decision over the export; `audit.py` exports
+  actor_session/attempt/operation_manifest/bootstrap/plan
+  rows and demands signed manifests (inbox approver or
+  bootstrap Ed25519 over component manifest digests).
