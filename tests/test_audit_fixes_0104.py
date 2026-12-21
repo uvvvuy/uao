@@ -117,6 +117,63 @@ class PlaceholderKeyTests(unittest.TestCase):
                     operator_key=b"a" * 8 + b"OperatorKey!2026xyz",
                     node_keys={"node-1": b"placeholder-node-key-123"})
 
+    def test_separator_case_repetition_variants_refused(self):
+        # Audit LOW on 0.10.4: CHANGE_ME_... evaded a literal
+        # "change-me" list.  The class is normalised matching:
+        # separators, case, letter runs and phrase repetition of
+        # every weak word, in the service and the cluster alike.
+        from uao.cluster import _refuse_placeholder_key
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity
+        weak = (
+            b"CHANGE_ME_CHANGE_ME_CHANGE_ME_1234",
+            b"change.me.change.me.123456",
+            b"ChangeMeChangeMe123456",
+            b"change__me--change__me--1234",
+            b"REPLACE_ME_REPLACE_ME_123456",
+            b"replace.me.replace.me.123456",
+            b"sample.sample.sample.123456",
+            b"SAMPLE_KEY_SAMPLE_KEY_123456",
+            b"default.default.12345678",
+            b"DeFaUlT_KeY_1234567890ab",
+            b"pass_word_pass_word_123",
+            b"passsword1234567890",
+            b"EXAMPLE--EXAMPLE--123456",
+            b"place_holder_place_holder_1",
+            b"your_key_here_1234567890",
+            b"abcabcabcabcabcabc",
+        )
+        for key in weak:
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+
+    def test_random_keys_not_refused(self):
+        # Normalisation must not become a blanket refusal: random
+        # keys (hex and base64url, deterministic here) and keys
+        # merely containing a fragment of a weak word pass.
+        import base64
+        import hashlib
+
+        from uao.cluster import _refuse_placeholder_key
+        from uao.service import ApiIdentity
+        accepted = 0
+        for i in range(200):
+            digest = hashlib.sha256(f"uao-weak-key-test-{i}".encode()).digest()
+            for key in (digest.hex().encode(),
+                        base64.urlsafe_b64encode(digest)):
+                ApiIdentity("operator-1", key, frozenset({"operator"}))
+                _refuse_placeholder_key("cluster operator", key)
+                accepted += 1
+        self.assertEqual(accepted, 400)
+        for key in (b"Ch4nge!Xq7vR2mZ9pL4nB8wS",
+                    b"Xq7!vR2#mZ9$pL4&nB8*wS3yT",
+                    b"correct-horse-battery-staple-9"):
+            ApiIdentity("operator-1", key, frozenset({"operator"}))
+            _refuse_placeholder_key("cluster operator", key)
+
 
 class TamperedStateHealthTests(unittest.TestCase):
     def _demo_state(self, tmp: str) -> Path:

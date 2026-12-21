@@ -479,3 +479,24 @@ the fix, in 0.10.1.
   and an allowlist for `external.*`.  Pre-16 intents
   (no `action_binding`/`context_id`) verify unbacked by
   name -- declared, not retro-backed.
+
+## ABI 17 (2026-12-20, local; generative attack on verify_use)
+
+- `models.py`: `resource_pattern_is_narrower` direction fixed
+  (`notes` is not narrower than `notes/*`); the verifier's copy
+  in `verify_use.py` (outside the lock) fixed identically and
+  both brute-forced against matching semantics.  Child-grant
+  issuance terms, context/envelope binding and signed
+  compensation/arguments landed outside the lock in the same
+  release (0.10.3); this section records the lock change the
+  release omitted to document here.
+
+## ABI 18 (2026-12-21, local; weak-key normalisation)
+
+- `canonical.py`: one shared `weak_key_marker` for the service
+  identity check and the cluster placeholder check, matching
+  weak/placeholder words after normalisation (case, separators,
+  letter runs, phrase repetition, repeated short unit).
+  `CHANGE_ME_CHANGE_ME_..._1234` evaded the literal lists
+  (auditor LOW on 0.10.4).  No message shape changes; the bump
+  is the lock's rule for any frozen-file change.

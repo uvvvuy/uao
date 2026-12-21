@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .canonical import redact, scrub_text
+from .canonical import redact, scrub_text, weak_key_marker
 from .errors import UAOError, ValidationError
 from .models import Identity
 from .ops import health_report
@@ -130,17 +130,11 @@ KNOWN_ROLES = frozenset(
 # non-loopback (TLS) exposure requires 32+ byte identity keys.
 MIN_IDENTITY_KEY_BYTES = 12
 NON_LOOPBACK_MIN_KEY_BYTES = 32
-_WEAK_KEY_MARKERS = (
-    "password", "change-me", "changeme", "letmein", "qwerty",
-    "12345678", "default-key", "example-key",
-    # F-03: public sample/placeholder values shipped in the repo
-    # (deploy/config/identities.example.json, run-local examples)
-    # are known to everyone; copying them must refuse startup,
-    # not authenticate.  The class, not only the exact strings:
-    "replace-", "replace_", "placeholder", "local-key",
-    "your-key", "your_key", "insert-",
-    "sample-key", "xxxx",
-)
+# F-03 + audit LOW on 0.10.4: public sample/placeholder values
+# shipped in the repo are known to everyone; copying them must
+# refuse startup, not authenticate.  Matching is normalised
+# (separators/case/repetition) in canonical.weak_key_marker, the
+# one list shared with the cluster.
 # Sane hard bounds: configuration outside them is refused, not clamped.
 MIN_BODY_BYTES, MAX_BODY_BYTES_LIMIT = 1024, 1024 * 1024
 MIN_RATE_PER_MINUTE, MAX_RATE_PER_MINUTE = 1, 5000
@@ -182,9 +176,7 @@ def _validate_identity_key(identity_id: str, key: bytes, *, minimum: int) -> Non
             f"({len(key)} bytes; minimum {minimum})"
         )
     lowered = key.decode("utf-8", "ignore").lower()
-    if lowered == identity_id.lower() or any(
-        marker in lowered for marker in _WEAK_KEY_MARKERS
-    ):
+    if lowered == identity_id.lower() or weak_key_marker(key) is not None:
         raise ValidationError(
             f"identity {identity_id!r} key is a known weak or "
             "placeholder/sample value; generate a long random key "

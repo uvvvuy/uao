@@ -10,6 +10,7 @@ state file; deleting the audit tail and reopening writable is refused.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -36,7 +37,11 @@ from uao.storage import SQLiteStore
 
 
 def key_for(identity_id: str) -> bytes:
-    return f"{identity_id}-fixture-key-Zx9Qw8Er7Ty6Ui5Op4As3".encode()
+    # Digest-derived: embedding the id verbatim put weak words
+    # (company.example-ops -> "example") into the fixture key,
+    # which the normalised weak-key check rightly refuses.
+    digest = hashlib.sha256(identity_id.encode()).hexdigest()[:24]
+    return f"fixture-{digest}-Zx9Qw8Er7Ty6".encode()
 
 
 def make_service(tmp: str, rate: int = 2) -> UaoService:

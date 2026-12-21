@@ -60,22 +60,21 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from .canonical import canonical_json, digest, redact, scrub_text, scrub_value
+from .canonical import (
+    canonical_json, digest, redact, scrub_text, scrub_value, weak_key_marker,
+)
 from .errors import AuthorizationError, BudgetExceeded, UAOError, ValidationError
 
 PROTOCOL_VERSION = "uao-cluster/1"
 OPERATOR_ID = "operator"
 
-_PLACEHOLDER_KEY_MARKERS = (
-    "replace-", "replace_", "placeholder", "local-key", "changeme",
-    "change-me", "example-key", "sample-key", "your-key", "xxxx",
-)
-
-
 def _refuse_placeholder_key(what: str, key: bytes) -> None:
-    """F-03 class: public sample/placeholder keys never authenticate."""
-    lowered = bytes(key or b"").decode("utf-8", "ignore").lower()
-    if any(marker in lowered for marker in _PLACEHOLDER_KEY_MARKERS):
+    """F-03 class: public sample/placeholder keys never authenticate.
+
+    Normalised matching (separators/case/repetition) via the one
+    shared list in canonical.weak_key_marker.
+    """
+    if weak_key_marker(key) is not None:
         raise ValidationError(
             f"{what} key is a placeholder/sample value; generate a "
             "long random key (shipped example values are public)")

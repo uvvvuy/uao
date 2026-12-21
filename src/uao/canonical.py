@@ -43,6 +43,54 @@ def is_secret_field_name(key: Any) -> bool:
     return any(marker in joined for marker in _SECRET_JOINED)
 
 
+# Weak/placeholder key words, matched only after normalisation so
+# separator, case, letter-run and phrase-repetition variants of the
+# same public value cannot slip past (CHANGE_ME_CHANGE_ME_..._1234
+# evaded a literal "change-me" list; audit LOW on 0.10.4).  One
+# shared list for the service and the cluster: two hand-kept lists
+# drift, and the drift is exactly where the hole was.
+_WEAK_KEY_WORDS = (
+    "password", "passwd", "changeme", "replace", "placeholder",
+    "example", "sample", "default", "letmein", "qwerty",
+    "12345678", "localkey", "yourkey", "insert", "testkey",
+    "demokey", "dummykey", "xxxx",
+)
+
+
+def _collapse_runs(text: str) -> str:
+    return re.sub(r"(.)\1+", r"\1", text)
+
+
+def weak_key_marker(key: bytes) -> str | None:
+    """Name of the weak/placeholder word in ``key``, else None.
+
+    Normalisation before matching: lower-case, drop every
+    non-alphanumeric separator (``change_me``/``change.me``/
+    ``change-me``/``changeme`` are one value), and collapse runs
+    of a repeated letter (``passsword``).  Phrase repetition
+    needs no special case: a repeated phrase contains the phrase.
+    A key that is one short unit repeated three or more times is
+    weak whatever the unit.  This is a denylist of known public
+    values, not an entropy proof: a random key that happens to
+    contain one of these words is refused too, by design.
+    """
+    text = bytes(key or b"").decode("utf-8", "ignore").lower()
+    alnum = re.sub(r"[^a-z0-9]+", "", text)
+    collapsed = _collapse_runs(alnum)
+    for marker in _WEAK_KEY_WORDS:
+        if marker in alnum:
+            return marker
+        folded = _collapse_runs(marker)
+        # Guard: "xxxx" folds to "x", which is in almost any key.
+        if len(folded) >= 4 and folded in collapsed:
+            return marker
+    for unit_len in range(1, len(alnum) // 3 + 1):
+        unit, rest = alnum[:unit_len], alnum[unit_len:]
+        if rest == unit * (len(rest) // unit_len) and len(alnum) >= 12:
+            return "repeated-unit"
+    return None
+
+
 def _normalise(value: Any, _depth: int = 0) -> Any:
     if _depth > 100:
         raise ValueError("value nesting is too deep to canonicalise safely")
