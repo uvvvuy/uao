@@ -65,6 +65,22 @@ from .errors import AuthorizationError, BudgetExceeded, UAOError, ValidationErro
 
 PROTOCOL_VERSION = "uao-cluster/1"
 OPERATOR_ID = "operator"
+
+_PLACEHOLDER_KEY_MARKERS = (
+    "replace-", "replace_", "placeholder", "local-key", "changeme",
+    "change-me", "example-key", "sample-key", "your-key", "xxxx",
+)
+
+
+def _refuse_placeholder_key(what: str, key: bytes) -> None:
+    """F-03 class: public sample/placeholder keys never authenticate."""
+    lowered = bytes(key or b"").decode("utf-8", "ignore").lower()
+    if any(marker in lowered for marker in _PLACEHOLDER_KEY_MARKERS):
+        raise ValidationError(
+            f"{what} key is a placeholder/sample value; generate a "
+            "long random key (shipped example values are public)")
+
+
 _MAX_BODY = 1_000_000
 _TS_WINDOW = 300
 
@@ -246,12 +262,14 @@ class ClusterCoordinator:
     lease_seconds: float = 15.0
 
     def __post_init__(self) -> None:
+        _refuse_placeholder_key("cluster operator", self.operator_key)
         if not self.operator_key or len(self.operator_key) < 16:
             raise ValidationError("cluster operator key must be at least 16 bytes")
         seen_keys = {self.operator_key}
         for node_id, key in self.node_keys.items():
             if node_id == OPERATOR_ID or not node_id or len(node_id) > 200:
                 raise ValidationError("invalid node_id (operator is reserved)")
+            _refuse_placeholder_key(f"node {node_id!r}", key)
             if len(key) < 16:
                 raise ValidationError(f"node key for {node_id!r} is too short")
             if key in seen_keys:
@@ -311,6 +329,7 @@ class ClusterCoordinator:
     def provision_node(self, node_id: str, key: bytes) -> None:
         if node_id == OPERATOR_ID or not node_id or len(node_id) > 200:
             raise ValidationError("invalid node_id (operator is reserved)")
+        _refuse_placeholder_key(f"node {node_id!r}", key)
         if len(key) < 16:
             raise ValidationError("node key must be at least 16 bytes")
         if key == self.operator_key or any(key == other for nid, other in self.node_keys.items() if nid != node_id):
@@ -2355,10 +2374,11 @@ def run_cluster_test(
     with tempfile.TemporaryDirectory(prefix="uao-cluster-") as tmp:
         tmp_path = Path(tmp)
         node_ids = [f"node-{i + 1}" for i in range(nodes)]
+        import secrets as _secrets
         node_keys = {
-            nid: f"cluster-{nid}-local-key-2026!".encode() for nid in node_ids
+            nid: _secrets.token_hex(24).encode() for nid in node_ids
         }
-        operator_key = b"cluster-operator-local-key-2026!"
+        operator_key = _secrets.token_hex(24).encode()
         coordinator = ClusterCoordinator(
             tmp_path / "cluster.db",
             node_keys=node_keys, operator_key=operator_key,

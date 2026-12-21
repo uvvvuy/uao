@@ -207,6 +207,27 @@ def health_report(
         with SQLiteStore(state_path, read_only=True) as store:
             summary = store.summary()
     alerts: list[dict[str, str]] = []
+    if summary and summary.get("authority_mac_verified") is False:
+        alerts.append({
+            "level": "critical", "code": "authority_mac_invalid",
+            "message_ar": (
+                "صفوف سلطة مُتلاعب بها أو غير موقّعة (MAC): "
+                + str(summary.get("authority_mac_error") or "")
+                + "؛ الحالة ليست سليمة ولو بدت سلسلة التدقيق سليمة")})
+    elif summary and summary.get("authority_mac_verified") is None:
+        alerts.append({
+            "level": "warning", "code": "authority_mac_unverified",
+            "message_ar": (
+                "لم يُتحقق من MAC صفوف السلطة في هذه القراءة "
+                "(مفتاح النواة غير متاح)؛ السلامة غير مثبتة")})
+    if summary and summary.get("audit_verification") == \
+            "chain_only_no_anchor":
+        alerts.append({
+            "level": "warning", "code": "audit_anchor_absent",
+            "message_ar": (
+                "لا مرساة تدقيق لهذه الحالة: سلسلة التجزئة وحدها "
+                "لا تكشف حذف ذيل الأحداث؛ احفظ مرساة ومفتاحها "
+                "خارج الجهاز")})
     if summary and not summary.get("audit_chain_valid", True):
         alerts.append({"level": "critical", "code": "audit_chain_invalid",
                        "message_ar": "سلسلة التدقيق غير سليمة؛ أوقف الكتابة وحقق"})

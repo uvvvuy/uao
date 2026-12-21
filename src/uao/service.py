@@ -133,6 +133,13 @@ NON_LOOPBACK_MIN_KEY_BYTES = 32
 _WEAK_KEY_MARKERS = (
     "password", "change-me", "changeme", "letmein", "qwerty",
     "12345678", "default-key", "example-key",
+    # F-03: public sample/placeholder values shipped in the repo
+    # (deploy/config/identities.example.json, run-local examples)
+    # are known to everyone; copying them must refuse startup,
+    # not authenticate.  The class, not only the exact strings:
+    "replace-", "replace_", "placeholder", "local-key",
+    "your-key", "your_key", "insert-",
+    "sample-key", "xxxx",
 )
 # Sane hard bounds: configuration outside them is refused, not clamped.
 MIN_BODY_BYTES, MAX_BODY_BYTES_LIMIT = 1024, 1024 * 1024
@@ -178,7 +185,11 @@ def _validate_identity_key(identity_id: str, key: bytes, *, minimum: int) -> Non
     if lowered == identity_id.lower() or any(
         marker in lowered for marker in _WEAK_KEY_MARKERS
     ):
-        raise ValidationError(f"identity {identity_id!r} key is a known weak value")
+        raise ValidationError(
+            f"identity {identity_id!r} key is a known weak or "
+            "placeholder/sample value; generate a long random key "
+            "per identity (the shipped example values are public "
+            "and refused)")
     if len(set(key)) < 6:
         raise ValidationError(f"identity {identity_id!r} key has too little variety")
     classes = sum((
@@ -1768,6 +1779,19 @@ def main() -> int:
 
 def serve(config: ServiceConfig) -> dict[str, Any]:
     service = UaoService(config)
+    # F-11: fail early, before binding, when the state cannot serve
+    # (e.g. a demo/simulated state with no enrolled owner): the
+    # kernel launch is probed now instead of at the first request.
+    try:
+        service._client().status()
+    except Exception as exc:
+        service.close()
+        raise ValidationError(
+            "refusing to serve: the kernel for this state did not "
+            f"start ({type(exc).__name__}: {exc}); a demo/simulated "
+            "state has no enrolled owner -- initialise a real state "
+            "first (uao init --state ... --admin ... --key-file ...) "
+            "and enroll the wrapper principals, then serve") from exc
     server = make_server(service)
     host, port = server.server_address[:2]
     scheme = "https" if config.tls_enabled else "http"

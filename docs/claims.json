@@ -6,7 +6,7 @@
       "id": "no-effect-outside-gateway",
       "text_ar": "لا أثر خارج البوابة؛ البوابة تتحقق من الهوية والتفويض والسياسة والموافقة ومنع التكرار ثم تنفذ وتسجل",
       "source_file": "README.md",
-      "source_line": 71,
+      "source_line": 79,
       "evidence_tests": [
         "tests.test_uao.ApprovalAndAuditTests.test_approval_digest_bound_one_time_no_self_approval",
         "tests.test_uao.GatewayTests.test_demo_read_write_replay_and_audit"
@@ -17,7 +17,7 @@
       "id": "approval-digest-one-time",
       "text_ar": "موافقة بشرية مرتبطة ببصمة الطلب الدقيقة، تُستهلك مرة واحدة، وتمنع الموافقة الذاتية وموافقة الوكيل",
       "source_file": "README.md",
-      "source_line": 81,
+      "source_line": 89,
       "evidence_tests": [
         "tests.test_uao.ApprovalAndAuditTests.test_approval_digest_bound_one_time_no_self_approval"
       ],
@@ -27,7 +27,7 @@
       "id": "audit-hash-chain-redacted",
       "text_ar": "سجل تدقيق بسلسلة بصمات Hash Chain مع حجب الأسرار وكشف العبث",
       "source_file": "README.md",
-      "source_line": 82,
+      "source_line": 90,
       "evidence_tests": [
         "tests.test_uao.ApprovalAndAuditTests.test_audit_chain_redacts_secrets_and_detects_tampering"
       ],
@@ -37,7 +37,7 @@
       "id": "child-grant-never-widens",
       "text_ar": "التفويض الفرعي لا يوسّع العمليات أو الموارد أو الصلاحيات أو العمر أو الميزانية أو العمق",
       "source_file": "README.md",
-      "source_line": 79,
+      "source_line": 87,
       "evidence_tests": [
         "tests.test_uao.ContextAndDelegationTests.test_child_grant_cannot_widen_anything"
       ],
@@ -47,7 +47,7 @@
       "id": "counting-component-level",
       "text_ar": "الوكلاء والأدوات تُعدّ عند مستوى المكوّن وإصداره فقط ولا تضخّمها النسخ أو العمليات",
       "source_file": "README.md",
-      "source_line": 77,
+      "source_line": 85,
       "evidence_tests": [
         "tests.test_uao.LifecycleAndCountingTests.test_counting_separates_components_from_everything_else"
       ],
@@ -57,7 +57,7 @@
       "id": "thirteen-contracts-fail-closed",
       "text_ar": "مدقق JSON Schema للعقود الثلاثة عشر يرفض fail-closed أي كلمة مفتاحية غير مدعومة أو مرجعًا خارجيًا",
       "source_file": "README.md",
-      "source_line": 88,
+      "source_line": 96,
       "evidence_tests": [
         "tests.test_contracts_inbox.JsonSchemaValidatorTests.test_all_thirteen_contracts_load_and_meta_check",
         "tests.test_contracts_inbox.JsonSchemaValidatorTests.test_unknown_keyword_and_external_ref_fail_closed",
@@ -69,7 +69,7 @@
       "id": "inbox-no-skip-no-self-approve",
       "text_ar": "خط اعتماد inbox متسلسل دون قفز مراحل والاعتماد من شخص مختلف عن المقدّم",
       "source_file": "README.md",
-      "source_line": 90,
+      "source_line": 98,
       "evidence_tests": [
         "tests.test_contracts_inbox.InboxPipelineTests.test_full_pipeline_no_skipping_and_no_self_approval"
       ],
@@ -79,7 +79,7 @@
       "id": "durable-resume-no-duplicate",
       "text_ar": "استئناف آمن بعد الإغلاق: الأثر المكتمل يُعاد من النتيجة المسجلة دون تنفيذ جديد",
       "source_file": "README.md",
-      "source_line": 84,
+      "source_line": 92,
       "evidence_tests": [
         "tests.test_persistence.PersistentDemoTests.test_demo_replays_after_restart_without_duplicate_effect"
       ],
@@ -89,7 +89,7 @@
       "id": "benchmark-honest-limits",
       "text_ar": "القياس المرجعي محلي أولي لا يثبت حجمًا ولا يغلق S0-013 ولا يقيس تكلفة مالية",
       "source_file": "README.md",
-      "source_line": 91,
+      "source_line": 99,
       "evidence_tests": [
         "tests.test_benchmark.BenchmarkReportTests.test_all_reference_tasks_succeed",
         "tests.test_benchmark.BenchmarkReportTests.test_no_scale_or_gate_or_money_claims"
@@ -100,7 +100,7 @@
       "id": "signed-service-nonce-csp",
       "text_ar": "خدمة API موقعة HMAC بـnonce أحادي دائم وواجهة بـCSP nonce دون unsafe-inline",
       "source_file": "README.md",
-      "source_line": 105,
+      "source_line": 113,
       "evidence_tests": [
         "tests.test_audit_core.ServiceTests.test_nonce_durable_across_instances",
         "tests.test_audit_core.ServiceTests.test_query_tamper_breaks_signature",
@@ -114,7 +114,7 @@
       "id": "workers-kill-recovery",
       "text_ar": "عمال متعددو العمليات بـlease/fencing واسترداد بعد قتل عامل دون أثر مكرر",
       "source_file": "README.md",
-      "source_line": 107,
+      "source_line": 115,
       "evidence_tests": [
         "tests.test_service_workers.WorkerQueueTest.test_killed_worker_recovers_without_duplicate_effect"
       ],
@@ -124,7 +124,7 @@
       "id": "vault-encrypted-grants",
       "text_ar": "خزنة أسرار محلية مشفرة بمنح مقيدة وتدوير/إبطال وحجب القيم",
       "source_file": "README.md",
-      "source_line": 99,
+      "source_line": 107,
       "evidence_tests": [
         "tests.test_security_connectors_ops.VaultTests.test_encrypted_at_rest_grant_lease_rotate_revoke"
       ],
@@ -134,7 +134,7 @@
       "id": "ssrf-guard",
       "text_ar": "HTTP محمي من SSRF بما فيه العناوين غير العامة وCGNAT ورفض redirects",
       "source_file": "README.md",
-      "source_line": 95,
+      "source_line": 103,
       "evidence_tests": [
         "tests.test_audit_execution.IsolationTests.test_ssrf_encoded_path_and_cgnat"
       ],
@@ -144,7 +144,7 @@
       "id": "orchestrator-dag",
       "text_ar": "منسق DAG باعتماديات وتوازٍ محدود وretry وتعويض واستئناف دون أثر مكرر",
       "source_file": "README.md",
-      "source_line": 96,
+      "source_line": 104,
       "evidence_tests": [
         "tests.test_orchestration.OrchestratorTests.test_dag_parallel_templates_and_selection"
       ],
@@ -154,7 +154,7 @@
       "id": "evaluation-hallucination",
       "text_ar": "تقييم جودة يكشف ادعاء النجاح بلا دليل (هلوسة تشغيلية)",
       "source_file": "README.md",
-      "source_line": 109,
+      "source_line": 117,
       "evidence_tests": [
         "tests.test_evaluation.EvaluationReportTests.test_hallucination_detected_and_rates"
       ],
@@ -164,7 +164,7 @@
       "id": "sbom-cyclonedx",
       "text_ar": "SBOM بصيغة CycloneDX ضمن سلسلة إمداد محلية fail-closed",
       "source_file": "README.md",
-      "source_line": 112,
+      "source_line": 120,
       "evidence_tests": [
         "tests.test_release_audit_supply.SbomTests.test_cyclonedx_shape"
       ],
@@ -174,7 +174,7 @@
       "id": "cluster-dead-node",
       "text_ar": "عنقود: عقدة ميتة تُعاد جدولة مهامها مع رفع epoch دون أثر مكرر",
       "source_file": "README.md",
-      "source_line": 115,
+      "source_line": 123,
       "evidence_tests": [
         "tests.test_cluster.TestNodeRegistry.test_dead_node_partitions_reassigned_with_epoch_bump"
       ],
@@ -184,7 +184,7 @@
       "id": "mutation-gate-guards-security-checks",
       "text_ar": "بوابة طفرات لا تقل عن 23 طفرة مقتولة، وفحص أمني جديد بلا طفرة تحرسه يُرفض في release-check",
       "source_file": "README.md",
-      "source_line": 53,
+      "source_line": 61,
       "evidence_tests": [
         "tests.test_mutation_killers.Q7MutationKillerTests.test_orchestrator_provider_guard_refuses_human_mode",
         "tests.test_mutation_killers.Q7MutationKillerTests.test_fingerprint_block_stops_key_rotation"
@@ -195,7 +195,7 @@
       "id": "linear-pattern-matcher",
       "text_ar": "أنماط مخططات JSON تُطابَق بمطابق Thompson NFA خطي، والأنماط الكارثية مرفوضة fail-closed",
       "source_file": "README.md",
-      "source_line": 54,
+      "source_line": 62,
       "evidence_tests": [
         "tests.test_linear_pattern.LinearPatternTests.test_catastrophic_patterns_refused_fail_closed",
         "tests.test_linear_pattern.LinearPatternTests.test_all_contract_patterns_accepted_and_agree_with_re"
@@ -217,7 +217,7 @@
       "id": "cluster-kill-stages-exactly-once",
       "text_ar": "قتل عامل العنقود في ثلاث مراحل يبقي الأثر الفريد=1، ووكيل TCP يقطع العقدة شبكيًا، والعامل يصل النواة عبر KernelClient",
       "source_file": "README.md",
-      "source_line": 55,
+      "source_line": 63,
       "evidence_tests": [
         "tests.test_cluster_kill_stages.ClusterKillStageTests.test_kill_after_effect_before_effect_record",
         "tests.test_cluster_kill_stages.ClusterKillStageTests.test_tcp_proxy_cuts_node_network_and_heals",
@@ -229,7 +229,7 @@
       "id": "generated-domains-kernel-unchanged",
       "text_ar": "20 حزمة مجال مولّدة تمر inbox موقعة وتنفذ خطة دون تغيير النواة، وsafety_envelope لا يُتجاوز بالموافقة أو النص أو الحذف",
       "source_file": "README.md",
-      "source_line": 55,
+      "source_line": 63,
       "evidence_tests": [
         "tests.test_domain_pack_proof.GeneratedDomainProofTests.test_twenty_generated_packs_inbox_plan_kernel_unchanged",
         "tests.test_domain_pack_proof.SignedPackTests.test_unsigned_and_forged_packs_refused",
@@ -241,7 +241,7 @@
       "id": "kernel-key-outside-state-dir-peercred",
       "text_ar": "في غير المحاكى مفتاح النواة خارج مجلد الحالة والافتراضي مرفوض، وSO_PEERCRED يقارن uid بالمبدأ المسجل على Linux مع إعلان غيابه في status، ونموذج الثقة معلن kernel_trusted_for_execution_humans_ed25519",
       "source_file": "README.md",
-      "source_line": 43,
+      "source_line": 51,
       "evidence_tests": [
         "tests.adversarial.test_round3.Round3Tests.test_a13_kernel_key_in_state_directory_refused",
         "tests.adversarial.test_round3.Round3Tests.test_t7_peercred_uid_mismatch_refused",
@@ -253,7 +253,7 @@
       "id": "dispatch-tables-per-profile",
       "text_ar": "جداول إرسال لكل ملف بحقول دقيقة؛ فرع approver القاموسي غائب في غير المحاكى وحقول زائدة مرفوضة، وبناء إنتاجي داخل عملية العميل مرفوض وin_process dev موسوم",
       "source_file": "README.md",
-      "source_line": 45,
+      "source_line": 53,
       "evidence_tests": [
         "tests.adversarial.test_round3.Round3Tests.test_a10_approve_approver_dict_unknown_field",
         "tests.adversarial.test_round3.Round3Tests.test_a11_build_universal_service_in_process_refused",
@@ -265,7 +265,7 @@
       "id": "resource-template-every-operation",
       "text_ar": "resource_template لكل عملية بما فيها القراءة أو none صريح ورفض resource مرسل حينها، وvalidate-manifest يرفض غيابه، وSTATUS مولّد بـtrust_model وapproval_independence",
       "source_file": "README.md",
-      "source_line": 46,
+      "source_line": 54,
       "evidence_tests": [
         "tests.adversarial.test_round3.Round3Tests.test_a12_read_operation_invented_resource_refused",
         "tests.adversarial.test_round3.Round3Tests.test_t10_validate_manifest_requires_resource_template"
@@ -276,7 +276,7 @@
       "id": "approval-document-exact-binding-external-rows",
       "text_ar": "التنفيذ على وثيقة اعتماد الجلسة/المنحة بعينها لا أحدث وثيقة، وانتهاؤها يقتل الجلسة والتنفيذ، والمتحقق الخارجي لا يثق بصف/علم غير موقّع وإصدار الفرعية حدث في السلسلة",
       "source_file": "README.md",
-      "source_line": 24,
+      "source_line": 32,
       "evidence_tests": [
         "tests.adversarial.test_round7.Round7Tests.test_f13_approval_mixing_session_bound_to_its_document",
         "tests.adversarial.test_round7.Round7Tests.test_f15_execute_after_approval_expiry_refused",
@@ -290,7 +290,7 @@
       "id": "single-use-authority-counted",
       "text_ar": "المحقق الخارجي يعدّ السلطة أحادية الاستعمال: موافقة واحدة لنية واحدة، واتجاه انحدار الجلسة يطابق النواة، وبصمة الإجراء يعاد حسابها من التصدير",
       "source_file": "README.md",
-      "source_line": 19,
+      "source_line": 27,
       "evidence_tests": [
         "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s1_approval_reuse_single_use",
         "tests.adversarial.test_selfaudit010.SelfAudit010Tests.test_s2a_session_on_child_intent_on_parent_unbacked",

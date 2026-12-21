@@ -17,7 +17,7 @@ UAO نواة تنسيق واحدة: تربط بها وكلاء ونماذج وأ
 mkdir -p ~/.uao && chmod 700 ~/.uao
 # حرّر ~/.uao/identities.json بهوياتك ومفاتيحك العشوائية، ثم:
 chmod 600 ~/.uao/identities.json
-cd ~/workspace/projects/uao
+# من جذر المستودع (المجلد الذي فيه pyproject.toml)
 UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh
 ```
 
@@ -69,7 +69,8 @@ PYTHONPATH=src python3 -m uao discover /path/to/project --quarantine /tmp/uao-qu
 ```bash
 PYTHONPATH=src python3 -m uao demo
 PYTHONPATH=src python3 -m uao plan-demo
-PYTHONPATH=src python3 -m uao capabilities
+PYTHONPATH=src python3 -m uao list-capabilities
+# capabilities --state <حالة مهيأة بـinit وموقّعة bootstrap>؛ التسلسل الكامل في README قسم inbox
 PYTHONPATH=src python3 -m uao evaluate
 PYTHONPATH=src python3 -m uao benchmark
 PYTHONPATH=src python3 -m uao scale-test

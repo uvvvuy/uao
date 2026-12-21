@@ -1941,7 +1941,34 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if report.get("ok") is True and report.get("audit_chain_valid") is True else 1
 
         if args.command == "capabilities":
-            kernel_process = _kernel_for(args.state, "universal-service", principal_id=args.principal, key_file=args.principal_key)
+            # F-02: no --state used to crash with a bare TypeError
+            # deep in _kernel_for; fail early and say what to do.
+            if not args.state:
+                raise UAOError(
+                    "capabilities requires --state <path> of an "
+                    "initialised state (uao init ... first); for the "
+                    "built-in demo/inbox catalog without a state use "
+                    "list-capabilities")
+            try:
+                kernel_process = _kernel_for(args.state, "universal-service", principal_id=args.principal, key_file=args.principal_key)
+            except Exception as exc:
+                if "bootstrap document is unsigned" in str(exc):
+                    raise UAOError(
+                        "capabilities: the bootstrap document beside "
+                        "the state is unsigned; sign it with an "
+                        "enrolled owner and approver first (uao "
+                        "bootstrap sign --owner ... --owner-key ... "
+                        "--approver ... --approver-key ... --out "
+                        f"<state>.bootstrap.json) ({exc})") from exc
+                if "NoOwnerEnrolled" in str(exc):
+                    raise UAOError(
+                        "capabilities: this state has no enrolled "
+                        "owner (a demo/simulated state cannot serve "
+                        "the universal-service profile); initialise "
+                        "a real state with uao init and enroll the "
+                        "wrapper principals, or use list-capabilities "
+                        f"for the demo catalog ({exc})") from exc
+                raise
             try:
                 catalog = kernel_process.client.call("catalog", {})
                 payload = {
@@ -2054,7 +2081,12 @@ def main(argv: list[str] | None = None) -> int:
             with SQLiteStore(args.state, read_only=True) as store:
                 summary = store.summary()
             _print(summary)
-            return 0 if summary.get("audit_chain_valid") is True else 1
+            # F-04: tampered authority rows are not a healthy status
+            # even when the audit chain hashes still verify.
+            return 0 if (
+                summary.get("audit_chain_valid") is True
+                and summary.get("authority_mac_verified") is not False
+            ) else 1
 
         if args.command == "list-contracts":
             schemas = load_contract_schemas()

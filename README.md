@@ -2,7 +2,15 @@
 
 **Universal Adaptive Orchestrator**
 
-الإصدار الحالي 0.10.3 (محلي، مضيف واحد ضمن النطاق المختبر). ما يلي في هذه الفقرة سرد تاريخي لنشأة المشروع لا وصف للإصدار الحالي: هذه نواة UAO التنفيذية المحلية بدأت Walking Skeleton كبر إلى محولات شاملة ومنسق DAG وخزنة أسرار محلية وهوية موقعة وعزل تنفيذ وموصلات قالبية ومخطط أهداف وتشغيل/نسخ احتياطي وإثبات حجم محلي (1000 وكيل + 1000 أداة مسجلة ومعتمدة ومفعّلة في عملية واحدة)، ثم خدمة API محلية موقعة وواجهة ويب عربية وعمال متعددو العمليات على مضيف واحد واكتشاف ثابت للمشاريع المجهولة وتقييم جودة ذهبي/عدائي، ثم إصدار محلي مصلّب 0.2.0: TLS وRBAC أدق ومرساة تدقيق خارجية وسلسلة إمداد SBOM/تراخيص/ثغرات وفوضى/حمل وحزمة إصدار، ثم 0.3.0: بروتوكول توزيع متعدد العقد (عقد موقعة وعمال بعيدون وتجزئة وحصص مزود ومحول حاوية اختياري) مختبر بعمليات ومنافذ منفصلة على مضيف واحد. ليست إنتاجًا موزعًا، ولا تدّعي أن أي نظام خارجي يعمل قبل ربطه واعتماده ومنحه صلاحية.
+الإصدار الحالي 0.10.4 (محلي، مضيف واحد ضمن النطاق المختبر). ما يلي في هذه الفقرة سرد تاريخي لنشأة المشروع لا وصف للإصدار الحالي: هذه نواة UAO التنفيذية المحلية بدأت Walking Skeleton كبر إلى محولات شاملة ومنسق DAG وخزنة أسرار محلية وهوية موقعة وعزل تنفيذ وموصلات قالبية ومخطط أهداف وتشغيل/نسخ احتياطي وإثبات حجم محلي (1000 وكيل + 1000 أداة مسجلة ومعتمدة ومفعّلة في عملية واحدة)، ثم خدمة API محلية موقعة وواجهة ويب عربية وعمال متعددو العمليات على مضيف واحد واكتشاف ثابت للمشاريع المجهولة وتقييم جودة ذهبي/عدائي، ثم إصدار محلي مصلّب 0.2.0: TLS وRBAC أدق ومرساة تدقيق خارجية وسلسلة إمداد SBOM/تراخيص/ثغرات وفوضى/حمل وحزمة إصدار، ثم 0.3.0: بروتوكول توزيع متعدد العقد (عقد موقعة وعمال بعيدون وتجزئة وحصص مزود ومحول حاوية اختياري) مختبر بعمليات ومنافذ منفصلة على مضيف واحد. ليست إنتاجًا موزعًا، ولا تدّعي أن أي نظام خارجي يعمل قبل ربطه واعتماده ومنحه صلاحية.
+
+## إصدار 0.10.4 — إصلاح M-01: لا مؤشر SQLite يهرب من القفل (محلي، مضيف واحد)
+
+- إعادة تدقيق خارجية على 0.10.3 أكدت الأرقام الأمنية لكنها كشفت عيب حتمية حقيقيًا (M-01): اختبار `test_backup_restore_health_gate` فشل 5 مرات من 25، و`release-check` طرفًا لطرف خرج 1 عند المدقق. أي أن ادعاء «أخضر كاملًا» في 0.10.3 لم يكن حتميًا، والعيب سابق لذلك الإصدار. السبب الجذري في طبقة التخزين: `SQLiteStore._execute` كان يحرر القفل بعد `execute` ويعيد مؤشرًا حيًا على اتصال واحد مشترك بين خيوط المنسق (`check_same_thread=False`) ليُقرأ خارج القفل، فتفسد جملة خيط آخر قراءة الأول: أعمدة `PRAGMA table_info(plan_approvals)` فارغة أحيانًا فتُرفض موافقة سليمة برسالة كاذبة «no MAC column (pre-U3 state)»، وصفوف ناقصة و`IndexError`. كان يفشل مغلقًا (لا تجاوز بوابة) لكنه يفشل خططًا مشروعة عشوائيًا ويطلق تعويضات.
+- الإصلاح جذري في الفئة كلها: `_execute` يجلب الصفوف داخل القفل ويعيد قائمة tuples عادية، و`_execute_one`/`_execute_write` للصف الواحد و`rowcount` داخل القفل؛ كل استعمال مباشر للاتصال المشترك في `storage.py` (تهيئة وهجرة وتحقق MAC ومرساة و`checkpoint`/`close`) صار عبر هذه المسارات أو تحت القفل نفسه، والمعاملات المتداخلة تبقى ذرية تحت `RLock` واحد من `BEGIN IMMEDIATE` إلى `COMMIT`/`ROLLBACK`. فُحصت الاتصالات المشتركة الأخرى (`workers.py`/`cluster.py`): تجلب أصلًا تحت قفلها ومساعداتها لا تُستدعى إلا مقفلة، فلم تحتج تغييرًا.
+- الحارس: اختبار إجهاد تزامن عبر الواجهة العامة (`tests/test_storage_concurrency.py`: ستة قرّاء على مسار `load_records("plan_approvals")` نفسه وأربعة كتّاب، بفاصل تبديل GIL مصغّر) يفشل بثقة على النمط القديم (رسالة MAC الكاذبة و`IndexError` وصفوف مفقودة) وينجح دائمًا بعده، وطفرة `m159-cursor-escapes-lock` تعيد جلب الصفوف خارج القفل فيقتله الاختبار. حدود: تزامن خيوط داخل عملية واحدة على مضيف واحد؛ لا ادعاء لتزامن متعدد العمليات على الاتصال نفسه (الكاتب الواحد مقفل بملف قفل)، ولا إنتاج موزع ولا KMS/HSM/IdP ولا إغلاق S0-013، و`admin_join` على HMAC معلن، والترخيص قرار مالك لم يُحسم ولم يُخترع `LICENSE`.
+
+- تدقيق مستقل ثانٍ على 0.10.3 (F-01..F-06) أُدمج في هذا الإصدار: أوامر inbox/capabilities الموثقة صارت تسلسلًا كاملًا قابلًا للتنفيذ حرفيًا من الصفر (init وتسجيل فاعلين وتوقيع bootstrap ثم scan/inspect/test/approve/enable بـ`--key-file`) ويشغّله اختبار يستخرجه من هذا الملف؛ `capabilities` بلا `--state` أو على حالة demo يفشل مبكرًا برسالة واضحة لا `TypeError`؛ مفاتيح العينة النائبة العامة (`REPLACE-...` وأخواتها) مرفوضة في كود الخدمة والعنقود لا في الوثائق فقط؛ `status`/`health` يتحققان من MAC صفوف السلطة عند توفر مفتاح النواة ويعلنان عدم التحقق صراحة عند غيابه، وغياب مرساة التدقيق يُسمّى `chain_only_no_anchor` مع تنبيه أن حذف الذيل غير قابل للكشف بلا مرساة خارج الجهاز؛ `sbom.cdx.json` مولّد حتميًا وملتزم (لا تبعيات خارجية، ترخيص `NOASSERTION` لأن الترخيص قرار مالك لم يُحسم ولم يُخترع `LICENSE`)؛ و`serve` على حالة demo يرفض الإقلاع مبكرًا برسالة إرشادية، وبقايا ملفات القبول المؤقتة في `/tmp` تُحذف عند الإغلاق.
 
 ## إصدار 0.10.3 — هجوم توليدي على verify_use في 0.10.2: الأبواب المجاورة (محلي، مضيف واحد)
 
@@ -130,7 +138,7 @@ UAO **نواة تنسيق واحدة ثابتة**. لا نعيد بناء الن
 يتطلب Python 3.11 أو أحدث، وبلا أي اعتماديات خارجية في هذه الشريحة.
 
 ```bash
-cd ~/workspace/projects/uao
+# من جذر المستودع (المجلد الذي فيه pyproject.toml)
 PYTHONPATH=src python3 -m uao demo
 PYTHONPATH=src python3 -m uao demo --state /tmp/uao-state.db
 PYTHONPATH=src python3 -m uao demo --state /tmp/uao-state.db
@@ -141,7 +149,7 @@ PYTHONPATH=src python3 -m uao validate-manifest capabilities/inbox/example-text-
 PYTHONPATH=src python3 -m uao scan-inbox
 PYTHONPATH=src python3 -m uao benchmark
 PYTHONPATH=src python3 -m uao benchmark --iterations 20 --json --report /tmp/uao-benchmark.json
-PYTHONPATH=src python3 -m uao capabilities
+# capabilities تحتاج حالة مهيأة وموقّعة bootstrap: التسلسل الكامل القابل للتنفيذ في قسم inbox أسفل
 PYTHONPATH=src python3 -m uao plan-demo
 PYTHONPATH=src python3 -m uao plan-demo --state /tmp/uao-universal.db
 PYTHONPATH=src python3 -m uao plan-status --state /tmp/uao-universal.db --id acceptance-plan
@@ -175,21 +183,43 @@ UAO_NODE_KEY='...' PYTHONPATH=src python3 -m uao cluster worker \
 
 قبل أول تشغيل على ملف غير محاكى لا تخترع النواة إنسانًا (T6): أنشئ مفتاحك بنفسك (0600، ‏32 بايت على الأقل) ثم `uao init --state ... --kernel-key-file <خارج مجلد الحالة> --admin ... --controller ... --key-file ...` (T7: الافتراضي `<state>.kernel.key` مرفوض في غير المحاكى)، وسجّل معتمِدًا بـ`uao principal enroll`، ووقّع bootstrap كلٌّ بمفتاحه: `uao bootstrap sign --signer ... --role owner|approver --key-file ... --out <state>.bootstrap.json`. بلا مالك مسجّل تفشل البداية بـ`NoOwnerEnrolled`، ومفاتيح البشر لا تُصدَّر من النواة. حالة قديمة فيها `bootstrap-owner`/`bootstrap-approver` محاكيان تُعلَّم `trust: simulated_legacy` وتُرفض توقيعاتهما حتى يسجّل مالك حقيقي ويبطلهما بـ`uao principal revoke`.
 
+التسلسل التالي قابل للتنفيذ حرفيًا من الصفر من جذر المستودع (ويشغّله اختبار آلي مستخرجًا إياه من هذا الملف نفسه حتى لا ينحرف التوثيق عن الكود). يستعمل `--single-operator` المعلن صراحة (شخص واحد يدير كل الأدوار، ويظهر التحذير في الحالة)؛ النشر الحقيقي بنصاب k=2 هو الافتراضي ويحتاج مؤسسًا ثانيًا عند `init`. حالة `demo` المحاكاة لا تصلح هنا: بلا مالك مسجّل تفشل البداية بـ`NoOwnerEnrolled` قصدًا.
+
 ```bash
-cd ~/workspace/projects/uao
-PYTHONPATH=src python3 -m uao inbox scan --state /tmp/uao-state.db --submitted-by submitter-1
-PYTHONPATH=src python3 -m uao inbox status --state /tmp/uao-state.db
-PYTHONPATH=src python3 -m uao inbox inspect --state /tmp/uao-state.db --id org.example.text-normalizer --actor inspector-1
-PYTHONPATH=src python3 -m uao inbox test --state /tmp/uao-state.db --id org.example.text-normalizer --actor tester-1
-PYTHONPATH=src python3 -m uao inbox approve --state /tmp/uao-state.db --id org.example.text-normalizer --actor approver-1
-PYTHONPATH=src python3 -m uao inbox enable --state /tmp/uao-state.db --id org.example.text-normalizer --actor operator-1
-PYTHONPATH=src python3 -m uao inbox status --state /tmp/uao-state.db --id org.example.text-normalizer
+# من جذر المستودع (المجلد الذي فيه pyproject.toml)؛ مجلد تجربة جديد فارغ
+export UAO_DEMO_DIR="${UAO_DEMO_DIR:-/tmp/uao-inbox-demo}"
+mkdir -p "$UAO_DEMO_DIR/state" "$UAO_DEMO_DIR/keys" "$UAO_DEMO_DIR/wrapper-keys"
+export UAO_KERNEL_KEY_FILE="$UAO_DEMO_DIR/kernel.key"
+export UAO_WRAPPER_KEY_DIR="$UAO_DEMO_DIR/wrapper-keys"
+umask 077
+for n in admin cli inspector tester approver operator; do
+  python3 -c 'import secrets,sys; open(sys.argv[1],"wb").write(secrets.token_hex(32).encode())' "$UAO_DEMO_DIR/keys/$n.key"
+  chmod 600 "$UAO_DEMO_DIR/keys/$n.key"
+done
+cp "$UAO_DEMO_DIR/keys/cli.key" "$UAO_WRAPPER_KEY_DIR/state-state.cli-local.key"
+chmod 600 "$UAO_WRAPPER_KEY_DIR/state-state.cli-local.key"
+S="$UAO_DEMO_DIR/state/state.db"
+PYTHONPATH=src python3 -m uao init --state "$S" --admin admin-1 --controller admin-1 --key-file "$UAO_DEMO_DIR/keys/admin.key" --kernel-key-file "$UAO_KERNEL_KEY_FILE" --single-operator
+PYTHONPATH=src python3 -m uao principal enroll --state "$S" --id cli:local --kind system --controller wrapper --key-file "$UAO_DEMO_DIR/keys/cli.key" --roles admin --by admin-1 --by-key "$UAO_DEMO_DIR/keys/admin.key" --os-uid "$(id -u)"
+for pair in "inspector-1 inspector" "tester-1 tester" "approver-1 approver" "operator-1 operator"; do
+  set -- $pair
+  PYTHONPATH=src python3 -m uao principal enroll --state "$S" --id "$1" --kind human --controller "$1" --key-file "$UAO_DEMO_DIR/keys/${2}.key" --roles "$2" --by admin-1 --by-key "$UAO_DEMO_DIR/keys/admin.key"
+done
+PYTHONPATH=src python3 -m uao bootstrap sign --owner admin-1 --owner-key "$UAO_DEMO_DIR/keys/admin.key" --approver approver-1 --approver-key "$UAO_DEMO_DIR/keys/approver.key" --out "$S.bootstrap.json"
+PYTHONPATH=src python3 -m uao inbox scan --state "$S" --submitted-by cli:local
+PYTHONPATH=src python3 -m uao inbox status --state "$S"
+PYTHONPATH=src python3 -m uao inbox inspect --state "$S" --id org.example.text-normalizer --actor inspector-1 --key-file "$UAO_DEMO_DIR/keys/inspector.key"
+PYTHONPATH=src python3 -m uao inbox test --state "$S" --id org.example.text-normalizer --actor tester-1 --key-file "$UAO_DEMO_DIR/keys/tester.key"
+PYTHONPATH=src python3 -m uao inbox approve --state "$S" --id org.example.text-normalizer --actor approver-1 --key-file "$UAO_DEMO_DIR/keys/approver.key"
+PYTHONPATH=src python3 -m uao inbox enable --state "$S" --id org.example.text-normalizer --actor operator-1 --key-file "$UAO_DEMO_DIR/keys/operator.key"
+PYTHONPATH=src python3 -m uao inbox status --state "$S" --id org.example.text-normalizer
+PYTHONPATH=src python3 -m uao capabilities --state "$S"
 ```
 
 ## الاختبارات
 
 ```bash
-cd ~/workspace/projects/uao
+# من جذر المستودع (المجلد الذي فيه pyproject.toml)
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 

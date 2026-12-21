@@ -59,13 +59,24 @@ class UniversalSystem:
     http_server: ThreadingHTTPServer | None = None
     shared: dict[str, Any] | None = None
     bootstrap_mode: str = "signed"
+    # Temporary scenario data DB owned by this system (deleted on
+    # close; previously leaked one uao-acceptance-*.data.db in /tmp
+    # per in-process build -- F-08).
+    _temp_data_db: Path | None = None
 
     def close(self) -> None:
         if self.http_server is not None:
             self.http_server.shutdown()
             self.http_server.server_close()
+            self.http_server = None
         if self.store is not None:
             self.store.close()
+            self.store = None
+        if self._temp_data_db is not None:
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                Path(str(self._temp_data_db) + suffix).unlink(
+                    missing_ok=True)
+            self._temp_data_db = None
 
 
 def _start_local_http(shared: dict[str, Any]) -> tuple[ThreadingHTTPServer, str]:
@@ -197,6 +208,7 @@ def build_universal_system(
     server, base_url = _start_local_http(shared)
 
     # Data source: a tiny read-only SQLite database beside the state.
+    temp_data_db: Path | None = None
     if state_path:
         data_db = Path(state_path).expanduser().resolve().with_suffix(".data.db")
         data_db.parent.mkdir(parents=True, exist_ok=True)
@@ -207,6 +219,7 @@ def build_universal_system(
     else:
         fd, name = tempfile.mkstemp(prefix="uao-acceptance-", suffix=".data.db")
         os.close(fd); data_db = Path(name); os.chmod(data_db, 0o600)
+        temp_data_db = data_db
     conn = sqlite3.connect(str(data_db), timeout=5.0)
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY, text TEXT)")
@@ -387,6 +400,7 @@ def build_universal_system(
         http_server=server,
         shared=shared,
         bootstrap_mode=bootstrap_mode,
+        _temp_data_db=temp_data_db,
     )
 
 

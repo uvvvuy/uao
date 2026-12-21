@@ -1,0 +1,236 @@
+"""Regression tests for the independent audit findings F-01..F-06
+and LOW items, fixed in 0.10.4 alongside M-01.
+
+F-01 documented inbox/capabilities commands did not run as written;
+F-02 capabilities crashed with a bare TypeError / NoOwnerEnrolled;
+F-03 public placeholder sample keys authenticated in the service;
+F-04 status/health called MAC-tampered state healthy;
+F-05 tail deletion without an anchor was silently "valid";
+F-06 no committed SBOM (licence stays an owner decision);
+LOW developer path in docs, /tmp leftovers, serve failing late.
+"""
+
+import glob
+import io
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _run_cli(*argv: str) -> tuple[int, str]:
+    from uao.cli import main as cli_main
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        code = cli_main(list(argv))
+    return code, buffer.getvalue()
+
+
+class DocumentedCommandsTests(unittest.TestCase):
+    def test_readme_inbox_sequence_runs_literally_from_scratch(self):
+        # F-01: extract the documented bash block from README itself
+        # so docs and code cannot drift apart silently.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```bash\n(.*?)```", readme, re.S)
+        sequence = [b for b in blocks if "inbox scan" in b]
+        self.assertEqual(len(sequence), 1, "inbox block not found once")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["UAO_DEMO_DIR"] = str(Path(tmp) / "demo")
+            env.pop("UAO_KERNEL_KEY_FILE", None)
+            env.pop("UAO_WRAPPER_KEY_DIR", None)
+            proc = subprocess.run(
+                ["bash", "-e", "-c", sequence[0]],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+                timeout=300)
+            self.assertEqual(
+                proc.returncode, 0,
+                proc.stdout[-3000:] + proc.stderr[-3000:])
+            self.assertIn('"state": "ENABLED"', proc.stdout)
+            self.assertIn("قدرات UAO المرتبطة محليًا", proc.stdout)
+
+    def test_no_developer_path_in_user_docs(self):
+        for rel in ("README.md", "docs/USER_GUIDE_AR.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("~/workspace/projects", text, rel)
+
+
+class CapabilitiesEarlyErrorTests(unittest.TestCase):
+    def test_capabilities_without_state_is_clear_not_typeerror(self):
+        code, out = _run_cli("capabilities")
+        self.assertEqual(code, 1)
+        self.assertIn("capabilities requires --state", out)
+        self.assertNotIn("TypeError", out)
+
+    def test_capabilities_on_demo_state_explains_no_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = str(Path(tmp) / "demo.db")
+            code, _ = _run_cli("demo", "--state", state)
+            self.assertEqual(code, 0)
+            code, out = _run_cli("capabilities", "--state", state)
+            self.assertEqual(code, 1)
+            self.assertTrue(
+                "no enrolled owner" in out
+                or "bootstrap document" in out, out[-2000:])
+
+
+class PlaceholderKeyTests(unittest.TestCase):
+    def test_service_refuses_shipped_placeholder_keys(self):
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity
+        example = json.loads(
+            (ROOT / "deploy" / "config" / "identities.example.json")
+            .read_text(encoding="utf-8"))
+        for identity_id, entry in example.items():
+            with self.assertRaises(ValidationError, msg=identity_id):
+                ApiIdentity(identity_id, entry["key"].encode(),
+                            frozenset(entry["roles"]))
+        for weak in (b"REPLACE-with-a-long-random-local-key-9",
+                     b"Op3rator-Local-Key!2026",
+                     b"placeholder-key-1234567890",
+                     b"your-key-here-1234567890ab"):
+            with self.assertRaises(ValidationError, msg=weak):
+                ApiIdentity("operator-1", weak, frozenset({"operator"}))
+
+    def test_cluster_refuses_placeholder_keys(self):
+        from uao.cluster import ClusterCoordinator
+        from uao.errors import ValidationError
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValidationError):
+                ClusterCoordinator(
+                    path=Path(tmp) / "c.db",
+                    operator_key=b"REPLACE-with-a-long-random-key-1")
+            with self.assertRaises(ValidationError):
+                ClusterCoordinator(
+                    path=Path(tmp) / "c.db",
+                    operator_key=b"a" * 8 + b"OperatorKey!2026xyz",
+                    node_keys={"node-1": b"placeholder-node-key-123"})
+
+
+class TamperedStateHealthTests(unittest.TestCase):
+    def _demo_state(self, tmp: str) -> Path:
+        state = Path(tmp) / "state.db"
+        code, _ = _run_cli("demo", "--state", str(state))
+        self.assertEqual(code, 0)
+        return state
+
+    def test_status_and_health_name_mac_tampering(self):
+        from uao.ops import health_report
+        from uao.storage import SQLiteStore
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._demo_state(tmp)
+            conn = sqlite3.connect(str(state))
+            try:
+                conn.execute(
+                    "UPDATE approvals SET status='pending' "
+                    "WHERE status='consumed'")
+                conn.commit()
+            finally:
+                conn.close()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                with SQLiteStore(state, read_only=True) as store:
+                    summary = store.summary()
+            self.assertIs(summary["authority_mac_verified"], False)
+            self.assertIn("approvals", summary["authority_mac_error"])
+            health = health_report(state)
+            self.assertFalse(health["healthy"], health["alerts"])
+            self.assertIn(
+                "authority_mac_invalid",
+                [a["code"] for a in health["alerts"]])
+            code, out = _run_cli("status", "--state", str(state))
+            self.assertEqual(code, 1, out[-1000:])
+
+    def test_anchor_absence_is_explicit_not_silent_valid(self):
+        from uao.ops import health_report
+        from uao.storage import SQLiteStore
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self._demo_state(tmp)
+            # Copy the DB alone: no anchor directory/key beside it.
+            copy = Path(tmp) / "copy" / "state.db"
+            copy.parent.mkdir()
+            copy.write_bytes(state.read_bytes())
+            for suffix in (".kernel.key",):
+                src = Path(str(state) + suffix)
+                if src.is_file():
+                    Path(str(copy) + suffix).write_bytes(
+                        src.read_bytes())
+                    Path(str(copy) + suffix).chmod(0o600)
+            conn = sqlite3.connect(str(copy))
+            try:
+                conn.execute(
+                    "DELETE FROM audit_events WHERE sequence > "
+                    "(SELECT MAX(sequence) - 3 FROM audit_events)")
+                conn.commit()
+            finally:
+                conn.close()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                with SQLiteStore(copy, read_only=True) as store:
+                    summary = store.summary()
+            # Chain hashes of the remaining prefix still verify, but
+            # the summary must say tail deletion is undetectable here.
+            self.assertEqual(
+                summary["audit_verification"], "chain_only_no_anchor")
+            self.assertIs(summary["audit_tail_protected"], False)
+            health = health_report(copy)
+            self.assertIn(
+                "audit_anchor_absent",
+                [a["code"] for a in health["alerts"]])
+
+
+class SbomTests(unittest.TestCase):
+    def test_committed_sbom_matches_deterministic_regeneration(self):
+        proc = subprocess.run(
+            [sys.executable, "scripts/gen-sbom.py", "--check"],
+            cwd=ROOT, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        document = json.loads(
+            (ROOT / "sbom.cdx.json").read_text(encoding="utf-8"))
+        self.assertEqual(document["bomFormat"], "CycloneDX")
+        self.assertEqual(document["components"], [])
+        self.assertFalse((ROOT / "LICENSE").exists(),
+                         "licence is an owner decision; never invented")
+
+
+class LowFixesTests(unittest.TestCase):
+    def test_universal_system_close_leaves_no_temp_data_db(self):
+        from uao.scenarios import build_universal_system
+        before = set(glob.glob("/tmp/uao-acceptance-*"))
+        system = build_universal_system()
+        system.close()
+        after = set(glob.glob("/tmp/uao-acceptance-*"))
+        self.assertEqual(after - before, set())
+
+    def test_serve_on_demo_state_fails_early_with_guidance(self):
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity, ServiceConfig, serve
+        with tempfile.TemporaryDirectory() as tmp:
+            state = str(Path(tmp) / "demo.db")
+            code, _ = _run_cli("demo", "--state", state)
+            self.assertEqual(code, 0)
+            config = ServiceConfig(
+                state_path=state, port=0,
+                identities={"operator-1": ApiIdentity(
+                    "operator-1",
+                    b"X9!operator-random-key-2026-abcdef",
+                    frozenset({"operator"}))})
+            with self.assertRaises(ValidationError) as caught:
+                serve(config)
+            self.assertIn("refusing to serve", str(caught.exception))
+            self.assertIn("uao init", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

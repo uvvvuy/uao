@@ -461,12 +461,12 @@ class SQLiteStore:
         try:
             self._conn.row_factory = sqlite3.Row
             try:
-                self._conn.execute("PRAGMA foreign_keys = ON")
-                self._conn.execute("PRAGMA busy_timeout = 5000")
+                self._execute("PRAGMA foreign_keys = ON")
+                self._execute("PRAGMA busy_timeout = 5000")
                 if not read_only:
-                    self._conn.execute("PRAGMA journal_mode = WAL")
-                    self._conn.execute("PRAGMA synchronous = FULL")
-            except sqlite3.Error as exc:
+                    self._execute("PRAGMA journal_mode = WAL")
+                    self._execute("PRAGMA synchronous = FULL")
+            except (sqlite3.Error, StorageError) as exc:
                 raise StorageError(
                     f"state store is corrupt or not SQLite: {exc}"
                 ) from exc
@@ -476,7 +476,7 @@ class SQLiteStore:
                 # an empty actor_bindings table (actors stay unbound
                 # until an owner binds them -- fail closed, no
                 # authority row is signed or laundered by this).
-                self._conn.execute(
+                self._execute(
                     "CREATE TABLE IF NOT EXISTS actor_bindings ("
                     "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
                     "mac TEXT NOT NULL DEFAULT '')")
@@ -498,7 +498,7 @@ class SQLiteStore:
                 # state gains an empty table, and its authority
                 # events then verify as unbacked (named), never
                 # silently backed.
-                self._conn.execute(
+                self._execute(
                     "CREATE TABLE IF NOT EXISTS authority_artifacts ("
                     "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
                     "mac TEXT NOT NULL DEFAULT '')")
@@ -508,14 +508,14 @@ class SQLiteStore:
                 # revoked document cannot be re-registered even
                 # if its approval row is deleted.  Additive: a
                 # pre-Q6 state gains an empty list.
-                self._conn.execute(
+                self._execute(
                     "CREATE TABLE IF NOT EXISTS "
                     "plan_approval_revocations ("
                     "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
                     "mac TEXT NOT NULL DEFAULT '')")
                 for _table in ("context_packs", "kernel_config",
                                "identities"):
-                    self._conn.execute(
+                    self._execute(
                         f"CREATE TABLE IF NOT EXISTS {_table} ("
                         "id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, "
                         "mac TEXT NOT NULL DEFAULT '')")
@@ -528,10 +528,10 @@ class SQLiteStore:
                 for _table in ("orchestration_plans",
                                "orchestration_tasks", "attempts",
                                "human_tasks"):
-                    _columns = {row[1] for row in self._conn.execute(
+                    _columns = {row[1] for row in self._execute(
                         f"PRAGMA table_info({_table})")}
                     if _columns and "mac" not in _columns:
-                        self._conn.execute(
+                        self._execute(
                             f"ALTER TABLE {_table} ADD COLUMN mac TEXT "
                             "NOT NULL DEFAULT ''")
                 # Authority rows are MAC-verified on writable open:
@@ -669,15 +669,15 @@ class SQLiteStore:
                            "payload_json": r[3]}),
         }
         for table, (sql, row_of) in queries.items():
-            for row in self._conn.execute(sql).fetchall():
+            for row in self._execute(sql):
                 self._verify_mac(table, row_of(row), row[-1])
         # T2: actor_bindings rows are authority rows too (MAC).
-        tables = {row[0] for row in self._conn.execute(
+        tables = {row[0] for row in self._execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         if "actor_bindings" in tables:
-            for row in self._conn.execute(
+            for row in self._execute(
                     "SELECT id, payload_json, mac FROM actor_bindings"
-            ).fetchall():
+            ):
                 self._verify_mac(
                     "actor_bindings",
                     {"id": row[0], "payload_json": row[1]}, row[2])
@@ -705,18 +705,24 @@ class SQLiteStore:
                 ("id", "status", "assignee", "payload_json")),
         }
         for _table, (_sql, _fields) in _u3_queries.items():
-            for _row in self._conn.execute(_sql).fetchall():
+            for _row in self._execute(_sql):
                 self._verify_mac(
                     _table, dict(zip(_fields, _row)), _row[-1])
         # T3/T8/U2: context packs, deployment config, and the
         # identity namespace index are authority rows too (MAC);
         # tampering refuses the writable open.
         for _table in ("context_packs", "kernel_config", "identities",
-                       "authority_artifacts"):
+                       "authority_artifacts",
+                       # F-04: plan approvals/revocations and the
+                       # attempt_proves index are MAC authority rows
+                       # too; a status/health read must not call a
+                       # tampered one healthy.
+                       "plan_approvals", "plan_approval_revocations",
+                       "attempt_proves"):
             if _table in tables:
-                for row in self._conn.execute(
+                for row in self._execute(
                         f"SELECT id, payload_json, mac FROM {_table}"
-                ).fetchall():
+                ):
                     self._verify_mac(
                         _table,
                         {"id": row[0], "payload_json": row[1]}, row[2])
@@ -809,9 +815,9 @@ class SQLiteStore:
 
     # -- default audit anchor (M3) -------------------------------------
     def _audit_head(self) -> tuple[int, str]:
-        row = self._conn.execute(
+        row = self._execute_one(
             "SELECT COUNT(*), COALESCE(MAX(sequence), 0) FROM audit_events"
-        ).fetchone()
+        )
         count, max_sequence = int(row[0]), int(row[1])
         if count != max_sequence:
             raise StorageError(
@@ -820,10 +826,10 @@ class SQLiteStore:
             )
         if count == 0:
             return 0, _GENESIS_DIGEST
-        head = self._conn.execute(
+        head = self._execute_one(
             "SELECT event_digest FROM audit_events WHERE sequence = ?",
             (count,),
-        ).fetchone()
+        )
         return count, str(head[0])
 
     def _load_or_create_anchor_key(self, key_path: Path) -> bytes:
@@ -932,10 +938,10 @@ class SQLiteStore:
             if anchored_count == 0:
                 prefix_head = _GENESIS_DIGEST
             else:
-                row = self._conn.execute(
+                row = self._execute_one(
                     "SELECT event_digest FROM audit_events WHERE sequence = ?",
                     (anchored_count,),
-                ).fetchone()
+                )
                 prefix_head = str(row[0]) if row else ""
             if prefix_head != anchored_head:
                 raise StorageError(
@@ -1049,6 +1055,10 @@ class SQLiteStore:
         on the next append/close instead."""
         if self.read_only or self._anchor_file is None:
             return
+        with self._lock:
+            self._refresh_anchor_locked(force=force)
+
+    def _refresh_anchor_locked(self, *, force: bool = False) -> None:
         try:
             count, head = self._audit_head()
             if not force and count == self._anchored_event_count \
@@ -1084,15 +1094,20 @@ class SQLiteStore:
         }
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            if not self.read_only and not self._transaction_depth:
-                self._refresh_anchor()
-            self._conn.close()
-        finally:
-            self._release_lock()
+        with self._lock:
+            if self._closed:
+                return
+            try:
+                # Refresh before flipping _closed: the anchor read
+                # goes through _execute, which refuses a closed store.
+                if not self.read_only and not self._transaction_depth:
+                    self._refresh_anchor()
+            finally:
+                self._closed = True
+                try:
+                    self._conn.close()
+                finally:
+                    self._release_lock()
 
     def checkpoint(self) -> None:
         """Fold the WAL back into the main file and truncate it.
@@ -1105,7 +1120,9 @@ class SQLiteStore:
         if self.read_only:
             raise StorageError("state store is read-only")
         try:
-            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            with self._lock:
+                self._conn.execute(
+                    "PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
             self._secure_files()
         except sqlite3.Error as exc:
             raise StorageError(f"state store checkpoint failed: {exc}") from exc
@@ -1123,8 +1140,8 @@ class SQLiteStore:
     # -- schema --------------------------------------------------------
     def _initialise_or_validate(self) -> None:
         try:
-            integrity = self._conn.execute("PRAGMA integrity_check").fetchone()[0]
-        except sqlite3.Error as exc:
+            integrity = self._execute_one("PRAGMA integrity_check")[0]
+        except (sqlite3.Error, StorageError) as exc:
             raise StorageError(f"state store is corrupt or not SQLite: {exc}") from exc
         if integrity != "ok":
             raise StorageError(f"state store integrity check failed: {integrity}")
@@ -1132,12 +1149,12 @@ class SQLiteStore:
         try:
             tables = {
                 row[0]
-                for row in self._conn.execute(
+                for row in self._execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 )
             }
-            user_version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
-        except sqlite3.Error as exc:
+            user_version = int(self._execute_one("PRAGMA user_version")[0])
+        except (sqlite3.Error, StorageError) as exc:
             raise StorageError(f"state store is corrupt or not SQLite: {exc}") from exc
 
         if not tables:
@@ -1150,19 +1167,19 @@ class SQLiteStore:
                 # statements inside this transaction explicitly.
                 for statement in _SCHEMA.split(";"):
                     if statement.strip():
-                        self._conn.execute(statement)
-                self._conn.execute(
+                        self._execute(statement)
+                self._execute(
                     "INSERT INTO metadata(key, value) VALUES('schema_version', ?)",
                     (str(SCHEMA_VERSION),),
                 )
-                self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                self._execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
 
         try:
-            row = self._conn.execute(
+            row = self._execute_one(
                 "SELECT value FROM metadata WHERE key='schema_version'"
-            ).fetchone()
-        except sqlite3.Error as exc:
+            )
+        except (sqlite3.Error, StorageError) as exc:
             raise StorageError(f"state store metadata is corrupt: {exc}") from exc
         if row is None:
             raise StorageError("state store has no schema version; refusing to guess")
@@ -1185,7 +1202,7 @@ class SQLiteStore:
             user_version = SCHEMA_VERSION
             tables = {
                 row[0]
-                for row in self._conn.execute(
+                for row in self._execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")
             }
         missing = _TABLES - tables
@@ -1213,7 +1230,7 @@ class SQLiteStore:
             "SELECT name FROM sqlite_master WHERE type='table'")}
         if "principals" in tables:
             for (payload_json,) in self._execute(
-                    "SELECT payload_json FROM principals").fetchall():
+                    "SELECT payload_json FROM principals"):
                 try:
                     row = json.loads(payload_json)
                 except ValueError:
@@ -1296,19 +1313,19 @@ class SQLiteStore:
         with self.transaction():
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
-                    self._conn.execute(statement)
+                    self._execute(statement)
             for table in ("components", "grants", "approvals",
                           "reconciliation_cases"):
-                columns = {row[1] for row in self._conn.execute(
+                columns = {row[1] for row in self._execute(
                     f"PRAGMA table_info({table})")}
                 if "mac" not in columns:
-                    self._conn.execute(
+                    self._execute(
                         f"ALTER TABLE {table} ADD COLUMN mac TEXT "
                         "NOT NULL DEFAULT ''")
             # Grants: live state moves out of the payload into
             # grant_state; the payload keeps immutable terms only.
-            for grant_id, payload_json in self._conn.execute(
-                    "SELECT id, payload_json FROM grants").fetchall():
+            for grant_id, payload_json in self._execute(
+                    "SELECT id, payload_json FROM grants"):
                 data = _loads(payload_json, what="grant")
                 state = {
                     "grant_id": grant_id,
@@ -1318,13 +1335,13 @@ class SQLiteStore:
                 }
                 data.pop("parent_grant", None)
                 new_payload = canonical_json(data)
-                self._conn.execute(
+                self._execute(
                     "UPDATE grants SET payload_json=?, mac=? WHERE id=?",
                     (new_payload,
                      self._mac("grants", {"id": grant_id,
                                           "payload_json": new_payload}),
                      grant_id))
-                self._conn.execute(
+                self._execute(
                     "INSERT INTO grant_state(grant_id, status, calls_used, "
                     "budget_used, mac) VALUES(?, ?, ?, ?, ?) "
                     "ON CONFLICT(grant_id) DO UPDATE SET "
@@ -1332,36 +1349,36 @@ class SQLiteStore:
                     "budget_used=excluded.budget_used, mac=excluded.mac",
                     (grant_id, state["status"], state["calls_used"],
                      state["budget_used"], self._mac("grant_state", state)))
-            for row in self._conn.execute(
+            for row in self._execute(
                     "SELECT id, version, state, payload_json "
-                    "FROM components").fetchall():
-                self._conn.execute(
+                    "FROM components"):
+                self._execute(
                     "UPDATE components SET mac=? WHERE id=? AND version=?",
                     (self._mac("components", {
                         "id": row[0], "version": row[1], "state": row[2],
                         "payload_json": row[3]}), row[0], row[1]))
-            for row in self._conn.execute(
+            for row in self._execute(
                     "SELECT id, status, action_digest, payload_json "
-                    "FROM approvals").fetchall():
-                self._conn.execute(
+                    "FROM approvals"):
+                self._execute(
                     "UPDATE approvals SET mac=? WHERE id=?",
                     (self._mac("approvals", {
                         "id": row[0], "status": row[1],
                         "action_digest": row[2], "payload_json": row[3]}),
                      row[0]))
-            for row in self._conn.execute(
+            for row in self._execute(
                     "SELECT id, attempt_id, status, payload_json "
-                    "FROM reconciliation_cases").fetchall():
-                self._conn.execute(
+                    "FROM reconciliation_cases"):
+                self._execute(
                     "UPDATE reconciliation_cases SET mac=? WHERE id=?",
                     (self._mac("reconciliation_cases", {
                         "id": row[0], "attempt_id": row[1],
                         "status": row[2], "payload_json": row[3]}), row[0]))
-            self._conn.execute(
+            self._execute(
                 "UPDATE metadata SET value=? WHERE key='schema_version'",
                 (str(SCHEMA_VERSION),))
-            self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            self._conn.execute(
+            self._execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._execute(
                 "INSERT INTO metadata(key, value) VALUES('migration', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (canonical_json({
@@ -1427,11 +1444,42 @@ class SQLiteStore:
                 ):
                     self._refresh_anchor()
 
-    def _execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
-        self._ensure_open()
+    def _execute(self, sql: str,
+                 params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        """Run one statement and return its rows as plain tuples.
+
+        M-01: the shared connection (check_same_thread=False) must
+        never hand a live cursor to a caller.  Rows are fetched
+        while ``self._lock`` is held, so no other thread's statement
+        can interleave between execute and fetch and corrupt the
+        result (empty PRAGMA table_info, truncated rows, IndexError).
+        Callers receive data, never a cursor.
+        """
         try:
             with self._lock:
-                return self._conn.execute(sql, params)
+                self._ensure_open()
+                cursor = self._conn.execute(sql, params)
+                return [tuple(row) for row in cursor.fetchall()]
+        except sqlite3.IntegrityError:
+            raise
+        except sqlite3.Error as exc:
+            raise StorageError(f"state store operation failed: {exc}") from exc
+
+    def _execute_one(self, sql: str,
+                     params: tuple[Any, ...] = ()) -> tuple[Any, ...] | None:
+        """First row of one statement (fetched under the lock), or None."""
+        rows = self._execute(sql, params)
+        return rows[0] if rows else None
+
+    def _execute_write(self, sql: str,
+                       params: tuple[Any, ...] = ()) -> int:
+        """Run one write statement; return rowcount read under the lock."""
+        try:
+            with self._lock:
+                self._ensure_open()
+                cursor = self._conn.execute(sql, params)
+                cursor.fetchall()
+                return int(cursor.rowcount)
         except sqlite3.IntegrityError:
             raise
         except sqlite3.Error as exc:
@@ -1460,7 +1508,7 @@ class SQLiteStore:
     def _load_simple(self, table: str, what: str) -> list[dict[str, Any]]:
         rows = self._execute(
             f"SELECT id, payload_json FROM {table} ORDER BY id"
-        ).fetchall()
+        )
         out = []
         for row_id, payload_json in rows:
             data = _loads(payload_json, what=what)
@@ -1472,7 +1520,7 @@ class SQLiteStore:
         return out
 
     def _load_simple_legacy(self, table: str, what: str) -> list[dict[str, Any]]:
-        rows = self._execute(f"SELECT payload_json FROM {table} ORDER BY id").fetchall()
+        rows = self._execute(f"SELECT payload_json FROM {table} ORDER BY id")
         return [_loads(row[0], what=what) for row in rows]
 
     # -- registry entities ---------------------------------------------
@@ -1526,7 +1574,7 @@ class SQLiteStore:
         rows = self._execute(
             "SELECT id, version, state, payload_json, mac FROM components "
             "ORDER BY id, version"
-        ).fetchall()
+        )
         components: list[Component] = []
         for row_id, row_version, row_state, payload_json, mac in rows:
             self._verify_mac("components", {
@@ -1736,7 +1784,7 @@ class SQLiteStore:
         states: dict[str, dict[str, Any]] = {}
         for grant_id, status, calls_used, budget_used, mac in self._execute(
                 "SELECT grant_id, status, calls_used, budget_used, mac "
-                "FROM grant_state").fetchall():
+                "FROM grant_state"):
             row = {"grant_id": grant_id, "status": status,
                    "calls_used": calls_used, "budget_used": budget_used}
             self._verify_mac("grant_state", row, mac)
@@ -1746,7 +1794,7 @@ class SQLiteStore:
             states[grant_id] = row
         grants = []
         rows = self._execute(
-            "SELECT id, payload_json, mac FROM grants ORDER BY id").fetchall()
+            "SELECT id, payload_json, mac FROM grants ORDER BY id")
         for grant_id, payload_json, mac in rows:
             self._verify_mac(
                 "grants", {"id": grant_id, "payload_json": payload_json}, mac)
@@ -1826,7 +1874,7 @@ class SQLiteStore:
         out = []
         for principal_id, payload_json, wrapped, mac in self._execute(
                 "SELECT id, payload_json, wrapped_key_json, mac "
-                "FROM principals ORDER BY id").fetchall():
+                "FROM principals ORDER BY id"):
             self._verify_mac("principals", {
                 "id": principal_id, "payload_json": payload_json,
                 "wrapped_key_json": wrapped}, mac)
@@ -1850,7 +1898,7 @@ class SQLiteStore:
 
     def load_actor_bindings(self) -> list[dict[str, Any]]:
         tables = {row[0] for row in self._execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            "SELECT name FROM sqlite_master WHERE type='table'")}
         if "actor_bindings" not in tables:
             # Pre-T2 state opened read-only: no bindings exist, so
             # every actor is unbound (fail closed).
@@ -1858,7 +1906,7 @@ class SQLiteStore:
         out = []
         for binding_id, payload_json, mac in self._execute(
                 "SELECT id, payload_json, mac FROM actor_bindings "
-                "ORDER BY id").fetchall():
+                "ORDER BY id"):
             self._verify_mac("actor_bindings", {
                 "id": binding_id, "payload_json": payload_json}, mac)
             data = _loads(payload_json, what="actor_binding")
@@ -1889,7 +1937,7 @@ class SQLiteStore:
 
     def load_identities(self) -> list[dict[str, Any]]:
         tables = {row[0] for row in self._execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            "SELECT name FROM sqlite_master WHERE type='table'")}
         if "identities" not in tables:
             # Pre-U2 state opened read-only: the kernel index
             # observes principals/bindings in memory instead, so
@@ -1898,7 +1946,7 @@ class SQLiteStore:
         out = []
         for identity_id, payload_json, mac in self._execute(
                 "SELECT id, payload_json, mac FROM identities "
-                "ORDER BY id").fetchall():
+                "ORDER BY id"):
             self._verify_mac("identities", {
                 "id": identity_id, "payload_json": payload_json}, mac)
             data = _loads(payload_json, what="identity")
@@ -1921,7 +1969,7 @@ class SQLiteStore:
 
     def _load_mac_rows(self, table: str, what: str) -> list[dict[str, Any]]:
         tables = {row[0] for row in self._execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            "SELECT name FROM sqlite_master WHERE type='table'")}
         if table not in tables:
             # Pre-T3/T8 state opened read-only: nothing registered,
             # so execute/quorum fail closed, never open.
@@ -1929,7 +1977,7 @@ class SQLiteStore:
         out = []
         for row_id, payload_json, mac in self._execute(
                 f"SELECT id, payload_json, mac FROM {table} "
-                "ORDER BY id").fetchall():
+                "ORDER BY id"):
             self._verify_mac(table, {
                 "id": row_id, "payload_json": payload_json}, mac)
             data = _loads(payload_json, what=what)
@@ -1990,13 +2038,13 @@ class SQLiteStore:
 
     def load_authority_artifacts(self) -> list[dict[str, Any]]:
         tables = {row[0] for row in self._execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            "SELECT name FROM sqlite_master WHERE type='table'")}
         if "authority_artifacts" not in tables:
             return []
         out = []
         for row_id, payload_json, mac in self._execute(
                 "SELECT id, payload_json, mac FROM authority_artifacts "
-                "ORDER BY id").fetchall():
+                "ORDER BY id"):
             self._verify_mac("authority_artifacts", {
                 "id": row_id, "payload_json": payload_json}, mac)
             data = _loads(payload_json, what="authority_artifact")
@@ -2028,13 +2076,13 @@ class SQLiteStore:
                "action_digest": approval.action_digest,
                "payload_json": payload}
         with self.transaction():
-            cursor = self._execute(
+            rowcount = self._execute_write(
                 "UPDATE approvals SET status='consumed', payload_json=?, mac=? "
                 "WHERE id=? AND status='approved' AND action_digest=?",
                 (payload, self._mac("approvals", row),
                  approval.id, approval.action_digest),
             )
-            if cursor.rowcount != 1:
+            if rowcount != 1:
                 raise StorageError("approval consumption lost a race or was already consumed")
 
     def load_approvals(self) -> list[Any]:
@@ -2044,7 +2092,7 @@ class SQLiteStore:
         rows = self._execute(
             "SELECT id, status, action_digest, payload_json, mac "
             "FROM approvals ORDER BY id"
-        ).fetchall()
+        )
         for row_id, row_status, row_digest, payload_json, mac in rows:
             self._verify_mac("approvals", {
                 "id": row_id, "status": row_status,
@@ -2143,7 +2191,7 @@ class SQLiteStore:
 
         out: list[tuple[str, Any]] = []
         columns = {row[1] for row in self._execute(
-            "PRAGMA table_info(attempts)").fetchall()}
+            "PRAGMA table_info(attempts)")}
         if "mac" not in columns:
             raise StorageError(
                 "attempts table has no MAC column (pre-U3 state); "
@@ -2151,7 +2199,7 @@ class SQLiteStore:
         rows = self._execute(
             "SELECT id, scoped_idempotency_key, action_digest, status, "
             "payload_json, mac FROM attempts ORDER BY id"
-        ).fetchall()
+        )
         for (row_id, scoped_key, row_digest, row_status,
              payload_json, row_mac) in rows:
             self._verify_mac("attempts", {
@@ -2238,7 +2286,7 @@ class SQLiteStore:
         rows = self._execute(
             "SELECT id, attempt_id, status, payload_json, mac "
             "FROM reconciliation_cases ORDER BY id"
-        ).fetchall()
+        )
         for row_id, row_attempt, row_status, payload_json, mac in rows:
             self._verify_mac("reconciliation_cases", {
                 "id": row_id, "attempt_id": row_attempt,
@@ -2297,7 +2345,7 @@ class SQLiteStore:
         events = []
         rows = self._execute(
             "SELECT sequence, event_digest, payload_json FROM audit_events ORDER BY sequence"
-        ).fetchall()
+        )
         for row_sequence, row_digest, payload_json in rows:
             data = _loads(payload_json, what="audit event")
             try:
@@ -2353,11 +2401,11 @@ class SQLiteStore:
     def load_demo_notes(self) -> tuple[dict[str, str], int]:
         notes = {
             row[0]: row[1]
-            for row in self._execute("SELECT note_id, text FROM demo_notes").fetchall()
+            for row in self._execute("SELECT note_id, text FROM demo_notes")
         }
-        row = self._execute(
+        row = self._execute_one(
             "SELECT value FROM metadata WHERE key='demo_note_counter'"
-        ).fetchone()
+        )
         try:
             counter = int(row[0]) if row else 0
         except (TypeError, ValueError) as exc:
@@ -2381,8 +2429,8 @@ class SQLiteStore:
 
     def delete_demo_note(self, note_id: str) -> bool:
         with self.transaction():
-            cursor = self._execute("DELETE FROM demo_notes WHERE note_id=?", (note_id,))
-            return cursor.rowcount == 1
+            return self._execute_write(
+                "DELETE FROM demo_notes WHERE note_id=?", (note_id,)) == 1
 
     # -- orchestration / human tasks / health (schema v2) ----------------
     _RECORD_TABLES = frozenset({
@@ -2474,7 +2522,7 @@ class SQLiteStore:
         mac_table = table in _MAC_RECORD_TABLES
         if mac_table:
             columns_present = {row[1] for row in self._execute(
-                f"PRAGMA table_info({table})").fetchall()}
+                f"PRAGMA table_info({table})")}
             if "mac" not in columns_present:
                 raise StorageError(
                     f"{table} has no MAC column (pre-U3 state); "
@@ -2487,7 +2535,7 @@ class SQLiteStore:
             sql += " WHERE id = ?"
             params = (record_id,)
         sql += " ORDER BY id"
-        rows = self._execute(sql, params).fetchall()
+        rows = self._execute(sql, params)
         out = []
         for row in rows:
             if mac_table:
@@ -2559,17 +2607,17 @@ class SQLiteStore:
                     or not _anchor_signature_valid(anchor, key)):
                 return mismatch
             anchored_count = int(audit["event_count"])
-            count = int(self._execute(
-                "SELECT COUNT(*) FROM audit_events").fetchone()[0])
+            count = int(self._execute_one(
+                "SELECT COUNT(*) FROM audit_events")[0])
             if anchored_count > count:
                 return {**mismatch,
                         "anchored_event_count": anchored_count}
             if anchored_count == 0:
                 prefix_head = _GENESIS_DIGEST
             else:
-                row = self._execute(
+                row = self._execute_one(
                     "SELECT event_digest FROM audit_events "
-                    "WHERE sequence = ?", (anchored_count,)).fetchone()
+                    "WHERE sequence = ?", (anchored_count,))
                 prefix_head = str(row[0]) if row else ""
             return {
                 "anchor_present": True,
@@ -2584,7 +2632,7 @@ class SQLiteStore:
             return {}
         counts: dict[str, int] = {}
         for (payload_json,) in self._execute(
-                "SELECT payload_json FROM principals").fetchall():
+                "SELECT payload_json FROM principals"):
             try:
                 record = json.loads(payload_json)
             except ValueError:
@@ -2602,7 +2650,7 @@ class SQLiteStore:
         now = datetime.now(timezone.utc)
         active = 0
         for (payload_json,) in self._execute(
-                "SELECT payload_json FROM plan_approvals").fetchall():
+                "SELECT payload_json FROM plan_approvals"):
             try:
                 record = json.loads(payload_json)
                 expires = datetime.fromisoformat(
@@ -2617,29 +2665,53 @@ class SQLiteStore:
 
     def summary(self) -> dict[str, Any]:
         def count(table: str) -> int:
-            return int(self._execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+            return int(self._execute_one(f"SELECT COUNT(*) FROM {table}")[0])
 
         def by_status(table: str) -> dict[str, int]:
             return {
                 row[0]: int(row[1])
                 for row in self._execute(
                     f"SELECT status, COUNT(*) FROM {table} GROUP BY status ORDER BY status"
-                ).fetchall()
+                )
             }
 
         components_by_state = {
             row[0]: int(row[1])
             for row in self._execute(
                 "SELECT state, COUNT(*) FROM components GROUP BY state ORDER BY state"
-            ).fetchall()
+            )
         }
         anchor = self._anchor_status()
         chain_valid = self.verify_audit_chain()
+        # F-04/F-05: never report silent health.  Authority MACs are
+        # verified here when the kernel key is available (read-only
+        # opens included); without the key the result is explicitly
+        # unverified (None), not True.  Likewise the anchor state is
+        # named: chain hashes alone cannot detect tail deletion.
+        if self._kernel_key is None:
+            authority_mac_verified: bool | None = None
+            authority_mac_error: str | None = (
+                "kernel key unavailable; authority row MACs were "
+                "NOT verified by this read")
+        else:
+            try:
+                self._verify_authority_macs()
+                authority_mac_verified = True
+                authority_mac_error = None
+            except StorageError as exc:
+                authority_mac_verified = False
+                authority_mac_error = str(exc)
+        if anchor["anchor_mismatch"]:
+            audit_verification = "anchor_mismatch"
+        elif anchor["anchor_present"]:
+            audit_verification = "anchored"
+        else:
+            audit_verification = "chain_only_no_anchor"
         # T5: kernel-written events vs external.* notes, counted
         # separately; the total stays in audit_events.
         external_events = 0
         for (payload_json,) in self._execute(
-                "SELECT payload_json FROM audit_events").fetchall():
+                "SELECT payload_json FROM audit_events"):
             try:
                 event_type = str(json.loads(payload_json).get(
                     "event_type", ""))
@@ -2648,13 +2720,13 @@ class SQLiteStore:
             if event_type.startswith("external."):
                 external_events += 1
         tables = {row[0] for row in self._execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            "SELECT name FROM sqlite_master WHERE type='table'")}
         # Trust label (T6): derived from principal rows; a simulated
         # bootstrap pair on any state is legacy until revoked.
         legacy_principals = []
         principal_rows = []
         for (payload_json,) in self._execute(
-                "SELECT payload_json FROM principals").fetchall():
+                "SELECT payload_json FROM principals"):
             try:
                 row = json.loads(payload_json)
             except Exception:
@@ -2674,7 +2746,7 @@ class SQLiteStore:
         if "kernel_config" in tables:
             for (payload_json,) in self._execute(
                     "SELECT payload_json FROM kernel_config "
-                    "WHERE id='deployment'").fetchall():
+                    "WHERE id='deployment'"):
                 try:
                     row = json.loads(payload_json)
                 except Exception:
@@ -2735,7 +2807,7 @@ class SQLiteStore:
         identity_conflicts: list[str] = []
         if "identities" in tables:
             for (payload_json,) in self._execute(
-                    "SELECT payload_json FROM identities").fetchall():
+                    "SELECT payload_json FROM identities"):
                 try:
                     row = json.loads(payload_json)
                 except Exception:
@@ -2793,7 +2865,7 @@ class SQLiteStore:
                 str(json.loads(payload_json).get("event_type", ""))
                 == "external.owner_key_delegation"
                 for (payload_json,) in self._execute(
-                    "SELECT payload_json FROM audit_events").fetchall()
+                    "SELECT payload_json FROM audit_events")
                 if payload_json),
             "plan_approvals_active": (
                 self._active_plan_approvals()
@@ -2834,6 +2906,12 @@ class SQLiteStore:
                 chain_valid and not anchor["anchor_mismatch"]),
             "anchor_present": anchor["anchor_present"],
             "anchor_mismatch": anchor["anchor_mismatch"],
+            "audit_verification": audit_verification,
+            "audit_tail_protected": bool(
+                anchor["anchor_present"]
+                and not anchor["anchor_mismatch"]),
+            "authority_mac_verified": authority_mac_verified,
+            "authority_mac_error": authority_mac_error,
             "anchored_event_count": anchor["anchored_event_count"],
             "demo_notes": count("demo_notes"),
             "orchestration_plans": count("orchestration_plans"),

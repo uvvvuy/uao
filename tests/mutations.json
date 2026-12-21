@@ -1383,6 +1383,54 @@
       "mutant": "            if False and created is not None and occurred is not None \\\n                    and abs((created - occurred)\n                            .total_seconds()) > TIME_TOLERANCE:",
       "killer_test": "tests.adversarial.test_verifyuse0103.VerifyUse0103Tests.test_t7_temporal_coherence",
       "why_ar": "تعطيل نافذة إنشاء المحاولة يسمح بأزمنة محاولة منفصلة عن نيتها"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m159-cursor-escapes-lock",
+      "killer_test": "tests.test_storage_concurrency.StorageConcurrencyTests.test_concurrent_read_write_no_cursor_corruption",
+      "mutant": "            with self._lock:\n                self._ensure_open()\n                cursor = self._conn.execute(sql, params)\n            return [tuple(row) for row in cursor.fetchall()]",
+      "original": "            with self._lock:\n                self._ensure_open()\n                cursor = self._conn.execute(sql, params)\n                return [tuple(row) for row in cursor.fetchall()]",
+      "why_ar": "جلب الصفوف خارج القفل يعيد نمط M-01: مؤشر حي على اتصال مشترك بين الخيوط تُفسد قراءته جملة خيط آخر (أعمدة PRAGMA فارغة ورسالة MAC كاذبة وIndexError) فيفشل خططًا سليمة عشوائيًا"
+    },
+    {
+      "file": "src/uao/service.py",
+      "id": "m160-placeholder-keys-accepted",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_service_refuses_shipped_placeholder_keys",
+      "mutant": "    \"zzz-no-such-marker\",",
+      "original": "    \"replace-\", \"replace_\", \"placeholder\", \"local-key\",\n    \"your-key\", \"your_key\", \"insert-\",\n    \"sample-key\", \"xxxx\",",
+      "why_ar": "إزالة علامات القيم النائبة تعيد قبول مفاتيح العينة العامة REPLACE-... هويات صالحة في الخدمة (F-03)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m161-summary-mac-unverified",
+      "killer_test": "tests.test_audit_fixes_0104.TamperedStateHealthTests.test_status_and_health_name_mac_tampering",
+      "mutant": "            try:\n                pass  # mutated: MACs not verified\n                authority_mac_verified = True",
+      "original": "            try:\n                self._verify_authority_macs()\n                authority_mac_verified = True",
+      "why_ar": "تعطيل تحقق MAC في summary يعيد إعلان حالة مُتلاعب بها سليمة في status/health (F-04)"
+    },
+    {
+      "file": "src/uao/cli.py",
+      "id": "m162-capabilities-state-crash",
+      "killer_test": "tests.test_audit_fixes_0104.CapabilitiesEarlyErrorTests.test_capabilities_without_state_is_clear_not_typeerror",
+      "mutant": "            if False and not args.state:\n                raise UAOError(\n                    \"capabilities requires --state",
+      "original": "            if not args.state:\n                raise UAOError(\n                    \"capabilities requires --state",
+      "why_ar": "تعطيل فحص --state المبكر يعيد انهيار capabilities بـTypeError غامض (F-02)"
+    },
+    {
+      "file": "src/uao/service.py",
+      "id": "m163-serve-late-failure",
+      "killer_test": "tests.test_audit_fixes_0104.LowFixesTests.test_serve_on_demo_state_fails_early_with_guidance",
+      "mutant": "        service._client().status()\n    except KeyboardInterrupt as exc:\n        service.close()\n        raise ValidationError(\n            \"refusing to serve:",
+      "original": "        service._client().status()\n    except Exception as exc:\n        service.close()\n        raise ValidationError(\n            \"refusing to serve:",
+      "why_ar": "تعطيل ترجمة فشل سبر النواة عند الإقلاع يعيد فشل serve المتأخر الغامض على حالة demo (F-11)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m164-anchor-absence-silent",
+      "killer_test": "tests.test_audit_fixes_0104.TamperedStateHealthTests.test_anchor_absence_is_explicit_not_silent_valid",
+      "mutant": "            audit_verification = \"anchored\"",
+      "original": "            audit_verification = \"chain_only_no_anchor\"",
+      "why_ar": "إخفاء غياب المرساة يعيد ادعاء تحقق كامل بينما حذف الذيل غير قابل للكشف (F-05)"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
@@ -1400,7 +1448,7 @@
     "src/uao/ops.py": 11,
     "src/uao/orchestrator.py": 2,
     "src/uao/security.py": 24,
-    "src/uao/storage.py": 91,
+    "src/uao/storage.py": 92,
     "src/uao/vault.py": 21,
     "src/uao/kernel/core.py": 12,
     "src/uao/kernel/identities.py": 5,

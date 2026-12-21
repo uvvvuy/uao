@@ -1,0 +1,43 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [],
+  "dependencies": [
+    {
+      "dependsOn": [],
+      "ref": "pkg:generic/uao@0.10.4"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "pkg:generic/uao@0.10.4",
+      "name": "uao",
+      "type": "application",
+      "version": "0.10.4"
+    },
+    "properties": [
+      {
+        "name": "uao:note_ar",
+        "value": "SBOM محلي من مكونات مقدَّمة؛ لا فحص شبكي ولا ادعاء اكتمال تبعيات غير معلنة"
+      },
+      {
+        "name": "uao:dependencies",
+        "value": "none: standard library only (pyproject dependencies = [])"
+      },
+      {
+        "name": "uao:license_note",
+        "value": "NOASSERTION: licence is an owner decision that has not been made; no LICENSE is invented here"
+      }
+    ],
+    "timestamp": "2026-12-21T00:00:00Z",
+    "tools": [
+      {
+        "name": "uao-supply-chain",
+        "vendor": "UAO",
+        "version": "1"
+      }
+    ]
+  },
+  "serialNumber": "urn:uuid:269b3524-a1d3-5841-bd76-5c46b51841cd",
+  "specVersion": "1.5",
+  "version": 1
+}

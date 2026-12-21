@@ -1,8 +1,10 @@
 #!/bin/sh
 # UAO local service + Arabic UI. Identities come from the environment,
-# never from this script. Example:
-#   UAO_API_IDENTITIES='operator-1:Op3rator-Local-Key!2026:operator,company.example-ops:C0mpany-Local-Key!2026:company' \
-#     scripts/run-local.sh
+# never from this script. Generate a long random key per identity
+# (e.g. `openssl rand -hex 32` or python3 -c 'import secrets;
+# print(secrets.token_hex(32))'), put them in a 0600 identities file,
+# and run: UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh
+# Placeholder/sample keys are refused by the service (F-03).
 set -eu
 cd "$(dirname "$0")/.."
 : "${UAO_STATE:=uao-state.db}"
@@ -12,7 +14,7 @@ cd "$(dirname "$0")/.."
 export UAO_STATE UAO_QUEUE UAO_HOST UAO_PORT
 if [ -z "${UAO_API_IDENTITIES:-}" ] && [ -z "${UAO_API_IDENTITIES_FILE:-}" ]; then
   echo "Set UAO_API_IDENTITIES or UAO_API_IDENTITIES_FILE (0600) first." >&2
-  echo "Example: UAO_API_IDENTITIES='operator-1:Op3rator-Local-Key!2026:operator'" >&2
+  echo "Generate random keys (secrets.token_hex(32)) into a 0600 identities file; placeholder keys are refused." >&2
   exit 2
 fi
 echo "UAO UI: http://${UAO_HOST}:${UAO_PORT}/ui"
