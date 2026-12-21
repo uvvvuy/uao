@@ -1439,6 +1439,14 @@
    "mutant": "    alnum = text",
    "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_separator_case_repetition_variants_refused",
    "why_ar": "تعطيل تطبيع الفواصل يعيد قبول CHANGE_ME_CHANGE_ME_... وصيغ الفواصل/التكرار للمفاتيح الضعيفة (ملاحظة مدقق LOW على 0.10.4)"
+  },
+  {
+   "id": "m166-weak-key-leet-fold-disabled",
+   "file": "src/uao/canonical.py",
+   "original": "    leet = _leet_form(text)",
+   "mutant": "    leet = alnum",
+   "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_leet_dictionary_and_suffixed_repetition_refused",
+   "why_ar": "تعطيل طيّ إحلال الحروف يعيد قبول ch4nge-m3 وPa55word وصيغ القاموس المُحلّة للمفاتيح الضعيفة (ملاحظة مدقق N-02 على 0.10.5)"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

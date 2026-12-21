@@ -1,7 +1,7 @@
 {
   "kind": "uao_release_check",
-  "generated_at": "2026-12-21T11:47:30.252464+00:00",
-  "version": "0.10.5",
+  "generated_at": "2026-12-21T21:59:08.311564+00:00",
+  "version": "0.10.6",
   "ok": true,
   "passed": true,
   "verdict": "pass",
@@ -34,11 +34,11 @@
     {
       "name": "unit_tests",
       "ok": true,
-      "elapsed_ms": 3017895.6,
+      "elapsed_ms": 2717986.1,
       "report": {
         "ok": true,
-        "tests_run": 830,
-        "elapsed_ms": 3017895.3,
+        "tests_run": 832,
+        "elapsed_ms": 2717985.6,
         "tail": [
           "ARRANGED_OK",
           "ARRANGED_OK",
@@ -50,7 +50,7 @@
     {
       "name": "evaluation",
       "ok": true,
-      "elapsed_ms": 737.1,
+      "elapsed_ms": 666.8,
       "report": {
         "ok": true,
         "summary": {
@@ -78,28 +78,28 @@
           "evidence_present_cases": 12,
           "evidence_rate_success_claims": 0.888889,
           "latency_ms": {
-            "p50": 23.3041,
-            "p95": 82.7722,
-            "mean": 29.2778,
-            "max": 82.7722,
-            "min": 1.6632,
+            "p50": 15.83,
+            "p95": 57.8325,
+            "mean": 20.0851,
+            "max": 57.8325,
+            "min": 1.2849,
             "percentile_method": "nearest-rank"
           },
-          "p50_latency_ms": 23.3041,
-          "p95_latency_ms": 82.7722,
+          "p50_latency_ms": 15.83,
+          "p95_latency_ms": 57.8325,
           "total_cost_units": 17.0,
           "cost_basis_ar": "وحدات موارد محلية من كتالوج القدرات مجموعًا على محاولات البوابة التي أنشأتها كل حالة؛ ليست مالًا ولا تكلفة مزود، والحالة الموقوفة قبل الإرسال تكلفتها صفر",
           "audit_chain_valid": true,
           "audit_events_evaluation": 139,
           "audit_events_total": 158,
-          "wall_duration_ms": 410.2159
+          "wall_duration_ms": 281.5019
         }
       }
     },
     {
       "name": "scale",
       "ok": true,
-      "elapsed_ms": 150504.9,
+      "elapsed_ms": 115833.2,
       "report": {
         "kind": "uao_local_scale_proof",
         "scope_ar": "إثبات حجم محلي في عملية واحدة: تسجيل واعتماد وتفعيل حقيقي في السجل، واكتشاف مجموعة صغيرة، وتنفيذ متزامن عبر البوابة. ليس إنتاجًا موزعًا ولا كتابة متعددة العمليات ولا قدرة مزود خارجي.",
@@ -124,7 +124,7 @@
         "approved_via_bootstrap": 2100,
         "approved_by_distinct_humans": 0,
         "enabled_components": 2100,
-        "active_components": 81,
+        "active_components": 88,
         "max_concurrent_observed": 31,
         "discovery_shortlist_size": 5,
         "agent_shortlist_size": 5,
@@ -136,29 +136,29 @@
         "handler_calls": 550,
         "audit_events": 7556,
         "audit_chain_valid": true,
-        "register_ms": 20577.4,
-        "run_ms": 124603.6,
-        "total_ms": 149995.2,
+        "register_ms": 15446.4,
+        "run_ms": 96120.3,
+        "total_ms": 115460.6,
         "task_latency_ms": {
-          "p50": 427.479,
-          "p95": 1310.653,
-          "max": 1744.704
+          "p50": 300.879,
+          "p95": 820.928,
+          "max": 1186.119
         },
-        "peak_rss_mb": 73.1,
+        "peak_rss_mb": 73.3,
         "plan_status": "failed"
       }
     },
     {
       "name": "benchmark",
       "ok": true,
-      "elapsed_ms": 986.1,
+      "elapsed_ms": 802.1,
       "report": {
         "schema_version": 1,
         "kind": "uao_reference_benchmark",
         "ok": true,
         "passed": true,
         "verdict": "pass",
-        "generated_at": "2026-12-21T11:18:58.497371+00:00",
+        "generated_at": "2026-12-21T21:33:25.847818+00:00",
         "message_ar": "قياس محلي أولي لمهام مرجعية ثابتة عبر بوابة UAO. الأرقام تصف هذا الجهاز وهذه الحالة المؤقتة فقط، ولا تثبت حجمًا كبيرًا ولا تغلق بوابة S0-013.",
         "limitations_ar": [
           "ليس تقرير بوابة مستقلًا ولا يغلق معيار S0-013.",
@@ -197,14 +197,14 @@
           "executable": "python3"
         },
         "setup": {
-          "duration_ms": 35.9521
+          "duration_ms": 27.688
         },
         "totals": {
           "task_runs": 100,
           "successes": 100,
           "failures": 0,
           "success_rate": 1.0,
-          "wall_duration_ms": 930.2699,
+          "wall_duration_ms": 759.4217,
           "gateway_attempts": 60,
           "audit_events": 160,
           "audit_chain_valid": true,
@@ -215,7 +215,7 @@
         "resource_indicators": {
           "basis_ar": "مؤشرات موارد محلية فقط؛ ليست تكلفة مالية ولا تكلفة مزود.",
           "monetary_cost": null,
-          "wall_ms_per_successful_task": 9.3027,
+          "wall_ms_per_successful_task": 7.5942,
           "gateway_attempts_per_successful_task": 0.6,
           "audit_events_per_successful_task": 1.6,
           "database_growth_bytes_per_successful_task": 3645.44
@@ -230,11 +230,11 @@
             "failures": 0,
             "success_rate": 1.0,
             "duration_ms": {
-              "mean": 4.5281,
-              "p50": 4.3673,
-              "p95": 4.7965,
-              "max": 6.1097,
-              "min": 4.2295
+              "mean": 3.5342,
+              "p50": 3.4607,
+              "p95": 3.8205,
+              "max": 3.8653,
+              "min": 3.3349
             },
             "gateway_attempts": {
               "total": 20,
@@ -255,11 +255,11 @@
             "failures": 0,
             "success_rate": 1.0,
             "duration_ms": {
-              "mean": 11.677,
-              "p50": 11.4635,
-              "p95": 12.5996,
-              "max": 12.7218,
-              "min": 10.626
+              "mean": 8.5563,
+              "p50": 8.3884,
+              "p95": 9.2308,
+              "max": 9.2981,
+              "min": 8.0702
             },
             "gateway_attempts": {
               "total": 40,
@@ -280,11 +280,11 @@
             "failures": 0,
             "success_rate": 1.0,
             "duration_ms": {
-              "mean": 1.6655,
-              "p50": 1.5901,
-              "p95": 1.9348,
-              "max": 2.2017,
-              "min": 1.5424
+              "mean": 1.2581,
+              "p50": 1.2363,
+              "p95": 1.4226,
+              "max": 1.4653,
+              "min": 1.1908
             },
             "gateway_attempts": {
               "total": 0,
@@ -305,11 +305,11 @@
             "failures": 0,
             "success_rate": 1.0,
             "duration_ms": {
-              "mean": 1.2911,
-              "p50": 1.2313,
-              "p95": 1.7721,
-              "max": 1.7813,
-              "min": 1.1643
+              "mean": 0.9862,
+              "p50": 0.9447,
+              "p95": 1.1952,
+              "max": 1.3924,
+              "min": 0.9112
             },
             "gateway_attempts": {
               "total": 0,
@@ -330,11 +330,11 @@
             "failures": 0,
             "success_rate": 1.0,
             "duration_ms": {
-              "mean": 27.323,
-              "p50": 26.2913,
-              "p95": 35.6224,
-              "max": 36.2723,
-              "min": 25.5115
+              "mean": 23.6119,
+              "p50": 22.8317,
+              "p95": 25.9629,
+              "max": 33.1718,
+              "min": 22.4323
             },
             "gateway_attempts": {
               "total": 0,
@@ -352,12 +352,12 @@
     {
       "name": "chaos_load",
       "ok": true,
-      "elapsed_ms": 2861.3,
+      "elapsed_ms": 2561.4,
       "report": {
         "schema_version": 1,
         "kind": "uao_chaos_load",
-        "run_id": "a5821386bf2c",
-        "generated_at": "2026-12-21T11:19:01.337905+00:00",
+        "run_id": "215fedb74919",
+        "generated_at": "2026-12-21T21:33:28.391391+00:00",
         "passed": 9,
         "total": 9,
         "ok": true,
@@ -415,38 +415,38 @@
           "passed_scenarios": 9,
           "failed_scenarios": 0,
           "pass_rate": 1.0,
-          "wall_duration_ms": 2838.0895,
+          "wall_duration_ms": 2541.3627,
           "scenario_latency_ms": {
             "count": 9,
-            "mean": 314.4628,
-            "p50": 53.7933,
-            "p95": 1475.8378,
-            "p99": 1475.8378,
-            "min": 5.8395,
-            "max": 1475.8378
+            "mean": 281.6345,
+            "p50": 53.3414,
+            "p95": 1416.508,
+            "p99": 1416.508,
+            "min": 4.1585,
+            "max": 1416.508
           },
-          "p50_latency_ms": 53.7933,
-          "p95_latency_ms": 1475.8378,
-          "p99_latency_ms": 1475.8378,
+          "p50_latency_ms": 53.3414,
+          "p95_latency_ms": 1416.508,
+          "p99_latency_ms": 1416.508,
           "load_enqueue_latency_ms": {
             "count": 240,
-            "mean": 3.1562,
-            "p50": 0.3033,
-            "p95": 8.8085,
-            "p99": 54.1526,
-            "min": 0.1911,
-            "max": 179.9453
+            "mean": 2.6738,
+            "p50": 0.2175,
+            "p95": 18.6071,
+            "p99": 53.871,
+            "min": 0.1245,
+            "max": 78.9039
           },
           "load_completion_latency_ms": {
             "count": 240,
-            "mean": 108.8734,
-            "p50": 108.8707,
-            "p95": 177.4721,
-            "p99": 200.9575,
-            "min": 8.8675,
-            "max": 255.9865
+            "mean": 59.8786,
+            "p50": 64.5683,
+            "p95": 86.3137,
+            "p99": 109.9558,
+            "min": 5.2896,
+            "max": 135.1616
           },
-          "load_max_queue_depth_observed": 114,
+          "load_max_queue_depth_observed": 78,
           "percentile_method": "nearest-rank"
         },
         "breaking_points": [
@@ -454,7 +454,7 @@
             "scenario": "queue_load_long",
             "reached": false,
             "first_error": null,
-            "saturation_signal_ar": "أقصى عمق طابور مرصود 114، وp99 الإدراج 54.1526ms مقابل p50 0.3033ms؛ التشبع الحقيقي (أول خطأ/رفض) لم يحدث عند 240 مهمة و8 عاملًا على هذا المضيف، ولا يُدّعى ما فوق ذلك"
+            "saturation_signal_ar": "أقصى عمق طابور مرصود 78، وp99 الإدراج 53.871ms مقابل p50 0.2175ms؛ التشبع الحقيقي (أول خطأ/رفض) لم يحدث عند 240 مهمة و8 عاملًا على هذا المضيف، ولا يُدّعى ما فوق ذلك"
           },
           {
             "scenario": "worker_kill_recovery",
@@ -510,7 +510,7 @@
             "id": "queue_load_long",
             "title_ar": "حمل متزامن وطابور طويل عبر JobQueue الحقيقي",
             "passed": true,
-            "duration_ms": 489.7916,
+            "duration_ms": 300.2545,
             "error": null,
             "detail": {
               "jobs": 240,
@@ -522,34 +522,34 @@
                 "succeeded": 240
               },
               "effects_recorded": 240,
-              "max_queue_depth_observed": 114,
-              "wall_ms": 484.023,
+              "max_queue_depth_observed": 78,
+              "wall_ms": 296.286,
               "enqueue_latency_ms": {
                 "count": 240,
-                "mean": 3.1562,
-                "p50": 0.3033,
-                "p95": 8.8085,
-                "p99": 54.1526,
-                "min": 0.1911,
-                "max": 179.9453
+                "mean": 2.6738,
+                "p50": 0.2175,
+                "p95": 18.6071,
+                "p99": 53.871,
+                "min": 0.1245,
+                "max": 78.9039
               },
               "completion_latency_ms": {
                 "count": 240,
-                "mean": 108.8734,
-                "p50": 108.8707,
-                "p95": 177.4721,
-                "p99": 200.9575,
-                "min": 8.8675,
-                "max": 255.9865
+                "mean": 59.8786,
+                "p50": 64.5683,
+                "p95": 86.3137,
+                "p99": 109.9558,
+                "min": 5.2896,
+                "max": 135.1616
               },
               "stuck_threads": 0,
-              "enqueue_throughput_jobs_per_sec": 495.844,
-              "completion_throughput_jobs_per_sec": 495.844,
+              "enqueue_throughput_jobs_per_sec": 810.028,
+              "completion_throughput_jobs_per_sec": 810.028,
               "errors": [],
               "breaking_point": {
                 "reached": false,
                 "first_error": null,
-                "saturation_signal_ar": "أقصى عمق طابور مرصود 114، وp99 الإدراج 54.1526ms مقابل p50 0.3033ms؛ التشبع الحقيقي (أول خطأ/رفض) لم يحدث عند 240 مهمة و8 عاملًا على هذا المضيف، ولا يُدّعى ما فوق ذلك"
+                "saturation_signal_ar": "أقصى عمق طابور مرصود 78، وp99 الإدراج 53.871ms مقابل p50 0.2175ms؛ التشبع الحقيقي (أول خطأ/رفض) لم يحدث عند 240 مهمة و8 عاملًا على هذا المضيف، ولا يُدّعى ما فوق ذلك"
               },
               "note_ar": "كل منتج/عامل خيط باتصال SQLite مستقل على ملف طابور واحد (WAL، مزامنة كاملة)؛ القياس محلي ويشمل خيط معاينة عمق الطابور."
             }
@@ -558,7 +558,7 @@
             "id": "worker_kill_recovery",
             "title_ar": "قتل عامل حقيقي أثناء مهمة واسترداد دون أثر مكرر",
             "passed": true,
-            "duration_ms": 1475.8378,
+            "duration_ms": 1416.508,
             "error": null,
             "detail": {
               "killed_worker_returncode": -9,
@@ -568,7 +568,7 @@
               "effects_recorded": 1,
               "recovery_effect_created": false,
               "stale_worker_fenced_out": true,
-              "kill_to_recovered_ms": 1161.234,
+              "kill_to_recovered_ms": 1155.915,
               "breaking_point": {
                 "reached": false,
                 "first_error": null,
@@ -581,11 +581,11 @@
             "id": "db_locked",
             "title_ar": "قاعدة مقفلة: خطأ واضح بمهلة قصيرة لا تعليق",
             "passed": true,
-            "duration_ms": 255.7409,
+            "duration_ms": 254.2873,
             "error": null,
             "detail": {
               "locked_error": "database is locked",
-              "wait_before_error_ms": 251.681,
+              "wait_before_error_ms": 251.485,
               "busy_timeout_ms": 250,
               "write_after_release_ok": true,
               "integrity_check": "ok",
@@ -601,7 +601,7 @@
             "id": "db_full_simulated",
             "title_ar": "قاعدة ممتلئة محاكاة بـ max_page_count على نسخة مؤقتة",
             "passed": true,
-            "duration_ms": 5.8395,
+            "duration_ms": 4.1585,
             "error": null,
             "detail": {
               "page_size_bytes": 4096,
@@ -610,7 +610,7 @@
               "final_page_count": 7,
               "rows_inserted_before_full": 0,
               "full_error": "database or disk is full",
-              "fill_ms": 0.153,
+              "fill_ms": 0.13,
               "integrity_check_after_full": "ok",
               "readable_rows_after_full": 1,
               "original_untouched_jobs": 1,
@@ -626,7 +626,7 @@
             "id": "secret_leakage",
             "title_ar": "تسرب أسرار عبر النتائج والأخطاء والتدقيق والطابور",
             "passed": true,
-            "duration_ms": 10.6317,
+            "duration_ms": 7.6279,
             "error": null,
             "detail": {
               "pre_registered_for_scrub": false,
@@ -654,7 +654,7 @@
             "id": "injection_as_data",
             "title_ar": "حقن وصف أداة/سياق: تعليمات خبيثة تبقى بيانات",
             "passed": true,
-            "duration_ms": 6.1233,
+            "duration_ms": 4.9579,
             "error": null,
             "detail": {
               "injection_surfaces": [
@@ -687,7 +687,7 @@
             "id": "ssrf_guard",
             "title_ar": "SSRF: عناوين خاصة وmetadata وredirect",
             "passed": true,
-            "duration_ms": 53.7933,
+            "duration_ms": 53.3414,
             "error": null,
             "detail": {
               "cases": {
@@ -734,7 +734,7 @@
             "id": "replay_idempotency_nonce",
             "title_ar": "إعادة تشغيل: مفتاح idempotency وnonce موقّع",
             "passed": true,
-            "duration_ms": 8.9609,
+            "duration_ms": 7.2037,
             "error": null,
             "detail": {
               "queue": {
@@ -763,7 +763,7 @@
             "id": "resource_contention",
             "title_ar": "تعارض موارد: كاتبان على مورد واحد عبر المنسق",
             "passed": true,
-            "duration_ms": 523.4458,
+            "duration_ms": 486.371,
             "error": null,
             "detail": {
               "writers": 12,
@@ -773,7 +773,7 @@
               "final_counter": 12,
               "max_concurrent_writers_on_resource": 1,
               "lost_updates": 0,
-              "elapsed_ms": 501.283,
+              "elapsed_ms": 469.115,
               "audit_chain_valid": true,
               "breaking_point": {
                 "reached": false,
@@ -784,13 +784,13 @@
             }
           }
         ],
-        "report_digest": "sha256:2c4c7dd9731337c5388d7daf26a93a5a4c151c8456088b0e328d91e3a4643575"
+        "report_digest": "sha256:2a6f21683f06c7942a09ff5b2f4ee1f2a30c1231530eec509806557277914314"
       }
     },
     {
       "name": "cluster",
       "ok": true,
-      "elapsed_ms": 11466.3,
+      "elapsed_ms": 11116.6,
       "report": {
         "kind": "uao_cluster_test",
         "ok": true,
@@ -805,17 +805,17 @@
         "load_tasks": 24,
         "load_completed": 24,
         "latency_ms": {
-          "p50": 1046.481,
-          "p95": 1544.28,
-          "p99": 1586.743,
-          "max": 1586.743
+          "p50": 976.866,
+          "p95": 1496.528,
+          "p99": 1536.681,
+          "max": 1536.681
         },
         "isolation": {
           "partition_id": 5,
           "write_blocked": true,
           "heal": {
             "partition_id": 5,
-            "epoch": 4,
+            "epoch": 3,
             "requeued": 0,
             "reconciled_from_effect": 0,
             "deferred_unexpired_leases": 0
@@ -831,7 +831,7 @@
               "max_seconds": null,
               "used_cost_micro": 202,
               "used_calls": 2,
-              "used_seconds": 0.081,
+              "used_seconds": 0.056,
               "reserved_cost_micro": 0,
               "reserved_calls": 0
             }
@@ -855,9 +855,9 @@
         "effects_recorded": 28,
         "audit": {
           "valid": true,
-          "events": 131
+          "events": 129
         },
-        "elapsed_ms": 10968.4,
+        "elapsed_ms": 10619.6,
         "limits_ar": [
           "المنسق كاتب واحد؛ لا إجماع ولا قاعدة موزعة",
           "العقد على مضيف واحد؛ الشبكة والأجهزة الحقيقية غير مختبرة",
@@ -870,10 +870,10 @@
     {
       "name": "gate_report",
       "ok": true,
-      "elapsed_ms": 1651.3,
+      "elapsed_ms": 1546.2,
       "report": {
         "kind": "uao-gate-report",
-        "generated_at": "2026-12-21T11:19:14.470036+00:00",
+        "generated_at": "2026-12-21T21:33:41.066915+00:00",
         "scope": "local-single-host",
         "checks": [
           {
@@ -905,7 +905,7 @@
           {
             "name": "unit_tests",
             "status": "pass",
-            "detail": "tests=830"
+            "detail": "tests=832"
           },
           {
             "name": "benchmark",
@@ -925,10 +925,10 @@
         ],
         "health": {
           "kind": "uao-health",
-          "generated_at": "2026-12-21T11:19:14.469972+00:00",
+          "generated_at": "2026-12-21T21:33:41.066834+00:00",
           "schema_version": 4,
           "state": {
-            "path": "/tmp/uao-release-5vq1fkuw/state.db",
+            "path": "/tmp/uao-release-38plbdfm/state.db",
             "schema_version": 4,
             "read_only": true,
             "components": 10,
@@ -1007,9 +1007,9 @@
           "message_ar": "صحة محلية فقط؛ لا مراقبة موزعة ولا تنبيه خارجي بعد"
         },
         "evidence_digests": {
-          "benchmark": "sha256:c60ffb3a87c5c1c32f103063e46f160d810ac58562f5459114bc37e62f148440",
-          "scale": "sha256:0fc27d8d3ebbed977688474ca2245f8ed72eccca6a70b36ae51a3a57001c7395",
-          "acceptance": "sha256:5e0316d83841e3276a7b6741549c1e4c682ef18e14c488c799655b768d081b7d"
+          "benchmark": "sha256:20e54bdb3b0230054bbd1a9b1b2e0257caf0a9cc1d1abf2c7a99660a4cde587e",
+          "scale": "sha256:3b55e07a106b681c61d9ad9644f7c80d9bd968545839181050c1b85572e4046d",
+          "acceptance": "sha256:298f7c500e214199913b3658170e1f9d887d8de86b315575c1e8dbc54073f834"
         },
         "gaps": [
           "distributed multi-writer consistency and sharding",
@@ -1054,18 +1054,18 @@
         "approval_independence": "simulated",
         "wrappers_without_peercred": [],
         "verdict": "pass",
-        "report_digest": "sha256:2bb8c89204831af396d87db81b7ba779c22d44a1a9218d4ba726c45184e5d629"
+        "report_digest": "sha256:66bc22c41191be8a6d9c2b43de041f015d3922871108e5943c6c6fabcab858d9"
       }
     },
     {
       "name": "hardening_gates",
       "ok": true,
-      "elapsed_ms": 1695773.6,
+      "elapsed_ms": 1527237.5,
       "report": {
         "ok": true,
         "problems": [],
         "mutation_gate_ok": true,
-        "mutations": 180,
+        "mutations": 181,
         "mutations_survived": 0,
         "mutation_survivors": []
       }

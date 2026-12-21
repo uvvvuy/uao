@@ -142,6 +142,12 @@ class PlaceholderKeyTests(unittest.TestCase):
             b"place_holder_place_holder_1",
             b"your_key_here_1234567890",
             b"abcabcabcabcabcabc",
+            # Digit marker split by separators: only the alnum
+            # (separator-dropping) form sees "12345678"; the
+            # leet form folds the digits to letters and cannot
+            # rescue this case if separator folding is disabled.
+            b"1234-5678-1234-5678",
+            b"1234.5678.1234.5678",
         )
         for key in weak:
             with self.subTest(key=key):
@@ -149,6 +155,82 @@ class PlaceholderKeyTests(unittest.TestCase):
                     ApiIdentity("operator-1", key, frozenset({"operator"}))
                 with self.assertRaises(ValidationError):
                     _refuse_placeholder_key("cluster operator", key)
+
+    def test_leet_dictionary_and_suffixed_repetition_refused(self):
+        # Audit N-02 on 0.10.5: the denylist had no leetspeak
+        # folding and no common dictionary words, so these
+        # passed.  The class is leet-folded matching plus
+        # dictionary words plus repeated-unit-with-suffix, in
+        # the service and the cluster alike.
+        from uao.cluster import _refuse_placeholder_key
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity
+        weak = (
+            # The auditor's five, verbatim.
+            b"ch4nge-m3-ch4nge-m3",
+            b"Pa55word-Pa55word",
+            b"secretsecretsecret1",
+            b"adminadminadmin1234",
+            b"hunter2hunter2hunter21234",
+            # Adjacent leet/dictionary/suffix forms.
+            b"P@55w0rd-P@55w0rd",
+            b"53cr37-53cr37-53cr37",
+            b"4dm1n4dm1n4dm1n",
+            b"4dm1n-Xq7vR2mZ9",
+            b"Xq7vR2mZ9-l0g1n",
+            b"w31c0m3-w31c0m3-1234",
+            b"m4573r-m4573r-1234",
+            b"hun73r-hun73r-hun73r",
+            b"dr4g0n-dr4g0n-123456",
+            b"5un5h1n3-5un5h1n3",
+            b"sup3rm4n-sup3rm4n",
+            b"computercomputer1",
+            b"1n73rn37-1n73rn37",
+            b"xyzxyzxyz123",
+            b"abcabcabcabc!",
+        )
+        for key in weak:
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+        # Generated adjacent variants: every dictionary word,
+        # leet-folded, repeated with a digit suffix.
+        leet = str.maketrans({"a": "4", "e": "3", "i": "1", "l": "1",
+                              "o": "0", "s": "5", "t": "7"})
+        for word in ("secret", "admin", "hunter", "welcome", "login",
+                     "master", "dragon", "monkey", "sunshine",
+                     "iloveyou", "princess", "superman", "starwars",
+                     "freedom", "whatever", "shadow", "computer",
+                     "internet", "password", "changeme"):
+            folded = word.translate(leet)
+            for key in (f"{folded}-{folded}-1234".encode(),
+                        f"{word}{word}{word}1".encode()):
+                with self.subTest(key=key):
+                    with self.assertRaises(ValidationError):
+                        ApiIdentity("operator-1", key,
+                                    frozenset({"operator"}))
+                    with self.assertRaises(ValidationError):
+                        _refuse_placeholder_key("cluster operator", key)
+
+    def test_large_random_sample_not_refused(self):
+        # Leet folding + dictionary words must not become a
+        # blanket refusal: 20,000 deterministic random keys
+        # (hex and base64url) all pass the shared check.
+        import base64
+        import hashlib
+
+        from uao.canonical import weak_key_marker
+        accepted = 0
+        for i in range(10000):
+            digest = hashlib.sha256(
+                f"uao-weak-key-test-{i}".encode()).digest()
+            for key in (digest.hex().encode(),
+                        base64.urlsafe_b64encode(digest)):
+                self.assertIsNone(weak_key_marker(key), key)
+                accepted += 1
+        self.assertEqual(accepted, 20000)
 
     def test_random_keys_not_refused(self):
         # Normalisation must not become a blanket refusal: random

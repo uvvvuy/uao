@@ -44,21 +44,68 @@ def is_secret_field_name(key: Any) -> bool:
 
 
 # Weak/placeholder key words, matched only after normalisation so
-# separator, case, letter-run and phrase-repetition variants of the
-# same public value cannot slip past (CHANGE_ME_CHANGE_ME_..._1234
-# evaded a literal "change-me" list; audit LOW on 0.10.4).  One
-# shared list for the service and the cluster: two hand-kept lists
-# drift, and the drift is exactly where the hole was.
+# separator, case, letter-run, leetspeak and phrase-repetition
+# variants of the same public value cannot slip past
+# (CHANGE_ME_CHANGE_ME_..._1234 evaded a literal "change-me" list,
+# audit LOW on 0.10.4; ch4nge-m3 / Pa55word / secretsecretsecret1
+# evaded the separator-only normalisation, audit N-02 on 0.10.5).
+# One shared list for the service and the cluster: two hand-kept
+# lists drift, and the drift is exactly where the hole was.
 _WEAK_KEY_WORDS = (
     "password", "passwd", "changeme", "replace", "placeholder",
     "example", "sample", "default", "letmein", "qwerty",
     "12345678", "localkey", "yourkey", "insert", "testkey",
     "demokey", "dummykey", "xxxx",
+    # Common dictionary passwords (N-02): repeated or suffixed
+    # forms of these are public values, not secrets.
+    "secret", "admin", "hunter", "welcome", "login", "master",
+    "dragon", "monkey", "sunshine", "iloveyou", "princess",
+    "superman", "starwars", "freedom", "whatever", "shadow",
+    "computer", "internet", "qwertyuiop", "zxcvbnm", "trustno",
 )
+
+# Common leetspeak substitutions, folded before matching so
+# ch4nge-m3 / Pa55word / P@55w0rd are the words they spell.
+# "1" and "|" spell both i and l, so l folds to i on both sides.
+_LEET_FOLD = str.maketrans({
+    "0": "o", "1": "i", "2": "z", "3": "e", "4": "a", "5": "s",
+    "6": "g", "7": "t", "8": "b", "9": "g",
+    "@": "a", "$": "s", "!": "i", "|": "i", "+": "t",
+})
 
 
 def _collapse_runs(text: str) -> str:
     return re.sub(r"(.)\1+", r"\1", text)
+
+
+def _leet_form(text: str) -> str:
+    folded = re.sub(r"[^a-z]+", "", text.translate(_LEET_FOLD))
+    return folded.replace("l", "i")
+
+
+def _repeated_unit(form: str) -> bool:
+    """One unit repeated 3+ times, optionally with a short suffix.
+
+    ``secretsecretsecret1`` and ``hunter2hunter2hunter21234`` are
+    the repeated unit plus a digit/symbol suffix (symbols are
+    already dropped from ``form``); the suffix must not rescue
+    the pattern.  A short letter suffix (<=3) is likewise no
+    rescue.  Unit length >=2 for the suffixed case so a random
+    key merely starting with a tripled letter is not refused.
+    """
+    if len(form) < 12:
+        return False
+    for unit_len in range(1, len(form) // 3 + 1):
+        unit, rest = form[:unit_len], form[unit_len:]
+        if rest == unit * (len(rest) // unit_len):
+            return True
+        if unit_len < 2 or form[: 3 * unit_len] != unit * 3:
+            continue
+        suffix = form[3 * unit_len:]
+        if suffix and (len(suffix) <= 3
+                       or (suffix.isdigit() and len(suffix) <= 8)):
+            return True
+    return False
 
 
 def weak_key_marker(key: bytes) -> str | None:
@@ -66,28 +113,49 @@ def weak_key_marker(key: bytes) -> str | None:
 
     Normalisation before matching: lower-case, drop every
     non-alphanumeric separator (``change_me``/``change.me``/
-    ``change-me``/``changeme`` are one value), and collapse runs
-    of a repeated letter (``passsword``).  Phrase repetition
-    needs no special case: a repeated phrase contains the phrase.
-    A key that is one short unit repeated three or more times is
-    weak whatever the unit.  This is a denylist of known public
-    values, not an entropy proof: a random key that happens to
-    contain one of these words is refused too, by design.
+    ``change-me``/``changeme`` are one value), fold common
+    leetspeak substitutions (``ch4nge-m3``, ``Pa55word``,
+    ``P@55w0rd``), and collapse runs of a repeated letter
+    (``passsword``).  Phrase repetition needs no special case:
+    a repeated phrase contains the phrase.  A key that is one
+    unit repeated three or more times, with or without a short
+    digit/symbol suffix, is weak whatever the unit.  This is a
+    denylist of known public values, not an entropy proof: a
+    random key that happens to contain one of these words is
+    refused too, by design, and a word outside the list is not
+    claimed to be caught.
     """
     text = bytes(key or b"").decode("utf-8", "ignore").lower()
     alnum = re.sub(r"[^a-z0-9]+", "", text)
-    collapsed = _collapse_runs(alnum)
+    leet = _leet_form(text)
+    collapsed = (_collapse_runs(alnum), _collapse_runs(leet))
     for marker in _WEAK_KEY_WORDS:
         if marker in alnum:
             return marker
-        folded = _collapse_runs(marker)
-        # Guard: "xxxx" folds to "x", which is in almost any key.
-        if len(folded) >= 4 and folded in collapsed:
+        folded_marker = marker.replace("l", "i")
+        # Leet matching anywhere only for markers of 6+ letters:
+        # folding digits to letters makes short markers
+        # (admin/login) collide with random keys far more often.
+        # Short markers still match in leet form when repeated
+        # or anchored at either end (4dm1n-..., ...-l0g1n),
+        # which is how they are actually used as weak keys.
+        if folded_marker in leet and (
+                len(marker) >= 6
+                or leet.count(folded_marker) >= 2
+                or leet.startswith(folded_marker)
+                or leet.endswith(folded_marker)):
             return marker
-    for unit_len in range(1, len(alnum) // 3 + 1):
-        unit, rest = alnum[:unit_len], alnum[unit_len:]
-        if rest == unit * (len(rest) // unit_len) and len(alnum) >= 12:
-            return "repeated-unit"
+        folded = _collapse_runs(folded_marker)
+        # Letter-run matching only where the marker itself has a
+        # doubled letter to run (password->pasword); folding
+        # every marker would refuse random keys whose collapsed
+        # form merely contains e.g. "login".  Guard: "xxxx"
+        # folds to "x", which is in almost any key.
+        if folded != folded_marker and len(folded) >= 4 and any(
+                folded in form for form in collapsed):
+            return marker
+    if _repeated_unit(alnum) or _repeated_unit(leet):
+        return "repeated-unit"
     return None
 
 

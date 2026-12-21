@@ -500,3 +500,17 @@ the fix, in 0.10.1.
   `CHANGE_ME_CHANGE_ME_..._1234` evaded the literal lists
   (auditor LOW on 0.10.4).  No message shape changes; the bump
   is the lock's rule for any frozen-file change.
+
+## ABI 19 (2026-12-21, local; weak-key leet/dictionary class)
+
+- `canonical.py`: `weak_key_marker` folds common leetspeak
+  substitutions before matching, adds common dictionary
+  passwords to the one shared list, and refuses a unit
+  repeated 3+ times with a short digit/symbol suffix
+  (auditor N-02 on 0.10.5: ch4nge-m3, Pa55word,
+  secretsecretsecret1, adminadminadmin1234, hunter2 repeated
+  with suffix all passed).  Short markers match in leet form
+  only when repeated or anchored, so folding digits to
+  letters does not become a blanket refusal of random keys.
+  No message shape changes; the bump is the lock's rule for
+  any frozen-file change.
