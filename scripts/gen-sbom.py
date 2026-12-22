@@ -30,7 +30,7 @@ from uao.supply_chain import generate_cyclonedx  # noqa: E402
 
 # Release date of the version this SBOM describes; bump together
 # with __version__ when regenerating for a new release.
-RELEASE_DATE = datetime(2026, 12, 21, tzinfo=timezone.utc)
+RELEASE_DATE = datetime(2026, 12, 22, tzinfo=timezone.utc)
 
 
 def package_version() -> str:

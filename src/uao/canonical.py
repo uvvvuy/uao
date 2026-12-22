@@ -51,7 +51,11 @@ def is_secret_field_name(key: Any) -> bool:
 # evaded the separator-only normalisation, audit N-02 on 0.10.5;
 # qazwsxedcrfv-1234 / 1q2w3e4r5t6y7u8i keyboard walks and
 # root-root-root-root-1 evaded the word list, audit N-03 on
-# 0.10.6, so structural pattern detectors sit below the list).
+# 0.10.6, so structural pattern detectors sit below the list;
+# hello-world-hello-world-1 / 1234abcd1234abcd (a long unit
+# repeated only twice), aabbccddeeffgghhii (doubled-letter
+# sequence) and asdfghjkl;'-asdfghjkl (walk through the
+# symbol keys) evaded those, audit N-04 on 0.10.7).
 # One shared list for the service and the cluster: two hand-kept
 # lists drift, and the drift is exactly where the hole was.
 # Every word here is 5+ letters: a 4-letter substring ("xxxx",
@@ -72,6 +76,15 @@ _WEAK_KEY_WORDS = (
     "superman", "starwars", "freedom", "whatever", "shadow",
     "computer", "internet", "qwertyuiop", "zxcvbnm", "trustno",
     "guest",
+    # Greeting/phrase words (N-04): hello-world repeated is a
+    # public phrase, not a secret, however it is separated.
+    # ("coffee" is deliberately absent: c0ffee occurs in
+    # random hex keys often enough to refuse good keys.)
+    "hello", "world", "please", "thanks", "football",
+    "baseball", "charlie", "jordan", "michael", "michelle",
+    "jessica", "pepper", "george", "summer",
+    "winter", "spring", "autumn", "orange", "purple",
+    "banana", "chocolate",
 )
 
 # 4-letter dictionary words: refused only repeated or anchored
@@ -99,7 +112,7 @@ def _leet_form(text: str) -> str:
 
 
 def _repeated_unit(form: str) -> bool:
-    """One unit repeated 3+ times, optionally with a short suffix.
+    """One unit repeated, optionally with a short suffix.
 
     ``secretsecretsecret1``, ``hunter2hunter2hunter21234``,
     ``rootrootrootroot1`` and ``abcabcabcabcabcabcabc9`` are a
@@ -109,23 +122,64 @@ def _repeated_unit(form: str) -> bool:
     the unit length.  The periodic part must cover at least
     three units, at least 9 characters, and at least 3/4 of
     the key, so a random key merely starting with a short
-    period is not refused.
+    period is not refused.  A long unit needs only two
+    repetitions (N-04: ``1234abcd1234abcd``,
+    ``helloworldhelloworld1``): an 8+ character unit occurring
+    twice verbatim is not a chance event in a random key.
     """
     if len(form) < 12:
         return False
-    for unit_len in range(1, len(form) // 3 + 1):
+    for unit_len in range(1, len(form) // 2 + 1):
         unit = form[:unit_len]
         matched = 0
         while (matched < len(form)
                and form[matched] == unit[matched % unit_len]):
             matched += 1
         if matched == len(form):
-            return True
+            if matched >= 3 * unit_len or unit_len >= 6:
+                return True
+            continue
         suffix = form[matched:]
-        if (matched >= 3 * unit_len and matched >= 9
+        if (matched >= 9
                 and matched * 4 >= len(form) * 3
                 and (len(suffix) <= 4
-                     or (suffix.isdigit() and len(suffix) <= 8))):
+                     or (suffix.isdigit() and len(suffix) <= 8))
+                and (matched >= 3 * unit_len
+                     or (unit_len >= 6
+                         and matched >= 2 * unit_len))):
+            return True
+    return False
+
+
+def _repeated_phrase(text: str) -> bool:
+    """A separated phrase repeated, digits inside tokens aside.
+
+    ``zebra1-mango-zebra2-mango`` and
+    ``hello-1-world-hello-2-world`` are one phrase twice; the
+    digit that changes between repetitions breaks the plain
+    periodic form, so tokens are compared with digits stripped.
+    The repeated phrase must be at least two tokens and at
+    least 12 letters, covering the key apart from a short
+    trailing token, so an ordinary passphrase whose words
+    merely recur once is not refused.
+    """
+    tokens = [re.sub(r"[0-9]+", "", token)
+              for token in re.findall(r"[a-z0-9]+", text)]
+    tokens = [token for token in tokens if token]
+    if len(tokens) < 4:
+        return False
+    for period in range(2, len(tokens) // 2 + 1):
+        phrase = tokens[:period]
+        if sum(len(token) for token in phrase) < 10:
+            continue
+        matched = 0
+        while (matched < len(tokens)
+               and tokens[matched] == phrase[matched % period]):
+            matched += 1
+        rest = tokens[matched:]
+        if (matched >= 2 * period
+                and (not rest
+                     or (len(rest) == 1 and len(rest[0]) <= 4))):
             return True
     return False
 
@@ -175,12 +229,30 @@ def _keyboard_walk(form: str) -> bool:
 
     Coverage thresholds keep random keys out: a chance walk
     inside a long random key never covers 3/5 of it.  The
-    measured false-refusal rate on 100,000 deterministic
-    random keys is recorded with the acceptance test.
+    measured false-refusal rate per key class is recorded
+    with the acceptance test.
     """
     walk = _longest_keyboard_walk(form)
     return ((walk >= 7 and walk * 5 >= len(form) * 3)
             or (walk >= 10 and walk * 2 >= len(form)))
+
+
+# Shifted symbol keys spell their unshifted key, so a walk
+# through ;' or :" or []{} is one walk (N-04:
+# asdfghjkl;'-asdfghjkl passed when symbols were dropped
+# before the walk was measured).
+_SHIFTED_KEYS = str.maketrans({
+    "~": "`", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5",
+    "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", "_": "-",
+    "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'",
+    "<": ",", ">": ".", "?": "/",
+})
+
+
+def _keyboard_form(text: str) -> str:
+    """The key as keyboard keys only, shifted symbols folded."""
+    return "".join(ch for ch in text.translate(_SHIFTED_KEYS)
+                   if ch in _KEYBOARD_POS)
 
 
 def _longest_sequence(form: str) -> int:
@@ -220,6 +292,50 @@ def _sequence(form: str) -> bool:
             or (run >= 8 and run * 2 >= len(form)))
 
 
+def _doubled_sequence(form: str) -> bool:
+    """A sequence with every character doubled (or more).
+
+    ``aabbccddeeffgghhii``, ``aaabbbcccdddeee`` and
+    ``112233445566`` are one ascending/descending sequence
+    whose runs break the plain sequence detector (N-04).
+    Runs of 2+ whose characters step by one (with digit /
+    letter wrap) must cover at least 10 characters and 5
+    distinct values, dominating the key, so a random key
+    with a chance double or two is not refused.
+    """
+    runs: list[tuple[str, int]] = []
+    for ch in form:
+        if runs and runs[-1][0] == ch:
+            runs[-1] = (ch, runs[-1][1] + 1)
+        else:
+            runs.append((ch, 1))
+    best = 0
+    for start in range(len(runs)):
+        if runs[start][1] < 2:
+            continue
+        total = runs[start][1]
+        distinct = 1
+        direction = 0
+        for (a, _), (b, count) in zip(runs[start:], runs[start + 1:]):
+            if count < 2:
+                break
+            diff = ord(b) - ord(a)
+            step = diff if diff in (1, -1) else 0
+            if (a, b) in (("9", "0"), ("z", "a")):
+                step = 1
+            elif (a, b) in (("0", "9"), ("a", "z")):
+                step = -1
+            if not step or (direction and step != direction):
+                break
+            direction = step
+            total += count
+            distinct += 1
+            if distinct >= 5:
+                best = max(best, total)
+    return ((best >= 10 and best * 5 >= len(form) * 3)
+            or (best >= 12 and best * 2 >= len(form)))
+
+
 def _x_dominated(form: str) -> bool:
     """Placeholder x's dominating the key, not merely present.
 
@@ -244,14 +360,19 @@ def weak_key_marker(key: bytes) -> str | None:
     ``change-me``/``changeme`` are one value), fold common
     leetspeak substitutions (``ch4nge-m3``, ``Pa55word``,
     ``P@55w0rd``), and collapse runs of a repeated letter
-    (``passsword``).  Phrase repetition needs no special case:
-    a repeated phrase contains the phrase.  A key that is one
-    unit repeated three or more times, with or without a short
-    digit/symbol suffix, is weak whatever the unit.  Structural
-    patterns are weak however they are spelled: a keyboard
-    walk (rows, columns, diagonals: ``qazwsxedcrfv-1234``,
-    ``1q2w3e4r5t6y7u8i``) or an ascending/descending sequence
-    (``abcdefghij``, ``0987654321``) dominating the key, and
+    (``passsword``).  A key that is one unit repeated three
+    or more times -- or a long unit repeated twice
+    (``1234abcd1234abcd``) -- with or without a short
+    digit/symbol suffix, is weak whatever the unit, and so
+    is a separated phrase repeated with digits changing
+    inside its tokens (``zebra1-mango-zebra2-mango``).
+    Structural patterns are weak however they are spelled:
+    a keyboard walk (rows, columns, diagonals, and through
+    the symbol keys: ``qazwsxedcrfv-1234``,
+    ``1q2w3e4r5t6y7u8i``, ``asdfghjkl;'-asdfghjkl``), an
+    ascending/descending sequence (``abcdefghij``,
+    ``0987654321``) or a doubled-character sequence
+    (``aabbccddeeffgghhii``) dominating the key, and
     placeholder x's dominating it (``xxxx-xxxx-xxxx``) -- but
     a bare ``xxxx`` inside a longer random key is not.  This
     is pattern detection plus a denylist of known public
@@ -282,10 +403,12 @@ def weak_key_marker(key: bytes) -> str | None:
             return marker
         folded = _collapse_runs(folded_marker)
         # Letter-run matching only where the marker itself has a
-        # doubled letter to run (password->pasword); folding
-        # every marker would refuse random keys whose collapsed
-        # form merely contains e.g. "login".
-        if folded != folded_marker and len(folded) >= 4 and any(
+        # doubled letter to run (password->pasword) and the
+        # collapsed form stays 5+ letters; folding every marker
+        # would refuse random keys whose collapsed form merely
+        # contains e.g. "login", and hello->heio (4 letters)
+        # alone refused ~10 of 100,000 random long keys.
+        if folded != folded_marker and len(folded) >= 5 and any(
                 folded in form for form in collapsed):
             return marker
     for marker in _SHORT_WEAK_WORDS:
@@ -294,12 +417,16 @@ def weak_key_marker(key: bytes) -> str | None:
             return marker
     if _x_dominated(alnum):
         return "xxxx"
-    if _keyboard_walk(alnum):
+    if _keyboard_walk(alnum) or _keyboard_walk(_keyboard_form(text)):
         return "keyboard-walk"
     if _sequence(alnum):
         return "sequence"
+    if _doubled_sequence(alnum):
+        return "doubled-sequence"
     if _repeated_unit(alnum) or _repeated_unit(leet):
         return "repeated-unit"
+    if _repeated_phrase(text):
+        return "repeated-phrase"
     return None
 
 

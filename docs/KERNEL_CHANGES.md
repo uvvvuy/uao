@@ -536,3 +536,29 @@ the fix, in 0.10.1.
   x-caused 0) and 46 sixteen-char prefixes (0.046%).
   No message shape changes; the bump is the lock's rule for
   any frozen-file change.
+
+## ABI 21 (2026-12-22, local; weak-key twice-repeated/phrase/doubled/symbol-walk)
+
+- `canonical.py`: `weak_key_marker` closes the class the
+  auditor's N-04 on 0.10.7 named (`hello-world-hello-world-1`,
+  `1234abcd1234abcd`, `aabbccddeeffgghhii`,
+  `asdfghjkl;'-asdfghjkl` all passed): a long unit (6+ chars)
+  repeated only twice, with a short suffix or separators, is
+  refused; a separated phrase repeated with digits changing
+  inside its tokens (`zebra1-mango-zebra2-mango`) is refused;
+  doubled-character ascending/descending sequences
+  (`aabbccddeeffgghhii`, `112233445566`) are refused; keyboard
+  walks run through the symbol keys with shifted symbols
+  folded (`;'`, `:"`, `[]`); greeting/phrase words (`hello`,
+  `world`, and kin) join the one shared list, while `coffee`
+  stays out (`c0ffee` occurs in random hex keys) and
+  letter-run folding is limited to markers whose collapsed
+  form stays 5+ letters (`hello`->`heio` alone refused ~10 of
+  100,000 random long keys).  The false-refusal rate is now
+  measured and published per key class (100,000 deterministic
+  random keys each), not as one generalised number: long
+  43-64 chars 8 (0.008%), 24 chars 15 (0.015%), 20 lowercase
+  15 (0.015%), short 16 chars 47 (0.047%), x-caused 0 in
+  every class.  Pattern detection plus a denylist, not an
+  entropy proof.  No message shape changes; the bump is the
+  lock's rule for any frozen-file change.

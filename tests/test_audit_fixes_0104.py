@@ -148,6 +148,11 @@ class PlaceholderKeyTests(unittest.TestCase):
             # rescue this case if separator folding is disabled.
             b"1234-5678-1234-5678",
             b"1234.5678.1234.5678",
+            # Single split digit marker, no repetition: only
+            # separator-dropping normalisation sees "12345678"
+            # here (the structural detectors added later catch
+            # the repeated forms above on their own).
+            b"1234-5678-xq7v",
         )
         for key in weak:
             with self.subTest(key=key):
@@ -308,38 +313,129 @@ class PlaceholderKeyTests(unittest.TestCase):
             ApiIdentity("operator-1", key, frozenset({"operator"}))
             _refuse_placeholder_key("cluster operator", key)
 
+    def test_twice_repeated_phrase_doubled_and_symbol_walk_refused(self):
+        # Audit N-04 on 0.10.7: a long unit repeated only
+        # twice, a doubled-letter sequence, and a keyboard
+        # walk through the symbol keys all passed.  The class:
+        # two repetitions of a long unit (separated phrase
+        # included, digits inside tokens aside), doubled-
+        # character sequences, walks over the symbol keys with
+        # shifted symbols folded, and greeting/phrase words.
+        from uao.cluster import _refuse_placeholder_key
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity
+        weak = (
+            # The auditor's four, verbatim.
+            b"hello-world-hello-world-1",
+            b"1234abcd1234abcd",
+            b"aabbccddeeffgghhii",
+            b"asdfghjkl;'-asdfghjkl",
+            # Long unit twice, with/without suffix/separators.
+            b"abcdefabcdef",
+            b"xyzxyzxyzxyz",
+            b"correct-horse-correct-horse-9",
+            b"zebra-mango-zebra-mango",
+            b"alpha-beta-gamma-alpha-beta-gamma",
+            # Separated phrase, digits changing inside tokens:
+            # only the token-phrase detector sees these.
+            b"zebra1-mango-zebra2-mango",
+            b"mango7-zebra-mango9-zebra-42",
+            # Doubled-character sequences, both directions.
+            b"aaabbbcccdddeee",
+            b"112233445566",
+            b"zzyyxxwwvvuu",
+            b"aabbccddeeff12",
+            b"99aabbccddeeff",
+            # Walks through the symbol keys, shifted folded.
+            b'asdfghjkl:"-asdfghjkl',
+            # Only the symbol-key walk sees this one: the
+            # alphanumeric walk is 9 of 16, below threshold.
+            b"asdfghjkl;'-x9k2mzq7",
+            b"poiuytrewq[]",
+            b"qwertyuiop[]\\123",
+            b"zxcvbnm,./zxcvbnm",
+            # Greeting/phrase words, leet and separated.
+            b"hellohellohello1",
+            b"world-world-1234",
+            b"h3ll0-w0rld-h3ll0-w0rld",
+            b"football-football-1",
+        )
+        for key in weak:
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+        # Generated adjacent variants: doubled slices of the
+        # alphabet/digits in both directions, and every
+        # keyboard row extended through its symbol keys.
+        generated = []
+        for source in ("abcdefghijklmnopqrstuvwxyz", "0123456789"):
+            for i in range(0, len(source) - 5, 4):
+                chunk = source[i:i + 6]
+                generated += ["".join(c * 2 for c in chunk),
+                              "".join(c * 2 for c in chunk[::-1])]
+        for row in ("qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./",
+                    "1234567890-="):
+            generated += [row + "123", row[::-1] + "123"]
+        for text in generated:
+            key = text.encode()
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+
     def test_large_random_sample_false_refusal_rate(self):
         # Structural detectors + dictionary words must not
-        # become a blanket refusal.  Measured false-refusal
-        # rate on this deterministic sample (hex and base64url
-        # of sha256, 50,000 digests each): long keys (43-64
-        # chars) 4 refused of 100,000 (0.004%, dictionary
-        # substrings; "xxxx"-caused refusals 0, down from the
-        # auditor's 16 of 400,000 on 0.10.6); 16-char prefixes
-        # 46 of 100,000 (0.046%, mostly chance keyboard walks
-        # covering a short key).  Bounds below carry headroom
-        # over the measured numbers, not a claim of zero.
+        # become a blanket refusal, and the rate is per key
+        # class, not one number generalised (audit N-04: the
+        # 0.10.7 long-key rate matched the auditor's 24-char
+        # sample, 7 of 200,000, but not 20-char lowercase,
+        # 26 of 200,000 = 0.013%).  Measured on this
+        # deterministic sample, 100,000 keys per class (hex
+        # and base64url of sha256, 50,000 digests each; the
+        # 24/16-char classes are their prefixes, lowercase-20
+        # is base-26 of each digest half):
+        #   long 43-64 chars:  8 refused (0.008%)
+        #   24 chars:         15 refused (0.015%)
+        #   20 lowercase:     15 refused (0.015%)
+        #   short 16 chars:   47 refused (0.047%)
+        # mostly dictionary substrings on long keys and chance
+        # keyboard walks on short ones; "xxxx"-caused refusals
+        # 0 in every class.  Bounds below carry headroom over
+        # the measured numbers, not a claim of zero.
         import base64
         import hashlib
         from collections import Counter
 
         from uao.canonical import weak_key_marker
-        long_refused = Counter()
-        short_refused = Counter()
+        refused = {name: Counter() for name in
+                   ("long", "24", "lower20", "short16")}
         for i in range(50000):
             digest = hashlib.sha256(
                 f"uao-weak-key-test-{i}".encode()).digest()
             for key in (digest.hex().encode(),
                         base64.urlsafe_b64encode(digest)):
-                marker = weak_key_marker(key)
+                for name, sample in (("long", key), ("24", key[:24]),
+                                     ("short16", key[:16])):
+                    marker = weak_key_marker(sample)
+                    if marker:
+                        refused[name][marker] += 1
+            for half in (digest[:16], digest[16:]):
+                value = int.from_bytes(half, "big") % 26 ** 20
+                chars = []
+                for _ in range(20):
+                    chars.append(chr(97 + value % 26))
+                    value //= 26
+                marker = weak_key_marker("".join(chars).encode())
                 if marker:
-                    long_refused[marker] += 1
-                marker = weak_key_marker(key[:16])
-                if marker:
-                    short_refused[marker] += 1
-        self.assertEqual(long_refused.get("xxxx", 0), 0, long_refused)
-        self.assertLessEqual(sum(long_refused.values()), 10, long_refused)
-        self.assertLessEqual(sum(short_refused.values()), 100, short_refused)
+                    refused["lower20"][marker] += 1
+        bounds = {"long": 20, "24": 35, "lower20": 40, "short16": 90}
+        for name, counter in refused.items():
+            self.assertEqual(counter.get("xxxx", 0), 0, (name, counter))
+            self.assertLessEqual(sum(counter.values()), bounds[name],
+                                 (name, counter))
 
     def test_random_keys_not_refused(self):
         # Normalisation must not become a blanket refusal: random
