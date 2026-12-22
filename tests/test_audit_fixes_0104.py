@@ -214,23 +214,132 @@ class PlaceholderKeyTests(unittest.TestCase):
                     with self.assertRaises(ValidationError):
                         _refuse_placeholder_key("cluster operator", key)
 
-    def test_large_random_sample_not_refused(self):
-        # Leet folding + dictionary words must not become a
-        # blanket refusal: 20,000 deterministic random keys
-        # (hex and base64url) all pass the shared check.
+    def test_keyboard_walk_sequence_and_root_refused(self):
+        # Audit N-03 on 0.10.6: keyboard walks and root
+        # repetition passed the word list, while a bare "xxxx"
+        # substring refused random keys.  The class is
+        # structural: walks (rows, columns, diagonals, either
+        # reading order), ascending/descending sequences, a
+        # repeated unit of any length with a suffix, short
+        # dictionary words repeated/anchored, and placeholder
+        # x's only when they dominate the key.
+        from uao.cluster import _refuse_placeholder_key
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity
+        weak = (
+            # The auditor's four, verbatim.
+            b"qazwsxedcrfv-1234",
+            b"1q2w3e4r5t6y7u8i",
+            b"root-root-root-root-1",
+            b"abcabcabcabcabcabcabc9",
+            # Adjacent walks: rows, columns, diagonals, reverse.
+            b"poiuytrewq123",
+            b"lkjhgfdsazx1",
+            b"mnbvcxz0987",
+            b"1qaz2wsx3edc4rfv",
+            b"zaq1xsw2cde3vfr4",
+            b"plokmijnuhb123",
+            b"asdfghjkl12345",
+            b"2wsx3edc4rfv5tgb",
+            # Adjacent sequences, both directions and step 2.
+            b"abcdefghij12",
+            b"klmnopqrst12",
+            b"zyxwvutsrq12",
+            b"9876543210ab",
+            b"xyzabcdefgh1",
+            b"acegikmoqs12",
+            b"135791357912",
+            b"zxvtrpnljh12",
+            # Short dictionary words repeated or anchored.
+            b"root1234567890",
+            b"r00t-r00t-r00t",
+            # Anchored short words with a random-looking tail:
+            # only the short-marker check catches these.
+            b"rootXq7vR2mZ9pL4",
+            b"Xq7vR2mZ9pL4root",
+            b"userXq7vR2mZ9pL4",
+            b"useruseruser1",
+            b"guestguest1234",
+            # Repeated unit of any length, suffix no rescue.
+            b"abcdabcdabcdabcd9",
+            b"a1b2a1b2a1b2a1b2x",
+            # Placeholder x's dominating the key.
+            b"xxxx-xxxx-xxxx-xxxx",
+            b"XXXXXXXXXXXXXXXXXXXX",
+            b"key-xxxxxxxxxxxxxxxx",
+            b"xxxx1234xxxx5678",
+        )
+        for key in weak:
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+        # Generated adjacent variants: every keyboard row and
+        # column block, forward and reverse, and alphabet /
+        # digit sequence slices in both directions.
+        rows = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
+        cols = ("1qaz", "2wsx", "3edc", "4rfv", "5tgb", "6yhn",
+                "7ujm", "8ik", "9ol")
+        generated = []
+        for row in rows:
+            generated += [row + "123", row[::-1] + "123"]
+        for i in range(0, 6, 2):
+            block = cols[i:i + 4]
+            generated += ["".join(block),
+                          "".join(c[::-1] for c in block),
+                          "".join(block)[::-1]]
+        for source in ("abcdefghijklmnopqrstuvwxyz", "0123456789"):
+            for i in range(0, len(source) - 9, 5):
+                generated += [source[i:i + 10] + "12",
+                              source[i:i + 10][::-1] + "12"]
+        for text in generated:
+            key = text.encode()
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+        # A bare "xxxx" inside a longer random-looking key is
+        # not a placeholder (16 of the auditor's 400,000 random
+        # keys were refused for exactly that substring).
+        for key in (b"Xq7vR2xxxxmZ9pL4nB8wS3yT6",
+                    b"mZ9pL4nB8wS3yT6Xq7vR2xxxx"):
+            ApiIdentity("operator-1", key, frozenset({"operator"}))
+            _refuse_placeholder_key("cluster operator", key)
+
+    def test_large_random_sample_false_refusal_rate(self):
+        # Structural detectors + dictionary words must not
+        # become a blanket refusal.  Measured false-refusal
+        # rate on this deterministic sample (hex and base64url
+        # of sha256, 50,000 digests each): long keys (43-64
+        # chars) 4 refused of 100,000 (0.004%, dictionary
+        # substrings; "xxxx"-caused refusals 0, down from the
+        # auditor's 16 of 400,000 on 0.10.6); 16-char prefixes
+        # 46 of 100,000 (0.046%, mostly chance keyboard walks
+        # covering a short key).  Bounds below carry headroom
+        # over the measured numbers, not a claim of zero.
         import base64
         import hashlib
+        from collections import Counter
 
         from uao.canonical import weak_key_marker
-        accepted = 0
-        for i in range(10000):
+        long_refused = Counter()
+        short_refused = Counter()
+        for i in range(50000):
             digest = hashlib.sha256(
                 f"uao-weak-key-test-{i}".encode()).digest()
             for key in (digest.hex().encode(),
                         base64.urlsafe_b64encode(digest)):
-                self.assertIsNone(weak_key_marker(key), key)
-                accepted += 1
-        self.assertEqual(accepted, 20000)
+                marker = weak_key_marker(key)
+                if marker:
+                    long_refused[marker] += 1
+                marker = weak_key_marker(key[:16])
+                if marker:
+                    short_refused[marker] += 1
+        self.assertEqual(long_refused.get("xxxx", 0), 0, long_refused)
+        self.assertLessEqual(sum(long_refused.values()), 10, long_refused)
+        self.assertLessEqual(sum(short_refused.values()), 100, short_refused)
 
     def test_random_keys_not_refused(self):
         # Normalisation must not become a blanket refusal: random

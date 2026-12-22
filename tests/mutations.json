@@ -1447,6 +1447,46 @@
    "mutant": "    leet = alnum",
    "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_leet_dictionary_and_suffixed_repetition_refused",
    "why_ar": "تعطيل طيّ إحلال الحروف يعيد قبول ch4nge-m3 وPa55word وصيغ القاموس المُحلّة للمفاتيح الضعيفة (ملاحظة مدقق N-02 على 0.10.5)"
+  },
+  {
+   "file": "src/uao/canonical.py",
+   "id": "m167-weak-key-keyboard-walk-disabled",
+   "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_keyboard_walk_sequence_and_root_refused",
+   "mutant": "    if False and _keyboard_walk(alnum):",
+   "original": "    if _keyboard_walk(alnum):",
+   "why_ar": "تعطيل كشف مشيات لوحة المفاتيح يعيد قبول qazwsxedcrfv-1234 و1q2w3e4r5t6y7u8i (ملاحظة مدقق N-03 على 0.10.6)"
+  },
+  {
+   "file": "src/uao/canonical.py",
+   "id": "m168-weak-key-sequence-disabled",
+   "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_keyboard_walk_sequence_and_root_refused",
+   "mutant": "    if False and _sequence(alnum):",
+   "original": "    if _sequence(alnum):",
+   "why_ar": "تعطيل كشف المتتاليات الصاعدة/الهابطة يعيد قبول abcdefghij12 وأخواتها (N-03)"
+  },
+  {
+   "file": "src/uao/canonical.py",
+   "id": "m169-weak-key-xxxx-bare-substring",
+   "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_keyboard_walk_sequence_and_root_refused",
+   "mutant": "    if \"xxxx\" in alnum:",
+   "original": "    if _x_dominated(alnum):",
+   "why_ar": "إعادة xxxx سلسلة فرعية عارية ترفض مفاتيح عشوائية تحتويها مرة واحدة (16 من 400 ألف عند المدقق على 0.10.6)"
+  },
+  {
+   "file": "src/uao/canonical.py",
+   "id": "m170-weak-key-repeated-unit-coverage-disabled",
+   "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_keyboard_walk_sequence_and_root_refused",
+   "mutant": "                and matched * 4 >= len(form) * 99",
+   "original": "                and matched * 4 >= len(form) * 3",
+   "why_ar": "تعطيل تغطية الوحدة المكررة يعيد قبول abcabcabcabcabcabcabc9 (N-03)"
+  },
+  {
+   "file": "src/uao/canonical.py",
+   "id": "m171-weak-key-short-words-disabled",
+   "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_keyboard_walk_sequence_and_root_refused",
+   "mutant": "_SHORT_WEAK_WORDS = ()",
+   "original": "_SHORT_WEAK_WORDS = (\"root\", \"user\")",
+   "why_ar": "حذف الكلمات القصيرة المكررة/المرساة يعيد قبول root1234567890 وuseruseruser1 (N-03)"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

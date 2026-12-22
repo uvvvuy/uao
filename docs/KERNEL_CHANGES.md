@@ -514,3 +514,25 @@ the fix, in 0.10.1.
   letters does not become a blanket refusal of random keys.
   No message shape changes; the bump is the lock's rule for
   any frozen-file change.
+
+## ABI 20 (2026-12-22, local; weak-key structural patterns)
+
+- `canonical.py`: `weak_key_marker` gains structural pattern
+  detectors below the word list (auditor N-03 on 0.10.6:
+  `qazwsxedcrfv-1234`, `1q2w3e4r5t6y7u8i`,
+  `root-root-root-root-1`, `abcabcabcabcabcabcabc9` all
+  passed): keyboard walks over QWERTY geometry (rows,
+  columns, diagonals, column wraps, either reading order)
+  and ascending/descending sequences (step 1 or 2, with
+  digit/letter wrap) when they dominate the key, a repeated
+  unit of any length covering at least 3/4 of the key with a
+  short suffix, and short dictionary words (`root`, `user`)
+  only when repeated or anchored.  `xxxx` leaves the word
+  list: placeholder x's are refused only when they dominate
+  the key, after the bare substring refused 16 of the
+  auditor's 400,000 random keys.  Measured false-refusal
+  rate on 100,000 deterministic random keys (hex and
+  base64url): 4 long keys (0.004%, dictionary substrings,
+  x-caused 0) and 46 sixteen-char prefixes (0.046%).
+  No message shape changes; the bump is the lock's rule for
+  any frozen-file change.

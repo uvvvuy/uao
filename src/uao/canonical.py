@@ -48,21 +48,36 @@ def is_secret_field_name(key: Any) -> bool:
 # variants of the same public value cannot slip past
 # (CHANGE_ME_CHANGE_ME_..._1234 evaded a literal "change-me" list,
 # audit LOW on 0.10.4; ch4nge-m3 / Pa55word / secretsecretsecret1
-# evaded the separator-only normalisation, audit N-02 on 0.10.5).
+# evaded the separator-only normalisation, audit N-02 on 0.10.5;
+# qazwsxedcrfv-1234 / 1q2w3e4r5t6y7u8i keyboard walks and
+# root-root-root-root-1 evaded the word list, audit N-03 on
+# 0.10.6, so structural pattern detectors sit below the list).
 # One shared list for the service and the cluster: two hand-kept
 # lists drift, and the drift is exactly where the hole was.
+# Every word here is 5+ letters: a 4-letter substring ("xxxx",
+# "root") occurs in case-folded random base64 keys often enough
+# to refuse good keys (16 of the auditor's 400,000 random keys
+# contained "xxxx"), so short markers match only when repeated,
+# anchored, or dominating the key -- see _SHORT_WEAK_WORDS and
+# _x_dominated.
 _WEAK_KEY_WORDS = (
     "password", "passwd", "changeme", "replace", "placeholder",
     "example", "sample", "default", "letmein", "qwerty",
     "12345678", "localkey", "yourkey", "insert", "testkey",
-    "demokey", "dummykey", "xxxx",
+    "demokey", "dummykey",
     # Common dictionary passwords (N-02): repeated or suffixed
     # forms of these are public values, not secrets.
     "secret", "admin", "hunter", "welcome", "login", "master",
     "dragon", "monkey", "sunshine", "iloveyou", "princess",
     "superman", "starwars", "freedom", "whatever", "shadow",
     "computer", "internet", "qwertyuiop", "zxcvbnm", "trustno",
+    "guest",
 )
+
+# 4-letter dictionary words: refused only repeated or anchored
+# at either end (root-root-root-root-1, root123456, r00t-r00t),
+# never as a bare substring of a longer random key.
+_SHORT_WEAK_WORDS = ("root", "user")
 
 # Common leetspeak substitutions, folded before matching so
 # ch4nge-m3 / Pa55word / P@55w0rd are the words they spell.
@@ -86,26 +101,139 @@ def _leet_form(text: str) -> str:
 def _repeated_unit(form: str) -> bool:
     """One unit repeated 3+ times, optionally with a short suffix.
 
-    ``secretsecretsecret1`` and ``hunter2hunter2hunter21234`` are
-    the repeated unit plus a digit/symbol suffix (symbols are
-    already dropped from ``form``); the suffix must not rescue
-    the pattern.  A short letter suffix (<=3) is likewise no
-    rescue.  Unit length >=2 for the suffixed case so a random
-    key merely starting with a tripled letter is not refused.
+    ``secretsecretsecret1``, ``hunter2hunter2hunter21234``,
+    ``rootrootrootroot1`` and ``abcabcabcabcabcabcabc9`` are a
+    periodic prefix plus a short suffix (symbols are already
+    dropped from ``form``); the suffix must not rescue the
+    pattern, however many repetitions precede it and whatever
+    the unit length.  The periodic part must cover at least
+    three units, at least 9 characters, and at least 3/4 of
+    the key, so a random key merely starting with a short
+    period is not refused.
     """
     if len(form) < 12:
         return False
     for unit_len in range(1, len(form) // 3 + 1):
-        unit, rest = form[:unit_len], form[unit_len:]
-        if rest == unit * (len(rest) // unit_len):
+        unit = form[:unit_len]
+        matched = 0
+        while (matched < len(form)
+               and form[matched] == unit[matched % unit_len]):
+            matched += 1
+        if matched == len(form):
             return True
-        if unit_len < 2 or form[: 3 * unit_len] != unit * 3:
-            continue
-        suffix = form[3 * unit_len:]
-        if suffix and (len(suffix) <= 3
-                       or (suffix.isdigit() and len(suffix) <= 8)):
+        suffix = form[matched:]
+        if (matched >= 3 * unit_len and matched >= 9
+                and matched * 4 >= len(form) * 3
+                and (len(suffix) <= 4
+                     or (suffix.isdigit() and len(suffix) <= 8))):
             return True
     return False
+
+
+# QWERTY geometry for keyboard-walk detection (N-03):
+# qazwsxedcrfv-1234 (columns) and 1q2w3e4r5t6y7u8i (diagonals)
+# are public patterns no word list contains.  Rows with their
+# approximate physical stagger; a step is a move to a
+# neighbouring key, or the wrap from the bottom of one column
+# to the top of the next (z->w in qaz|wsx, z->2 in 1qaz|2wsx)
+# and its reverse.
+_KEYBOARD_ROWS = ("`1234567890-=", "qwertyuiop[]\\",
+                  "asdfghjkl;'", "zxcvbnm,./")
+_KEYBOARD_OFFSETS = (0.0, 1.5, 1.75, 2.25)
+_KEYBOARD_POS = {
+    ch: (col + _KEYBOARD_OFFSETS[row], row)
+    for row, line in enumerate(_KEYBOARD_ROWS)
+    for col, ch in enumerate(line)
+}
+
+
+def _keyboard_step(a: str, b: str) -> bool:
+    if a == b or a not in _KEYBOARD_POS or b not in _KEYBOARD_POS:
+        return False
+    (x1, y1), (x2, y2) = _KEYBOARD_POS[a], _KEYBOARD_POS[b]
+    dx, dy = x2 - x1, y2 - y1
+    if abs(dy) <= 1 and abs(dx) <= 1.01:
+        return True
+    # Column wrap, either direction and either reading order:
+    # qaz|wsx (down columns, left to right), zaq1|xsw2 (up
+    # columns), and their right-to-left mirrors.
+    if abs(dy) in (2, 3) and abs(dx) <= 2.51:
+        return True
+    return False
+
+
+def _longest_keyboard_walk(form: str) -> int:
+    best = current = 1
+    for a, b in zip(form, form[1:]):
+        current = current + 1 if _keyboard_step(a, b) else 1
+        best = max(best, current)
+    return best
+
+
+def _keyboard_walk(form: str) -> bool:
+    """A keyboard walk dominating the key.
+
+    Coverage thresholds keep random keys out: a chance walk
+    inside a long random key never covers 3/5 of it.  The
+    measured false-refusal rate on 100,000 deterministic
+    random keys is recorded with the acceptance test.
+    """
+    walk = _longest_keyboard_walk(form)
+    return ((walk >= 7 and walk * 5 >= len(form) * 3)
+            or (walk >= 10 and walk * 2 >= len(form)))
+
+
+def _longest_sequence(form: str) -> int:
+    """Longest ascending/descending alphanumeric run.
+
+    ``abcdefghij``, ``zyxwvutsrq``, ``789012345`` (digit wrap),
+    ``xyzabc`` (letter wrap) and step-2 runs (``13579``,
+    ``acegikmo``) are one pattern each.
+    """
+    best = current = 1
+    direction = 0
+    for a, b in zip(form, form[1:]):
+        diff = ord(b) - ord(a)
+        step = diff if diff in (1, -1, 2, -2) else 0
+        if (a, b) in (("9", "0"), ("z", "a")):
+            step = 1
+        elif (a, b) in (("0", "9"), ("a", "z")):
+            step = -1
+        elif (a, b) in (("8", "0"), ("9", "1"), ("y", "a"), ("z", "b")):
+            step = 2
+        elif (a, b) in (("0", "8"), ("1", "9"), ("a", "y"), ("b", "z")):
+            step = -2
+        if step and step == direction:
+            current += 1
+        elif step:
+            current, direction = 2, step
+        else:
+            current, direction = 1, 0
+        best = max(best, current)
+    return best
+
+
+def _sequence(form: str) -> bool:
+    """An ascending/descending sequence dominating the key."""
+    run = _longest_sequence(form)
+    return ((run >= 6 and run * 5 >= len(form) * 3)
+            or (run >= 8 and run * 2 >= len(form)))
+
+
+def _x_dominated(form: str) -> bool:
+    """Placeholder x's dominating the key, not merely present.
+
+    ``xxxx-xxxx-xxxx-xxxx`` and ``key-xxxxxxxxxxxxxxxx`` are
+    placeholders; a random key containing ``xxxx`` once is
+    not (that bare substring refused 16 of the auditor's
+    400,000 random keys on 0.10.6).
+    """
+    total = form.count("x")
+    run = longest = 0
+    for ch in form:
+        run = run + 1 if ch == "x" else 0
+        longest = max(longest, run)
+    return (total >= 8 and total * 2 >= len(form)) or longest >= 12
 
 
 def weak_key_marker(key: bytes) -> str | None:
@@ -119,10 +247,17 @@ def weak_key_marker(key: bytes) -> str | None:
     (``passsword``).  Phrase repetition needs no special case:
     a repeated phrase contains the phrase.  A key that is one
     unit repeated three or more times, with or without a short
-    digit/symbol suffix, is weak whatever the unit.  This is a
-    denylist of known public values, not an entropy proof: a
-    random key that happens to contain one of these words is
-    refused too, by design, and a word outside the list is not
+    digit/symbol suffix, is weak whatever the unit.  Structural
+    patterns are weak however they are spelled: a keyboard
+    walk (rows, columns, diagonals: ``qazwsxedcrfv-1234``,
+    ``1q2w3e4r5t6y7u8i``) or an ascending/descending sequence
+    (``abcdefghij``, ``0987654321``) dominating the key, and
+    placeholder x's dominating it (``xxxx-xxxx-xxxx``) -- but
+    a bare ``xxxx`` inside a longer random key is not.  This
+    is pattern detection plus a denylist of known public
+    values, not an entropy proof: a random key that happens
+    to contain one of these words is refused too, by design,
+    and a word or pattern outside these detectors is not
     claimed to be caught.
     """
     text = bytes(key or b"").decode("utf-8", "ignore").lower()
@@ -149,11 +284,20 @@ def weak_key_marker(key: bytes) -> str | None:
         # Letter-run matching only where the marker itself has a
         # doubled letter to run (password->pasword); folding
         # every marker would refuse random keys whose collapsed
-        # form merely contains e.g. "login".  Guard: "xxxx"
-        # folds to "x", which is in almost any key.
+        # form merely contains e.g. "login".
         if folded != folded_marker and len(folded) >= 4 and any(
                 folded in form for form in collapsed):
             return marker
+    for marker in _SHORT_WEAK_WORDS:
+        if any(form.count(marker) >= 2 or form.startswith(marker)
+               or form.endswith(marker) for form in (alnum, leet)):
+            return marker
+    if _x_dominated(alnum):
+        return "xxxx"
+    if _keyboard_walk(alnum):
+        return "keyboard-walk"
+    if _sequence(alnum):
+        return "sequence"
     if _repeated_unit(alnum) or _repeated_unit(leet):
         return "repeated-unit"
     return None
