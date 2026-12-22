@@ -619,10 +619,68 @@ the fix, in 0.10.1.
   47 -> 143); the broad step lives only inside the
   interleaved detector.  False-refusal rate per key
   class on 100,000 deterministic random keys each:
-  long 43-64 chars 10 (0.010%), 24 chars 21 (0.021%),
+  long 43-64 chars 15 (0.015%), 24 chars 24 (0.024%),
   hex32 4 (0.004%), 20 lowercase 20 (0.020%), short16
   82 (0.082%), digits16 5 (0.005%), alnum12 111
   (0.111%), x-caused 0 in every class.  Pattern
   detection plus a denylist, not an entropy proof.  No
   message shape changes; the bump is the lock's rule
   for any frozen-file change.
+
+## ABI 24 (2026-12-22, local; weak-key composite/offset/counter/unicode/alternate-layout)
+
+- `canonical.py`: `weak_key_marker` closes the class a
+  proactive attack on 0.10.10 named (200 forms: 158
+  refused, 42 passing, many inside the declared limit;
+  the structural doors were a short walk plus a digit
+  sequence `qwert12345` / `asdfg12345` while
+  `qwerty1234` was refused by the word list, reversed
+  alphabet segments `dcba-hgfe-lkji`, the offset weave
+  `2q3w4e5r6t` while `1q2w3e...` was refused, numpad
+  diagonals `159357456`, a unit with an incrementing
+  counter `abc1abc2abc3`, dictionary words in
+  Cyrillic-lookalike / full-width letters, and QWERTZ /
+  Dvorak row walks): Unicode folding before matching
+  (NFKC, combining marks dropped, Cyrillic/Greek
+  homoglyphs to Latin); patterned segments concatenated
+  dominating the key (9+ characters and at least 9/10
+  of the key; QWERTY walk / sequence / alternate-layout
+  row segments of 4+, or a numpad-line / sequence
+  triple beside a 6+ segment or two more segments) --
+  3+ segments at 4/5 coverage were measured and
+  rejected (alnum12 1,080 and short16 660 per 100,000);
+  QWERTZ/AZERTY/Dvorak rows as row walks at the walk's
+  dominance thresholds, systematically doubled included
+  -- full alternate-layout geometry was measured and
+  rejected (alt-geometry walk alone: alnum12 205 per
+  100,000 against 111 for every 0.10.10 detector), so
+  rows only; offset weaves of two 5-long streams in
+  canonical forms only (both fully patterned, or a
+  digit stream woven with a letter stream -- any two
+  5-runs at 4/5 coverage refused 97 of 100,000
+  alnum12); and a unit repeated with an incrementing
+  or decrementing digit/letter counter; very short row
+  segments with one 2-key row pair beside longer
+  segments dominating the key (`yuiop-hjkl-nm-1234`,
+  audit N-07 INFO on 0.10.10); and short dictionary
+  words (6 letters or fewer, root/user included) only
+  at a word boundary -- repeated, anchored, beside
+  digits/symbols or another dictionary word, never
+  inside a longer legitimate word (`dragonfly-2026-
+  marmalade` was refused for the dragon inside
+  dragonfly; `guesthouse` / `loginpage` / `rootbeer`
+  pass, `dragon123` / `helloworld` are refused), while
+  longer markers (7+) still match as substrings
+  anywhere.  Two isolation
+  forms keep m179/m182 killed after the new detectors
+  covered their killer forms.  False-refusal rate per
+  key class on 100,000 deterministic random keys each:
+  long 43-64 chars 15 (0.015%), 24 chars 24 (0.024%),
+  hex32 4 (0.004%), 20 lowercase 20 (0.020%), short16
+  90 (0.090%), digits16 5 (0.005%), alnum12 135
+  (0.135%), x-caused 0 in every class; the increase
+  over 0.10.10 is long 10 -> 15, 24 chars 21 -> 24,
+  short16 82 -> 90 and alnum12 111 -> 135 only.  Pattern detection plus a denylist,
+  not an entropy proof; a word outside the list stays
+  outside the claim.  No message shape changes; the
+  bump is the lock's rule for any frozen-file change.

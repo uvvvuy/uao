@@ -1,10 +1,10 @@
 {
-  "abi": "23",
+  "abi": "24",
   "files": {
     "src/uao/gateway.py": "5c32d59ca2b500c651ec73fd3ada57ca2f7e04384904a6d608db1ba4e4e1c955",
     "src/uao/security.py": "0ce5a2055d386fb764594ba342bbc2781dd4bbec94d6fca223ed68eeab05025a",
     "src/uao/models.py": "358286e3774661daff84f147a9f68821b23cd4d06d46b47c7cb94f91b239c77e",
-    "src/uao/canonical.py": "41c60915a12ee3d8a9d3a34be285b109461c80ec7a802c91401f44b826d960d4",
+    "src/uao/canonical.py": "3bf8ef1ec2e8ccf7b3cc840982b2c605acef96eb538ecc1e3d06ecfcd3d2c1a0",
     "src/uao/errors.py": "7f092307ec87b86c41b2b2e8ba71316beeea90587720e63110d4598807c2978b",
     "src/uao/registry.py": "4e5d55dbf8d4db78faabf2cb00f4643c81f4718d6244079d47bfc60ad7e028bc",
     "src/uao/kernel/__init__.py": "fe15037ab142396757e722bb3a73d5eb534278674ba20afd9962573b27aaeb72",

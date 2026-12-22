@@ -1575,6 +1575,54 @@
       "mutant": "    if False and _row_segment_walk(alnum):",
       "original": "    if _row_segment_walk(alnum):",
       "why_ar": "تعطيل كشف مقاطع الصفوف المعكوسة المفصولة يعيد قبول nbvcxz-lkjhgf-poiuyt (N-06 على 0.10.9)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m183-weak-key-unicode-fold-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_composite_offset_counter_unicode_alt_layout_refused",
+      "mutant": "    text = bytes(key or b\"\").decode(\"utf-8\", \"ignore\").lower()",
+      "original": "    text = _unicode_fold(\n        bytes(key or b\"\").decode(\"utf-8\", \"ignore\").lower())",
+      "why_ar": "تعطيل طيّ يونيكود يعيد قبول password بحرف سيريلي وكاملة العرض (هجوم استباقي على 0.10.10)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m184-weak-key-segmented-pattern-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_composite_offset_counter_unicode_alt_layout_refused",
+      "mutant": "    if False and _segmented_pattern(alnum):",
+      "original": "    if _segmented_pattern(alnum):",
+      "why_ar": "تعطيل كشف المقاطع المركبة يعيد قبول qwert12345 وdcba-hgfe-lkji و159357456 (هجوم استباقي على 0.10.10)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m185-weak-key-alt-row-walk-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_composite_offset_counter_unicode_alt_layout_refused",
+      "mutant": "    if False and _alt_row_walk(alnum):",
+      "original": "    if _alt_row_walk(alnum):",
+      "why_ar": "تعطيل كشف صفوف التخطيطات البديلة يعيد قبول aoeuidhtnsx9k2 (هجوم استباقي على 0.10.10)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m186-weak-key-offset-interleaved-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_composite_offset_counter_unicode_alt_layout_refused",
+      "mutant": "    if False and _offset_interleaved_walk(alnum):",
+      "original": "    if _offset_interleaved_walk(alnum):",
+      "why_ar": "تعطيل كشف التداخل المزاح يعيد قبول 2q3w4e5r6t (هجوم استباقي على 0.10.10)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m187-weak-key-counter-unit-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_composite_offset_counter_unicode_alt_layout_refused",
+      "mutant": "    if False and _counter_unit(alnum):",
+      "original": "    if _counter_unit(alnum):",
+      "why_ar": "تعطيل كشف الوحدة بعدّاد متزايد يعيد قبول abc1abc2abc3 (هجوم استباقي على 0.10.10)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m188-weak-key-short-word-boundary-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_composite_offset_counter_unicode_alt_layout_refused",
+      "mutant": "            if marker in alnum or _bounded_marker_match(",
+      "original": "            if short_present and _bounded_marker_match(",
+      "why_ar": "تعطيل حد الكلمة للكلمات القصيرة يعيد رفض dragonfly-2026-marmalade المشروعة بسبب dragon (N-07)"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

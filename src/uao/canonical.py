@@ -7,6 +7,7 @@ import json
 import math
 import re
 import threading
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
@@ -64,7 +65,17 @@ def is_secret_field_name(key: Any) -> bool:
 # reversed dictionary word nimdanimda evaded all of those,
 # proactive attack on 0.10.9; reversed row segments
 # separated by punctuation, mnbvcxz-lkjhgfdsa-poiuy,
-# evaded the plain walk, audit N-06 on 0.10.9).
+# evaded the plain walk, audit N-06 on 0.10.9; a short
+# walk plus a digit sequence qwert12345, reversed
+# alphabet segments dcba-hgfe-lkji, the offset weave
+# 2q3w4e5r6t, numpad diagonals 159357456, a unit with an
+# incrementing counter abc1abc2abc3, dictionary words in
+# Cyrillic-lookalike / full-width letters, and QWERTZ /
+# Dvorak row walks evaded those, proactive attack on
+# 0.10.10; very short row segments yuiop-hjkl-nm-1234
+# evaded those, and a legitimate passphrase
+# dragonfly-2026-marmalade was refused for the dragon
+# inside dragonfly, audit N-07 INFO on 0.10.10).
 # One shared list for the service and the cluster: two hand-kept
 # lists drift, and the drift is exactly where the hole was.
 # Every word here is 5+ letters: a 4-letter substring ("xxxx",
@@ -128,6 +139,36 @@ def _leet_form(text: str) -> str:
     return folded.replace("l", "i")
 
 
+# Unicode lookalikes fold to the Latin letters they spell
+# (proactive attack on 0.10.10): a Cyrillic a in
+# "p\u0430ssword1234" and full-width letters are the
+# dictionary word they render as.  NFKC folds full-width
+# and compatibility forms, combining marks are dropped
+# (p\u00e1ssword), and Cyrillic/Greek homoglyphs map to
+# their Latin lookalikes before any matching.
+_CONFUSABLE_FOLD = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o",
+    "\u0440": "p", "\u0441": "c", "\u0445": "x",
+    "\u0443": "y", "\u0456": "i", "\u0458": "j",
+    "\u0455": "s", "\u04bb": "h", "\u0434": "d",
+    "\u043a": "k", "\u043c": "m", "\u043d": "h",
+    "\u0442": "t", "\u0432": "b", "\u0454": "e",
+    "\u03b1": "a", "\u03b2": "b", "\u03b5": "e",
+    "\u03b7": "n", "\u03b9": "i", "\u03ba": "k",
+    "\u03bc": "u", "\u03bd": "v", "\u03bf": "o",
+    "\u03c1": "p", "\u03c4": "t", "\u03c5": "u",
+    "\u03c7": "x", "\u03c9": "w", "\u03b3": "y",
+    "\u0578": "o", "\u0585": "o",
+})
+
+
+def _unicode_fold(text: str) -> str:
+    folded = unicodedata.normalize("NFKC", text)
+    folded = folded.translate(_CONFUSABLE_FOLD)
+    decomposed = unicodedata.normalize("NFKD", folded)
+    return "".join(ch for ch in decomposed
+                   if not unicodedata.combining(ch))
+
 def _repeated_unit(form: str) -> bool:
     """One unit repeated, optionally with a short suffix.
 
@@ -149,6 +190,8 @@ def _repeated_unit(form: str) -> bool:
     for unit_len in range(1, len(form) // 2 + 1):
         unit = form[:unit_len]
         matched = 0
+        while form[matched:matched + unit_len] == unit:
+            matched += unit_len
         while (matched < len(form)
                and form[matched] == unit[matched % unit_len]):
             matched += 1
@@ -281,11 +324,12 @@ def _keyboard_form(text: str) -> str:
 
 def _char_runs(form: str) -> list[tuple[str, int]]:
     runs: list[tuple[str, int]] = []
+    append = runs.append
     for ch in form:
         if runs and runs[-1][0] == ch:
             runs[-1] = (ch, runs[-1][1] + 1)
         else:
-            runs.append((ch, 1))
+            append((ch, 1))
     return runs
 
 
@@ -449,11 +493,11 @@ _KEYBOARD_NEIGHBORS_BROAD = {
 def _pattern_run(form: str) -> int:
     """Longest walk/sequence/numpad run inside ``form``."""
     best = current = 1
+    neighbors = _KEYBOARD_NEIGHBORS_BROAD
     for a, b in zip(form, form[1:]):
-        current = (current + 1
-                   if b in _KEYBOARD_NEIGHBORS_BROAD.get(a, ())
-                   else 1)
-        best = max(best, current)
+        current = current + 1 if b in neighbors.get(a, ()) else 1
+        if current > best:
+            best = current
     digits = sum(ch.isdigit() for ch in form)
     numpad = (_numpad_match(form)
               if digits >= 6 and digits * 2 >= len(form) else 0)
@@ -605,6 +649,339 @@ def _row_segment_walk(form: str) -> bool:
     return False
 
 
+# Alternate keyboard layouts (proactive attack on
+# 0.10.10): QWERTZ qwertzuiop / yxcvbnm, AZERTY
+# azertyuiop / qsdfghjklm / wxcvbn and Dvorak
+# aoeuidhtns / pyfgcrl / qjkxbmwvz are row walks on
+# their own layouts.  Full alternate geometry was
+# measured and rejected: three more neighbour graphs
+# triple the chance-walk false refusals on short keys
+# (alnum12 alt-geometry walk alone: 205 per 100,000
+# against 111 for every current detector).  Row
+# traversals are the canonical weak form on every
+# layout, and a specific row substring is rare in a
+# random key, so only rows count.
+_ALT_LAYOUT_ROWS = (
+    # QWERTZ (y/z swapped against QWERTY)
+    "qwertzuiop", "asdfghjkl", "yxcvbnm",
+    # AZERTY
+    "azertyuiop", "qsdfghjklm", "wxcvbn",
+    # Dvorak
+    "pyfgcrl", "aoeuidhtns", "qjkxbmwvz",
+)
+_ALT_ROW_SEGMENTS = {
+    text[start:end]
+    for row in _ALT_LAYOUT_ROWS
+    for text in (row, row[::-1])
+    for start in range(len(text))
+    for end in range(start + 4, len(text) + 1)
+}
+
+
+_ALT_ROW_SUBSTRINGS = {
+    length: {
+        text[start:start + length]
+        for row in _ALT_LAYOUT_ROWS
+        for text in (row, row[::-1])
+        for start in range(len(text) - length + 1)
+    }
+    for length in range(6, 11)
+}
+
+
+def _longest_alt_row(form: str) -> tuple[int, int]:
+    """Longest alternate-layout row substring and its start."""
+    for length in range(min(len(form), 10), 5, -1):
+        substrings = _ALT_ROW_SUBSTRINGS[length]
+        for start in range(len(form) - length + 1):
+            if form[start:start + length] in substrings:
+                return length, start
+    return 0, 0
+
+
+def _alt_row_walk(form: str) -> bool:
+    """An alternate-layout row walk dominating the key.
+
+    ``aoeuidhtns`` / ``qwertzuiop`` with a short suffix,
+    and the same row with its letters systematically
+    doubled (``qqwweerrttzz``, ``aaooeeuuiiddhht``).
+    Same dominance thresholds as the QWERTY walk; a
+    specific row substring of 8+ is rare enough in a
+    random key that this adds no measured false
+    refusals on the published sample.
+    """
+    walk, _ = _longest_alt_row(form)
+    if ((walk >= 8 and walk * 5 >= len(form) * 3)
+            or (walk >= 10 and walk * 2 >= len(form))):
+        return True
+    runs = _char_runs(form)
+    if len(runs) < 6:
+        return False
+    doubled = sum(1 for _, count in runs if count >= 2)
+    if doubled * 3 < len(runs) * 2:
+        return False
+    collapsed = "".join(ch for ch, _ in runs)
+    walk, start = _longest_alt_row(collapsed)
+    if walk < 6:
+        return False
+    weighted = sum(count for _, count in runs[start:start + walk])
+    return ((weighted * 5 >= len(form) * 3)
+            or (walk >= 8 and weighted * 2 >= len(form)))
+
+
+# Segmented composite patterns (proactive attack on
+# 0.10.10): qwert12345 / asdfg12345 (a short walk plus a
+# digit sequence; qwerty1234 was caught by the word
+# list), dcba-hgfe-lkji (reversed alphabet segments),
+# 159357456 (numpad diagonal/row lines) and
+# aoeui12345 / pyfgcrl123 / wxcvbn1234 (alternate-layout
+# row plus digits) are two or more patterned segments
+# concatenated, each too short for its own detector.
+_ROW_PAIRS = {
+    text[index:index + 2]
+    for row in ("1234567890", "qwertyuiop", "asdfghjkl",
+                "zxcvbnm", *_ALT_LAYOUT_ROWS)
+    for text in (row, row[::-1])
+    for index in range(len(text) - 1)
+}
+_NUMPAD_LINES = {
+    text
+    for line in ("789", "456", "123", "741", "852", "963",
+                 "159", "357")
+    for text in (line, line[::-1])
+}
+_SEQUENCE_WRAPS = {
+    ("9", "0"): 1, ("z", "a"): 1, ("0", "9"): -1,
+    ("a", "z"): -1, ("8", "0"): 2, ("9", "1"): 2,
+    ("y", "a"): 2, ("z", "b"): 2, ("0", "8"): -2,
+    ("1", "9"): -2, ("a", "y"): -2, ("b", "z"): -2,
+}
+
+
+def _segmented_pattern(form: str) -> bool:
+    """Patterned segments concatenated, dominating the key.
+
+    A contiguous partition of at least 9 characters and
+    at least 9/10 of the key into at least two segments,
+    each a QWERTY keyboard walk, an ascending/descending
+    sequence, or an alternate-layout row segment of 4+
+    characters -- or a 3-character numpad line / sequence
+    beside a 6+ segment or two more segments
+    (``159|357|456``, ``pyfgcrl|123``).  Broader
+    partitions were measured and rejected: segments of
+    3+ at 4/5 coverage refused 1,080 of 100,000 random
+    alnum12 keys and 660 of 100,000 short16, and a walk
+    segment in any of four layout geometries refused
+    5,503 of 100,000 alnum12; this form refuses 18 and
+    5 per 100,000 in those classes (total, before
+    overlap with the other detectors).
+    """
+    n = len(form)
+    if n < 9 or n > 40:
+        # Longer keys: a 9/10-dominating partition is a
+        # row-segment / walk / sequence form the other
+        # detectors already name; the DP is not run.
+        return False
+    walk_mask = 0
+    for index, (a, b) in enumerate(zip(form, form[1:])):
+        if b in _KEYBOARD_NEIGHBORS.get(a, ()):
+            walk_mask |= 1 << index
+    sequence_masks = {value: 0 for value in (1, -1, 2, -2)}
+    for index, (a, b) in enumerate(zip(form, form[1:])):
+        step = ord(b) - ord(a)
+        if step not in sequence_masks:
+            step = _SEQUENCE_WRAPS.get((a, b), 0)
+        if step in sequence_masks:
+            sequence_masks[step] |= 1 << index
+    masks = [walk_mask, *sequence_masks.values()]
+
+    def segment_kind(start: int, end: int) -> int:
+        # 0: not a segment; 1: short segment (numpad line
+        # / sequence triple, or one 2-key row pair beside
+        # longer segments: yuiop-hjkl-nm-1234, audit N-07);
+        # 2: a full 4+ segment.
+        if end - start == 2:
+            return 1 if form[start:end] in _ROW_PAIRS else 0
+        if end - start == 3:
+            if form[start:end] in _NUMPAD_LINES:
+                return 1
+            return (1 if any((mask >> start) & 3 == 3
+                             for mask in sequence_masks.values())
+                    else 0)
+        need = (1 << (end - start - 1)) - 1
+        if any((mask >> start) & need == need for mask in masks):
+            return 2
+        return 2 if form[start:end] in _ALT_ROW_SEGMENTS else 0
+
+    # Gate: a partition needs two disjoint segments (a
+    # 4+ segment beside another 4+ segment or a triple,
+    # or a run of contiguous triples); most random keys
+    # have neither, and the DP below is the hot path.
+    seg4 = [at for at in range(n - 3)
+            if segment_kind(at, at + 4) == 2]
+    gated = any(b >= a + 4 for a in seg4 for b in seg4)
+    if not gated and seg4:
+        gated = any(
+            segment_kind(at, at + 3)
+            and any(at >= start + 4 or at + 3 <= start
+                    for start in seg4)
+            for at in range(n - 2))
+    if not gated:
+        run = at = 0
+        while at + 3 <= n:
+            if segment_kind(at, at + 3):
+                run += 1
+                at += 3
+                if run >= 3:
+                    gated = True
+                    break
+            else:
+                run = 0
+                at += 1
+    if not gated:
+        return False
+    needed = max(9, (n * 9 + 9) // 10)
+    if needed > n:
+        return False
+    for start in range(min(n - needed + 1, n // 5 + 2)):
+        # State per position: (segments capped at 3, has a
+        # 6+ segment, triple count).
+        states: list[set[tuple[int, bool, int, int]] | None] = (
+            [None] * (n + 1))
+        states[start] = {(0, False, 0, 0)}
+        for pos in range(start, n):
+            state = states[pos]
+            if not state:
+                continue
+            for end in range(pos + 2, min(n, pos + 12) + 1):
+                kind = segment_kind(pos, end)
+                if not kind:
+                    continue
+                nxt = states[end]
+                if nxt is None:
+                    nxt = states[end] = set()
+                for segments, has_long, triples, shorts in state:
+                    nxt.add((min(segments + 1, 3),
+                             has_long or end - pos >= 6,
+                             triples + (1 if kind == 1 else 0),
+                             shorts + (1 if end - pos == 2 else 0)))
+        for pos in range(start + needed, n + 1):
+            state = states[pos]
+            if state and any(
+                    segments >= 2
+                    and shorts <= 1
+                    and (shorts == 0
+                         or (segments >= 3 and pos - start >= 12))
+                    and (triples == 0 or has_long or segments >= 3)
+                    for segments, has_long, triples, shorts
+                    in state):
+                return True
+    return False
+
+
+def _offset_interleaved_walk(form: str) -> bool:
+    """Two patterned streams woven with a one-step offset.
+
+    ``2q3w4e5r6t`` weaves the digit sequence with the
+    qwerty row starting one key later than
+    ``1q2w3e4r5t``; each stream is only 5 long, under the
+    interleaved detector's minimum of 6.  At this length
+    chance streams combine too easily (any two 5-runs at
+    4/5 coverage: 97 of 100,000 random alnum12 keys), so
+    the short form must be canonical: both streams
+    patterned from their first character covering at
+    least 4/5 of the stream, and either both streams
+    fully patterned (``0246813579``) or one digit stream
+    woven with one letter stream (``9o8i7u6y5t``,
+    ``a1s2d3f4g5``, suffix included:
+    ``2q3w4e5r6tx9``).  Measured total on alnum12: 6
+    full-stream plus 0 digit/letter per 100,000.
+    """
+    if not 10 <= len(form) <= 14:
+        return False
+    streams = [form[0::2], form[1::2]]
+
+    def prefix_run(stream: str) -> int:
+        best = 0
+        for end in range(5, len(stream) + 1):
+            if _pattern_run(stream[:end]) == end:
+                best = end
+        return best
+
+    runs = [prefix_run(stream) for stream in streams]
+    if not all(run >= 5 and run * 5 >= len(stream) * 4
+               for run, stream in zip(runs, streams)):
+        return False
+    if all(run == len(stream)
+           for run, stream in zip(runs, streams)):
+        return True
+    kinds = {
+        "d" if stream[:5].isdigit()
+        else "l" if stream[:5].isalpha() else "?"
+        for stream in streams
+    }
+    return kinds == {"d", "l"}
+
+
+def _counter_unit(form: str) -> bool:
+    """One unit repeated with an incrementing counter.
+
+    ``abc1abc2abc3``, ``xyz1xyz2xyz3xyz4``,
+    ``ab12ab13ab14``, ``1abc2abc3abc`` and the letter
+    counter ``abcxabcyabcz`` are a repeated unit whose
+    only variation is a counter stepping by one each
+    repetition, which breaks the plain periodic form.
+    At least three repetitions covering at least 9
+    characters and 3/4 of the key; measured false
+    refusals on the published sample: 0 in every class.
+    """
+    n = len(form)
+    for unit_len in range(1, 7):
+        for counter_len in (1, 2):
+            for counter_first in (False, True):
+                for start in range(3):
+                    pos = start
+                    unit = None
+                    counters: list[int] = []
+                    blocks = 0
+                    while pos + unit_len + counter_len <= n:
+                        block = form[pos:pos + unit_len + counter_len]
+                        if counter_first:
+                            counter = block[:counter_len]
+                            this_unit = block[counter_len:]
+                        else:
+                            this_unit = block[:unit_len]
+                            counter = block[unit_len:]
+                        if not this_unit.isalpha():
+                            break
+                        if counter.isdigit():
+                            value = int(counter)
+                            modulus = 10 ** counter_len
+                        elif counter_len == 1 and counter.isalpha():
+                            value = ord(counter) - ord("a")
+                            modulus = 26
+                        else:
+                            break
+                        if unit is None:
+                            unit = this_unit
+                        elif this_unit != unit:
+                            break
+                        counters.append(value)
+                        blocks += 1
+                        pos += unit_len + counter_len
+                    if not (blocks >= 3 and pos - start >= 9
+                            and (pos - start) * 4 >= n * 3):
+                        continue
+                    diffs = [(b - a) % modulus
+                             for a, b in zip(counters,
+                                             counters[1:])]
+                    if (all(diff == 1 for diff in diffs)
+                            or all(diff == modulus - 1
+                                   for diff in diffs)):
+                        return True
+    return False
+
+
 def _longest_sequence(form: str) -> int:
     """Longest ascending/descending alphanumeric run.
 
@@ -631,7 +1008,8 @@ def _longest_sequence(form: str) -> int:
             current, direction = 2, step
         else:
             current, direction = 1, 0
-        best = max(best, current)
+        if current > best:
+            best = current
     return best
 
 
@@ -739,10 +1117,143 @@ def _x_dominated(form: str) -> bool:
     return (total >= 8 and total * 2 >= len(form)) or longest >= 12
 
 
+# Short dictionary words (6 letters or fewer, root/user
+# included) match only at a word boundary (audit N-07
+# INFO on 0.10.10): dragonfly-2026-marmalade was refused
+# for the dragon inside dragonfly, and guesthouse /
+# loginpage / rootbeer are legitimate compounds, while
+# dragon123, dragon-2026, mydragon, helloworld and
+# dragondragon are the public value itself.  An
+# occurrence counts when it is repeated, or when what
+# surrounds it in its token is empty, digits/symbols, at
+# most two letters, or another dictionary word -- never
+# when 3+ letters of a longer word flank it.  Longer
+# markers (7+) still match as substrings anywhere:
+# passwordless is not a passphrase word.
+def _bounded_occurrence(marker: str, form: str,
+                        digit_origin: tuple[bool, ...],
+                        strict: bool = False) -> bool:
+    start = 0
+    while True:
+        index = form.find(marker, start)
+        if index < 0:
+            return False
+        before = form[:index]
+        after = form[index + len(marker):]
+        before_origin = digit_origin[:index]
+        after_origin = digit_origin[index + len(marker):]
+
+        def flank_ok(flank: str, origin: tuple[bool, ...],
+                     after_side: bool,
+                     other_empty: bool) -> bool:
+            if len(flank) <= 2 or all(origin):
+                return True
+            if any(flank.startswith(word) if after_side
+                   else flank.endswith(word)
+                   for word in _WEAK_KEY_WORDS):
+                return True
+            if not any(origin):
+                return False
+            if strict:
+                # Whole-form (symbol-split leet) occurrences:
+                # only an adjacent digit run is a boundary,
+                # so dragonfly-2026-... in leet form, where
+                # the year folds to letters inside the flank,
+                # is not one.
+                if after_side:
+                    run = 0
+                    while run < len(flank) and origin[run]:
+                        run += 1
+                    return run >= 2 and len(flank) - run <= 2
+                run = 0
+                while run < len(flank) and origin[-1 - run]:
+                    run += 1
+                return run >= 2 and len(flank) - run <= 2
+            # A digit run beside the marker is a boundary
+            # even with a short tail beyond it
+            # (summer2026x9), and a mixed alphanumeric flank
+            # is a boundary (rootXq7vR2..., x9nimdax7k2m);
+            # a word-plus-year flank is not (dragonfly2026
+            # is the compound dragonfly with a year).
+            if after_side:
+                letters = 0
+                while (letters < len(flank)
+                       and not origin[letters]):
+                    letters += 1
+                if letters >= 3 and all(origin[letters:]):
+                    return False
+                digit_run = 0
+                while (digit_run < len(flank)
+                       and origin[digit_run]):
+                    digit_run += 1
+                return (digit_run >= 2
+                        and len(flank) - digit_run <= 2) or True
+            letters = 0
+            while (letters < len(flank)
+                   and not origin[letters]):
+                letters += 1
+            if letters >= 3 and all(origin[letters:]):
+                return False
+            # A long mixed flank inside one random token is
+            # not a boundary (root/login inside a long
+            # random key); a short mixed flank, or any
+            # mixed flank beside a marker anchored at the
+            # token edge (rootXq7vR2...), is.
+            return len(flank) <= 6 or other_empty
+
+        before_ok = flank_ok(before, before_origin, False,
+                             not after)
+        after_ok = flank_ok(after, after_origin, True,
+                            not before)
+        if before_ok and after_ok:
+            return True
+        start = index + 1
+
+
+def _bounded_marker_match(
+        marker: str, folded_marker: str, folded_collapsed: str,
+        forms: list[tuple[str, tuple[bool, ...], bool]],
+        leet_forms: list[tuple[str, tuple[bool, ...], bool]],
+        collapsed_forms: list[tuple[str, tuple[bool, ...], bool]],
+        reversed_forms: list[tuple[str, tuple[bool, ...], bool]],
+        reversed_leet_forms: list[
+            tuple[str, tuple[bool, ...], bool]],
+        reversed_collapsed_forms: list[
+            tuple[str, tuple[bool, ...], bool]]) -> bool:
+    """A short dictionary word at a word boundary, any form.
+
+    Plain, leet, run-collapsed and reversed spellings,
+    per token and (for symbol-split leet such as
+    ``dr@g0n123``) whole-form.  Repetition anywhere is
+    the public value however it is flanked
+    (``dragonflydragonfly``).
+    """
+    for form, origin, strict in forms + reversed_forms:
+        if form.count(marker) >= 2 or _bounded_occurrence(
+                marker, form, origin, strict):
+            return True
+    for form, origin, strict in leet_forms + reversed_leet_forms:
+        if form.count(folded_marker) >= 2 or _bounded_occurrence(
+                folded_marker, form, origin, strict):
+            return True
+    if folded_collapsed != folded_marker and (
+            len(folded_collapsed) >= 5):
+        for form, origin, strict in (collapsed_forms
+                                     + reversed_collapsed_forms):
+            if _bounded_occurrence(folded_collapsed, form,
+                                   origin, strict):
+                return True
+    return False
+
+
 def weak_key_marker(key: bytes) -> str | None:
     """Name of the weak/placeholder word in ``key``, else None.
 
-    Normalisation before matching: lower-case, drop every
+    Normalisation before matching: Unicode folding
+    (NFKC, combining marks dropped, Cyrillic/Greek
+    homoglyphs to Latin: a Cyrillic a in "password" and
+    full-width letters are the word they render as),
+    lower-case, drop every
     non-alphanumeric separator (``change_me``/``change.me``/
     ``change-me``/``changeme`` are one value), fold common
     leetspeak substitutions (``ch4nge-m3``, ``Pa55word``,
@@ -765,7 +1276,13 @@ def weak_key_marker(key: bytes) -> str | None:
     with every letter doubled (``zzaaxxsswwddeeff``), a
     dictionary word spelled backwards (``nimdanimda``),
     reversed row segments separated by punctuation
-    (``mnbvcxz-lkjhgfdsa-poiuy``), an
+    (``mnbvcxz-lkjhgfdsa-poiuy``), alternate-layout
+    (QWERTZ/AZERTY/Dvorak) row walks (``aoeuidhtns``,
+    ``qwertzuiop``), patterned segments concatenated
+    (``qwert12345``, ``dcba-hgfe-lkji``, ``159357456``,
+    ``pyfgcrl123``), an offset weave of two 5-long
+    streams (``2q3w4e5r6t``), a unit repeated with an
+    incrementing counter (``abc1abc2abc3``), an
     ascending/descending sequence (``abcdefghij``,
     ``0987654321``) or a doubled-character sequence
     (``aabbccddeeffgghhii``) dominating the key, and
@@ -777,14 +1294,92 @@ def weak_key_marker(key: bytes) -> str | None:
     and a word or pattern outside these detectors is not
     claimed to be caught.
     """
-    text = bytes(key or b"").decode("utf-8", "ignore").lower()
+    text = _unicode_fold(
+        bytes(key or b"").decode("utf-8", "ignore").lower())
     alnum = re.sub(r"[^a-z0-9]+", "", text)
     leet = _leet_form(text)
     collapsed = (_collapse_runs(alnum), _collapse_runs(leet))
     reversed_alnum = alnum[::-1]
     reversed_leet = leet[::-1]
     reversed_collapsed = (collapsed[0][::-1], collapsed[1][::-1])
+    # Token forms for bounded short-marker matching, each
+    # with per-character digit origin so a digit suffix
+    # (dragon2026, dr4g0n123) is a boundary and a letter
+    # suffix (dragonfly) is not.
+    # Bounded forms are built only when a short marker
+    # occurs in some form at all; most random keys carry
+    # none and skip the token-form construction entirely.
+    short_present = any(
+        marker in alnum or folded_marker in leet
+        or marker in reversed_alnum
+        or folded_marker in reversed_leet
+        or (len(folded) >= 5
+            and (folded in collapsed[0]
+                 or folded in reversed_collapsed[0]))
+        for marker, folded_marker, folded in _WEAK_KEY_MARKERS
+        if len(marker) <= 6) or any(
+        marker in alnum or marker in leet
+        or marker in reversed_alnum or marker in reversed_leet
+        for marker in _SHORT_WEAK_WORDS)
+    tokens = re.findall(r"[a-z0-9]+", text) if short_present else []
+
+    def _forms(transform):
+        forms = []
+        for token in tokens:
+            form, origin = transform(token)
+            forms.append((form, origin, False))
+        return forms
+
+    def _plain(token: str):
+        return token, tuple(ch.isdigit() for ch in token)
+
+    def _leet_token(token: str):
+        return (token.translate(_LEET_FOLD).replace("l", "i"),
+                tuple(ch.isdigit() for ch in token))
+
+    def _collapsed_token(token: str):
+        runs = _char_runs(token)
+        return ("".join(ch for ch, _ in runs),
+                tuple(ch.isdigit() for ch, _ in runs))
+
+    def _whole(form: str, origin: tuple[bool, ...]):
+        return [(form, origin, True)]
+
+    alnum_origin = tuple(ch.isdigit() for ch in alnum)
+    leet_chars = []
+    leet_origin = []
+    for ch in text:
+        if "a" <= ch <= "z":
+            leet_chars.append("i" if ch == "l" else ch)
+            leet_origin.append(False)
+        elif ch in "0123456789@ $!|+".replace(" ", ""):
+            leet_chars.append(ch.translate(_LEET_FOLD))
+            leet_origin.append(True)
+    whole_leet = ("".join(leet_chars), tuple(leet_origin))
+    collapsed_runs = _char_runs(alnum)
+    whole_collapsed = (
+        "".join(ch for ch, _ in collapsed_runs),
+        tuple(ch.isdigit() for ch, _ in collapsed_runs))
+    plain_forms = _forms(_plain)
+    leet_forms = _forms(_leet_token) + _whole(*whole_leet)
+    collapsed_forms = _forms(_collapsed_token) + _whole(
+        *whole_collapsed)
+    reversed_forms = [(form[::-1], origin[::-1], strict)
+                      for form, origin, strict in plain_forms]
+    reversed_leet_forms = [(form[::-1], origin[::-1], strict)
+                           for form, origin, strict in leet_forms]
+    reversed_collapsed_forms = [
+        (form[::-1], origin[::-1], strict)
+        for form, origin, strict in collapsed_forms]
     for marker, folded_marker, folded in _WEAK_KEY_MARKERS:
+        if len(marker) <= 6:
+            if short_present and _bounded_marker_match(
+                    marker, folded_marker, folded, plain_forms,
+                    leet_forms, collapsed_forms, reversed_forms,
+                    reversed_leet_forms,
+                    reversed_collapsed_forms):
+                return marker
+            continue
         if marker in alnum:
             return marker
         # Leet matching anywhere only for markers of 6+ letters:
@@ -814,12 +1409,10 @@ def weak_key_marker(key: bytes) -> str | None:
         if reversed_hit:
             return marker
     for marker in _SHORT_WEAK_WORDS:
-        if any(form.count(marker) >= 2 or form.startswith(marker)
-               or form.endswith(marker) for form in (alnum, leet)):
-            return marker
-        if _reversed_weak_word(marker, marker, marker,
-                               reversed_alnum, reversed_leet,
-                               reversed_collapsed, short=True):
+        if short_present and _bounded_marker_match(
+                marker, marker, marker, plain_forms, leet_forms,
+                collapsed_forms, reversed_forms,
+                reversed_leet_forms, reversed_collapsed_forms):
             return marker
     if _x_dominated(alnum):
         return "xxxx"
@@ -835,8 +1428,14 @@ def weak_key_marker(key: bytes) -> str | None:
     if _collapsed_interleaved_walk(alnum) or (
             _collapsed_interleaved_walk(_keyboard_form(text))):
         return "keyboard-walk"
+    if _offset_interleaved_walk(alnum):
+        return "keyboard-walk"
     if _row_segment_walk(alnum):
         return "keyboard-walk"
+    if _alt_row_walk(alnum):
+        return "keyboard-walk"
+    if _segmented_pattern(alnum):
+        return "segmented-pattern"
     if _sequence(alnum):
         return "sequence"
     if _collapsed_sequence(alnum):
@@ -844,6 +1443,8 @@ def weak_key_marker(key: bytes) -> str | None:
     if _doubled_sequence(alnum):
         return "doubled-sequence"
     if _repeated_unit(alnum) or _repeated_unit(leet):
+        return "repeated-unit"
+    if _counter_unit(alnum):
         return "repeated-unit"
     if _repeated_phrase(text):
         return "repeated-phrase"

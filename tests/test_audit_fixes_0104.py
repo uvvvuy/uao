@@ -193,6 +193,10 @@ class PlaceholderKeyTests(unittest.TestCase):
             b"1n73rn37-1n73rn37",
             b"xyzxyzxyz123",
             b"abcabcabcabc!",
+            # Isolation (0.10.11): a long leet word only the
+            # whole-form leet fold sees; bounded short-word
+            # matching does not cover it (mutation m166).
+            b"p455w0rd1234",
         )
         for key in weak:
             with self.subTest(key=key):
@@ -246,6 +250,10 @@ class PlaceholderKeyTests(unittest.TestCase):
             b"plokmijnuhb123",
             b"asdfghjkl12345",
             b"2wsx3edc4rfv5tgb",
+            # Isolation (0.10.11): a diagonal walk behind a
+            # random prefix, below segmented dominance; only
+            # the walk detector sees it (mutation m167).
+            b"x9k2qazwsxedc",
             # Adjacent sequences, both directions and step 2.
             b"abcdefghij12",
             b"klmnopqrst12",
@@ -255,6 +263,10 @@ class PlaceholderKeyTests(unittest.TestCase):
             b"acegikmoqs12",
             b"135791357912",
             b"zxvtrpnljh12",
+            # Isolation (0.10.11): a sequence behind a random
+            # prefix, below segmented dominance; only the
+            # sequence detector sees it (mutation m168).
+            b"x9k2abcdefghij",
             # Short dictionary words repeated or anchored.
             b"root1234567890",
             b"r00t-r00t-r00t",
@@ -336,6 +348,10 @@ class PlaceholderKeyTests(unittest.TestCase):
             b"correct-horse-correct-horse-9",
             b"zebra-mango-zebra-mango",
             b"alpha-beta-gamma-alpha-beta-gamma",
+            # Isolation (0.10.11): a long unit twice with no
+            # dictionary word inside; only the two-repeat
+            # rule sees it (mutation m172).
+            b"x9k2m7q4x9k2m7q4",
             # Separated phrase, digits changing inside tokens:
             # only the token-phrase detector sees these.
             b"zebra1-mango-zebra2-mango",
@@ -523,6 +539,14 @@ class PlaceholderKeyTests(unittest.TestCase):
             b"zxcv-asdf-qwer-1234",
             b"mnbv-lkjh-poiu-0987",
             b"poiuyt-lkjhgf-nbvcxz",
+            # Isolation forms (0.10.11): the composite /
+            # offset detectors cover the forms above, so
+            # these keep m179/m182 honest -- a period-3
+            # weave no other detector names, and row
+            # segments at 4/5 coverage under the composite
+            # detector's 9/10 dominance.
+            b"qa1ws2ed3rf4tg5yh6",
+            b"nbvcxz-lkjhgf-poiuytq9k",
         )
         for key in weak:
             with self.subTest(key=key):
@@ -581,6 +605,169 @@ class PlaceholderKeyTests(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     _refuse_placeholder_key("cluster operator", key)
 
+    def test_composite_offset_counter_unicode_alt_layout_refused(self):
+        # Proactive attack on 0.10.10 (200 forms: 158
+        # refused, 42 passing, many inside the declared
+        # limit): a short walk plus a digit sequence
+        # (qwert12345 / asdfg12345, while qwerty1234 was
+        # caught by the word list), reversed alphabet
+        # segments (dcba-hgfe-lkji), the offset weave
+        # 2q3w4e5r6t (1q2w3e... was caught), numpad
+        # diagonals 159357456, a unit with an incrementing
+        # counter (abc1abc2abc3), dictionary words in
+        # Cyrillic-lookalike / full-width letters, and
+        # QWERTZ / Dvorak row walks all passed.  The class:
+        # Unicode folding (NFKC, combining marks,
+        # homoglyphs) before matching; patterned segments
+        # concatenated dominating the key (walk / sequence
+        # / alternate-layout row segments, numpad-line
+        # triples); alternate-layout rows (QWERTZ, AZERTY,
+        # Dvorak) as row walks, doubled included -- full
+        # alternate geometry was measured and rejected
+        # (alnum12 alt-geometry walk alone 205 per 100,000
+        # against 111 for every 0.10.10 detector); offset
+        # weaves of two 5-long streams, canonical forms
+        # only (both fully patterned, or digit stream woven
+        # with letter stream -- any two 5-runs at 4/5
+        # coverage refused 97 of 100,000 alnum12); and a
+        # unit repeated with an incrementing counter.
+        from uao.canonical import weak_key_marker
+        from uao.cluster import _refuse_placeholder_key
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity
+        weak = (
+            # The attack's forms, verbatim (padded only
+            # where the service length/class floor needs it;
+            # the marker itself is asserted below too).
+            b"qwert12345x9",
+            b"asdfg12345x9",
+            b"dcba-hgfe-lkji",
+            b"2q3w4e5r6tx9",
+            b"159357456123",
+            b"abc1abc2abc3",
+            "p\u0430ssword1234".encode(),
+            "\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44"
+            "123".encode(),
+            b"qwertz12345x",
+            b"aoeuidhtnsx9",
+            # Alternate-layout rows with suffixes, doubled.
+            b"aoeuidhtnsx9k2",
+            b"qwertzuiop1234",
+            b"pyfgcrl123x9",
+            b"wxcvbn1234x9",
+            b"yxcvbnm123x9",
+            b"qqwweerrttzz12",
+            # Offset weaves and counter units.
+            b"9o8i7u6y5tx9",
+            b"a1s2d3f4g5x9",
+            b"xyz1xyz2xyz3",
+            b"ab12ab13ab14",
+            b"abcxabcyabcz",
+            # Very short row segments (audit N-07 INFO on
+            # 0.10.10): one 2-key row pair beside longer
+            # segments, dominating the key.
+            b"yuiop-hjkl-nm-1234",
+            b"poiuy-lkjh-bv-4321",
+            b"qwer-asdf-zx-1234",
+            b"tyui-ghjk-bn-5678",
+        )
+        for key in weak:
+            with self.subTest(key=key):
+                self.assertIsNotNone(weak_key_marker(key), key)
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+        # The attack's exact short forms at the marker level.
+        for text in ("qwert12345", "asdfg12345",
+                     "dcba-hgfe-lkji", "2q3w4e5r6t",
+                     "159357456", "abc1abc2abc3",
+                     "p\u0430ssword1234",
+                     "\uff50\uff41\uff53\uff53\uff57"
+                     "\uff4f\uff52\uff44123",
+                     "qwertzuiop", "aoeuidhtns", "pyfgcrl123"):
+            self.assertIsNotNone(
+                weak_key_marker(text.encode()), text)
+        # Generated adjacent variants: every row walk plus
+        # digit sequence in both orders and directions,
+        # alphabet segment triples, numpad line triples,
+        # every alternate-layout row with digits, reversed
+        # and doubled, offset weaves of every row with
+        # digit sequences, counter units, and dictionary
+        # words in lookalike/full-width/accented letters.
+        generated = []
+        for row in ("qwert", "asdfg", "zxcvb", "poiuy",
+                    "lkjhg", "mnbvc"):
+            generated += [row + "12345", "12345" + row,
+                          row + "54321", "54321" + row,
+                          row + "1234"]
+        for segments in (("dcba", "hgfe", "lkji"),
+                         ("abcd", "efgh", "ijkl"),
+                         ("mnop", "qrst", "uvwx"),
+                         ("zyxw", "vuts", "rqpo"),
+                         ("4321", "8765", "2109")):
+            generated += ["-".join(segments), "".join(segments)]
+        for segments in (("159", "357", "456"),
+                         ("951", "753", "654"),
+                         ("357", "159", "789"),
+                         ("741", "852", "963"),
+                         ("159", "753", "123")):
+            generated += ["".join(segments), "-".join(segments)]
+        for row in ("qwertzuiop", "yxcvbnm", "azertyuiop",
+                    "qsdfghjklm", "wxcvbn", "pyfgcrl",
+                    "aoeuidhtns", "qjkxbmwvz"):
+            generated += [row + "1234", row[::-1] + "1234",
+                          row[:6] + "12345",
+                          "".join(ch * 2 for ch in row[:7])]
+        for row in ("qwerty", "asdfgh", "zxcvbn", "poiuyt"):
+            for digits in ("123456", "234567", "987654"):
+                generated.append(
+                    "".join(a + b for a, b in zip(digits, row)))
+                generated.append(
+                    "".join(a + b for a, b in zip(row, digits)))
+        generated += ["0246813579", "1357924680",
+                      "2q3w4e5r6tx9"]
+        for unit in ("abc", "xyz", "qwe", "pass", "key", "ab"):
+            generated.append(
+                "".join(unit + str(i) for i in (1, 2, 3, 4)))
+            generated.append(
+                "".join(str(i) + unit for i in (1, 2, 3)))
+        generated += ["ab12ab13ab14", "abc9abc8abc7",
+                      "abcxabcyabcz",
+                      "p\u0430ssword1234",
+                      "\u0430dmin1234567",
+                      "s\u0435cret123456",
+                      "\uff43\uff48\uff41\uff4e\uff47"
+                      "\uff45\uff4d\uff45123",
+                      "p\u00e1ssword1234",
+                      "\u0440\u0430ssword1234",
+                      "\u03bfrange123456"]
+        for text in generated:
+            key = text.encode()
+            with self.subTest(key=key):
+                self.assertIsNotNone(weak_key_marker(key), key)
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+
+        # Legitimate compounds containing a short dictionary
+        # word inside a longer word pass (audit N-07: the
+        # auditor's dragonfly-2026-marmalade was refused for
+        # the dragon inside dragonfly); the same words at a
+        # word boundary above are refused.
+        for key in (b"dragonfly-2026-marmalade",
+                    b"guesthouse-2026-marmalade",
+                    b"loginpage-2026-marmalade",
+                    b"rootbeer-2026-marmalade",
+                    b"orangejuice-2026-marmalade",
+                    b"summerhouse-2026-marmalade",
+                    b"dragonfly2026-marmalade"):
+            with self.subTest(key=key):
+                self.assertIsNone(weak_key_marker(key), key)
+                ApiIdentity("operator-1", key, frozenset({"operator"}))
+                _refuse_placeholder_key("cluster operator", key)
+
     def test_large_random_sample_false_refusal_rate(self):
         # Structural detectors + dictionary words must not
         # become a blanket refusal, and the rate is per key
@@ -602,19 +789,24 @@ class PlaceholderKeyTests(unittest.TestCase):
         #   digits16: each digest half mod 10**16, zero-padded
         #   alnum12:  base-62 (0-9a-zA-Z) of each digest half,
         #             12 chars -- the auditor's class
-        #   long 43-64 chars: 10 refused (0.010%)
-        #   24 chars:         21 refused (0.021%)
+        #   long 43-64 chars: 15 refused (0.015%)
+        #   24 chars:         24 refused (0.024%)
         #   hex32:             4 refused (0.004%)
         #   20 lowercase:     20 refused (0.020%)
-        #   short 16 chars:   82 refused (0.082%)
+        #   short 16 chars:   90 refused (0.090%)
         #   digits16:          5 refused (0.005%)
-        #   alnum12:         111 refused (0.111%), all
-        #                     keyboard-walk
-        # (0.10.10 numpad/interleaved/reversed detectors
-        # included; the split-half variant was measured at
-        # short16 143 and alnum12 276 per 100,000 and
-        # rejected, as was broadening the plain walk step,
-        # alnum12 313.)
+        #   alnum12:         135 refused (0.135%)
+        # (0.10.11 composite/offset/counter/unicode/
+        # alternate-layout/short-row-segment/bounded-
+        # short-word detectors included: long 10 -> 15,
+        # 24 chars 21 -> 24, short16 82 -> 90 and
+        # alnum12 111 -> 135, every other class
+        # unchanged; the split-half variant was
+        # measured at short16 143 and alnum12 276 per
+        # 100,000 and rejected, as was broadening the
+        # plain walk step, alnum12 313, and full
+        # alternate-layout geometry, alnum12 alt-geometry
+        # walk alone 205.)
         # mostly dictionary substrings on long keys and chance
         # keyboard walks on short ones; "xxxx"-caused refusals
         # 0 in every class.  Tightening the walk threshold
