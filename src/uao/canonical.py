@@ -55,7 +55,9 @@ def is_secret_field_name(key: Any) -> bool:
 # hello-world-hello-world-1 / 1234abcd1234abcd (a long unit
 # repeated only twice), aabbccddeeffgghhii (doubled-letter
 # sequence) and asdfghjkl;'-asdfghjkl (walk through the
-# symbol keys) evaded those, audit N-04 on 0.10.7).
+# symbol keys) evaded those, audit N-04 on 0.10.7;
+# qqwweerrttyyuuii, a keyboard walk with every letter
+# doubled, evaded the walk detector, audit N-05 on 0.10.8).
 # One shared list for the service and the cluster: two hand-kept
 # lists drift, and the drift is exactly where the hole was.
 # Every word here is 5+ letters: a 4-letter substring ("xxxx",
@@ -255,6 +257,51 @@ def _keyboard_form(text: str) -> str:
                    if ch in _KEYBOARD_POS)
 
 
+def _char_runs(form: str) -> list[tuple[str, int]]:
+    runs: list[tuple[str, int]] = []
+    for ch in form:
+        if runs and runs[-1][0] == ch:
+            runs[-1] = (ch, runs[-1][1] + 1)
+        else:
+            runs.append((ch, 1))
+    return runs
+
+
+def _doubled_walk(form: str) -> bool:
+    """A keyboard walk with its letters systematically doubled.
+
+    ``qqwweerrttyyuuii`` and ``aassddffgghhjjkk`` are walks
+    whose every step is hidden behind a repeated letter
+    (N-05): collapsing each run to one letter spells the
+    walk.  Naive collapsing is not enough -- it refused
+    166 of 100,000 random 12-char alphanumeric keys against
+    91 for the plain walk, because one chance double in a
+    7-key walk then covers a short key.  So the doubling
+    must be systematic: at least 6 distinct keys in the
+    walk, at least 2/3 of its runs doubled (or more), and
+    the walk's characters covering at least 3/5 of the key
+    (10+ distinct keys: half).  On the measured sample that
+    adds no false refusals over the plain walk.
+    """
+    runs = _char_runs(form)
+    for start in range(len(runs)):
+        distinct = weighted = doubled = 0
+        for index in range(start, len(runs)):
+            if index > start and not _keyboard_step(
+                    runs[index - 1][0], runs[index][0]):
+                break
+            distinct += 1
+            weighted += runs[index][1]
+            doubled += 1 if runs[index][1] >= 2 else 0
+            if doubled * 3 < distinct * 2:
+                continue
+            if ((distinct >= 6 and weighted * 5 >= len(form) * 3)
+                    or (distinct >= 10
+                        and weighted * 2 >= len(form))):
+                return True
+    return False
+
+
 def _longest_sequence(form: str) -> int:
     """Longest ascending/descending alphanumeric run.
 
@@ -303,12 +350,7 @@ def _doubled_sequence(form: str) -> bool:
     distinct values, dominating the key, so a random key
     with a chance double or two is not refused.
     """
-    runs: list[tuple[str, int]] = []
-    for ch in form:
-        if runs and runs[-1][0] == ch:
-            runs[-1] = (ch, runs[-1][1] + 1)
-        else:
-            runs.append((ch, 1))
+    runs = _char_runs(form)
     best = 0
     for start in range(len(runs)):
         if runs[start][1] < 2:
@@ -334,6 +376,48 @@ def _doubled_sequence(form: str) -> bool:
                 best = max(best, total)
     return ((best >= 10 and best * 5 >= len(form) * 3)
             or (best >= 12 and best * 2 >= len(form)))
+
+
+def _collapsed_sequence(form: str) -> bool:
+    """A sequence with its characters systematically doubled.
+
+    ``aacceeggiikk`` (step 2, every letter doubled) and
+    ``aabbccddeefg`` hide an ascending/descending sequence
+    behind repeated letters (N-05, the sequence twin of
+    ``_doubled_walk``): collapsing each run to one character
+    spells it.  As there, the doubling must be systematic --
+    at least 6 distinct values stepping consistently by 1
+    or 2 (with digit/letter wrap), at least 2/3 of the runs
+    doubled, covering at least 3/5 of the key (10+ distinct
+    values: half) -- so collapsing alone does not turn
+    chance doubles in random keys into refusals.
+    """
+    runs = _char_runs(form)
+    wraps = {("9", "0"): 1, ("z", "a"): 1, ("0", "9"): -1,
+             ("a", "z"): -1, ("8", "0"): 2, ("9", "1"): 2,
+             ("y", "a"): 2, ("z", "b"): 2, ("0", "8"): -2,
+             ("1", "9"): -2, ("a", "y"): -2, ("b", "z"): -2}
+    for start in range(len(runs)):
+        distinct = weighted = doubled = 0
+        direction = 0
+        for index in range(start, len(runs)):
+            if index > start:
+                a, b = runs[index - 1][0], runs[index][0]
+                diff = ord(b) - ord(a)
+                step = diff if diff in (1, -1, 2, -2) else wraps.get((a, b), 0)
+                if not step or (direction and step != direction):
+                    break
+                direction = step
+            distinct += 1
+            weighted += runs[index][1]
+            doubled += 1 if runs[index][1] >= 2 else 0
+            if doubled * 3 < distinct * 2:
+                continue
+            if ((distinct >= 6 and weighted * 5 >= len(form) * 3)
+                    or (distinct >= 10
+                        and weighted * 2 >= len(form))):
+                return True
+    return False
 
 
 def _x_dominated(form: str) -> bool:
@@ -369,7 +453,9 @@ def weak_key_marker(key: bytes) -> str | None:
     Structural patterns are weak however they are spelled:
     a keyboard walk (rows, columns, diagonals, and through
     the symbol keys: ``qazwsxedcrfv-1234``,
-    ``1q2w3e4r5t6y7u8i``, ``asdfghjkl;'-asdfghjkl``), an
+    ``1q2w3e4r5t6y7u8i``, ``asdfghjkl;'-asdfghjkl``), the
+    same walk or sequence with its letters systematically
+    doubled (``qqwweerrttyyuuii``, ``aacceeggiikk``), an
     ascending/descending sequence (``abcdefghij``,
     ``0987654321``) or a doubled-character sequence
     (``aabbccddeeffgghhii``) dominating the key, and
@@ -419,7 +505,11 @@ def weak_key_marker(key: bytes) -> str | None:
         return "xxxx"
     if _keyboard_walk(alnum) or _keyboard_walk(_keyboard_form(text)):
         return "keyboard-walk"
+    if _doubled_walk(alnum) or _doubled_walk(_keyboard_form(text)):
+        return "keyboard-walk"
     if _sequence(alnum):
+        return "sequence"
+    if _collapsed_sequence(alnum):
         return "sequence"
     if _doubled_sequence(alnum):
         return "doubled-sequence"

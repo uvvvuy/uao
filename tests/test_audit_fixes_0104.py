@@ -386,32 +386,104 @@ class PlaceholderKeyTests(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     _refuse_placeholder_key("cluster operator", key)
 
+    def test_doubled_letter_walk_and_sequence_refused(self):
+        # Audit N-05 on 0.10.8: a keyboard walk with every
+        # letter doubled (qqwweerrttyyuuii) passed, because
+        # each repeated letter breaks the walk's steps.  The
+        # class: runs collapsed to one letter before the walk
+        # and sequence detectors, but only when the doubling
+        # is systematic (6+ distinct keys/values, at least 2/3
+        # of runs doubled, dominating the key) -- naive
+        # collapsing refused 166 of 100,000 random 12-char
+        # alphanumeric keys against 91 for the plain walk.
+        from uao.cluster import _refuse_placeholder_key
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity
+        weak = (
+            # The auditor's form, verbatim, and kin.
+            b"qqwweerrttyyuuii",
+            b"qqwweerrttyy",
+            b"aassddffgghhjjkk",
+            b"qqqwwweeerrrtttyyy",
+            b"qqwweerrttyy1234",
+            b"qq-ww-ee-rr-tt-yy",
+            b"aassddffgghhjjkk;;''",
+            # Collapsed sequences: step 2 doubled (only the
+            # collapsed-sequence detector sees it), step 1
+            # with a single-letter tail.
+            b"aacceeggiikk",
+            b"aabbccddeefg",
+            b"1122334455667788",
+        )
+        for key in weak:
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+        # Generated adjacent variants: every keyboard row and
+        # column walk doubled, both reading directions.
+        generated = []
+        for source in ("qwertyuiop", "asdfghjkl", "zxcvbnm",
+                       "1234567890", "qazwsxedcrfv", "1qaz2wsx3edc"):
+            generated += ["".join(c * 2 for c in source),
+                          "".join(c * 2 for c in source[::-1])]
+        for text in generated:
+            key = text.encode()
+            with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+
     def test_large_random_sample_false_refusal_rate(self):
         # Structural detectors + dictionary words must not
         # become a blanket refusal, and the rate is per key
-        # class, not one number generalised (audit N-04: the
-        # 0.10.7 long-key rate matched the auditor's 24-char
-        # sample, 7 of 200,000, but not 20-char lowercase,
-        # 26 of 200,000 = 0.013%).  Measured on this
-        # deterministic sample, 100,000 keys per class (hex
-        # and base64url of sha256, 50,000 digests each; the
-        # 24/16-char classes are their prefixes, lowercase-20
-        # is base-26 of each digest half):
+        # class with an explicit definition per class, not
+        # one number generalised (audit N-04: the 0.10.7
+        # long-key rate matched the auditor's 24-char sample
+        # but not 20-char lowercase; audit N-05: 12-char
+        # alphanumeric refused 227 of 200,000 = 0.11% at the
+        # auditor, above the published short-key rate whose
+        # definition -- 16-char hex/base64url prefixes -- was
+        # a different class).  Measured on this deterministic
+        # sample, 100,000 keys per class, all derived from
+        # 50,000 sha256 digests of "uao-weak-key-test-{i}":
+        #   long:     hex (64) and base64url (44), full
+        #   24:       their 24-char prefixes
+        #   hex32:    both 32-char halves of the hex form
+        #   lower20:  base-26 of each digest half, 20 letters
+        #   short16:  16-char prefixes of hex/base64url
+        #   digits16: each digest half mod 10**16, zero-padded
+        #   alnum12:  base-62 (0-9a-zA-Z) of each digest half,
+        #             12 chars -- the auditor's class
         #   long 43-64 chars:  8 refused (0.008%)
         #   24 chars:         15 refused (0.015%)
+        #   hex32:             3 refused (0.003%)
         #   20 lowercase:     15 refused (0.015%)
         #   short 16 chars:   47 refused (0.047%)
+        #   digits16:          1 refused (0.001%)
+        #   alnum12:          91 refused (0.091%), all
+        #                     keyboard-walk
         # mostly dictionary substrings on long keys and chance
         # keyboard walks on short ones; "xxxx"-caused refusals
-        # 0 in every class.  Bounds below carry headroom over
-        # the measured numbers, not a claim of zero.
+        # 0 in every class.  Tightening the walk threshold
+        # for keys of 12 chars or fewer (walk >= 9) would cut
+        # alnum12 to 19 of 100,000 (0.019%) but opens the
+        # 8-key walk plus suffix (asdfghjk1234); the threshold
+        # stays and the class rate is published instead.
+        # Bounds below carry headroom over the measured
+        # numbers, not a claim of zero.
         import base64
         import hashlib
         from collections import Counter
 
         from uao.canonical import weak_key_marker
         refused = {name: Counter() for name in
-                   ("long", "24", "lower20", "short16")}
+                   ("long", "24", "hex32", "lower20", "short16",
+                    "digits16", "alnum12")}
+        alnum_alphabet = ("0123456789abcdefghijklmnopqrstuvwxyz"
+                          "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
         for i in range(50000):
             digest = hashlib.sha256(
                 f"uao-weak-key-test-{i}".encode()).digest()
@@ -422,16 +494,30 @@ class PlaceholderKeyTests(unittest.TestCase):
                     marker = weak_key_marker(sample)
                     if marker:
                         refused[name][marker] += 1
-            for half in (digest[:16], digest[16:]):
-                value = int.from_bytes(half, "big") % 26 ** 20
-                chars = []
-                for _ in range(20):
-                    chars.append(chr(97 + value % 26))
-                    value //= 26
-                marker = weak_key_marker("".join(chars).encode())
+            hex_form = digest.hex()
+            for sample in (hex_form[:32], hex_form[32:]):
+                marker = weak_key_marker(sample.encode())
                 if marker:
-                    refused["lower20"][marker] += 1
-        bounds = {"long": 20, "24": 35, "lower20": 40, "short16": 90}
+                    refused["hex32"][marker] += 1
+            for half in (digest[:16], digest[16:]):
+                value = int.from_bytes(half, "big")
+                for name, base, length, alphabet in (
+                        ("lower20", 26, 20, "abcdefghijklmnopqrstuvwxyz"),
+                        ("alnum12", 62, 12, alnum_alphabet)):
+                    rest = value % base ** length
+                    chars = []
+                    for _ in range(length):
+                        chars.append(alphabet[rest % base])
+                        rest //= base
+                    marker = weak_key_marker("".join(chars).encode())
+                    if marker:
+                        refused[name][marker] += 1
+                marker = weak_key_marker(
+                    f"{value % 10 ** 16:016d}".encode())
+                if marker:
+                    refused["digits16"][marker] += 1
+        bounds = {"long": 20, "24": 35, "hex32": 10, "lower20": 40,
+                  "short16": 90, "digits16": 5, "alnum12": 150}
         for name, counter in refused.items():
             self.assertEqual(counter.get("xxxx", 0), 0, (name, counter))
             self.assertLessEqual(sum(counter.values()), bounds[name],

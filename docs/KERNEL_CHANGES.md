@@ -562,3 +562,29 @@ the fix, in 0.10.1.
   every class.  Pattern detection plus a denylist, not an
   entropy proof.  No message shape changes; the bump is the
   lock's rule for any frozen-file change.
+
+## ABI 22 (2026-12-22, local; weak-key doubled-letter walk/sequence)
+
+- `canonical.py`: `weak_key_marker` folds each repeated-letter
+  run to one letter before the keyboard-walk and sequence
+  detectors, closing the auditor's N-05 on 0.10.8
+  (`qqwweerrttyyuuii`, a walk with every letter doubled, passed
+  because each repeat breaks the walk's steps).  The doubling
+  must be systematic -- 6+ distinct keys/values, at least 2/3
+  of runs doubled, covering at least 3/5 of the key (10+
+  distinct: half) -- because naive collapsing raised the
+  measured false-refusal rate on 12-char alphanumeric keys
+  from 91 to 166 per 100,000, while the systematic condition
+  keeps it at 91.  Tightening the walk threshold for keys of
+  12 chars or fewer to a 9-key walk was measured and rejected:
+  it cuts that class to 19 per 100,000 (0.019%) but opens the
+  8-key walk plus suffix (`asdfghjk1234`).  The false-refusal
+  table now carries an explicit definition per class and adds
+  hex-32 (3 per 100,000, 0.003%), digits-16 (1, 0.001%), and
+  alphanumeric-12 base-62 (91 per 100,000, 0.091%, all
+  keyboard-walk; the auditor measured 227 of 200,000 = 0.11%
+  on that class, which the previous table's "short" definition
+  -- 16-char hex/base64url prefixes -- did not cover).
+  Pattern detection plus a denylist, not an entropy proof.
+  No message shape changes; the bump is the lock's rule for
+  any frozen-file change.
