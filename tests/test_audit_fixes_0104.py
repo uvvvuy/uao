@@ -342,6 +342,10 @@ class PlaceholderKeyTests(unittest.TestCase):
             b"mango7-zebra-mango9-zebra-42",
             # Doubled-character sequences, both directions.
             b"aaabbbcccdddeee",
+            # Irregular run lengths: only the doubled-
+            # sequence detector sees this one (the woven
+            # streams do not pattern), so m174 stays killed.
+            b"aabbbccccdddddeeeeee1",
             b"112233445566",
             b"zzyyxxwwvvuu",
             b"aabbccddeeff12",
@@ -412,6 +416,10 @@ class PlaceholderKeyTests(unittest.TestCase):
             # collapsed-sequence detector sees it), step 1
             # with a single-letter tail.
             b"aacceeggiikk",
+            # Single-letter tail: only the collapsed-
+            # sequence detector sees this one, so m177
+            # stays killed.
+            b"aacceeggiik1",
             b"aabbccddeefg",
             b"1122334455667788",
         )
@@ -431,6 +439,143 @@ class PlaceholderKeyTests(unittest.TestCase):
         for text in generated:
             key = text.encode()
             with self.subTest(key=key):
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+
+    def test_numpad_interleaved_diagonal_and_reversed_refused(self):
+        # Proactive attack on 0.10.9: numpad traversals
+        # (7894561230 / 741852963 / 147258369), the
+        # interleaved walk q1w2e3r4t5y6u7 (its reverse was
+        # caught), the diagonal-doubled zzaaxxsswwddeeff and
+        # the reversed dictionary word nimdanimda all
+        # passed.  The class: canonical numpad reading
+        # orders (rows/columns/snake/perimeter/diagonals,
+        # through the wide 0 key, digits doubled), two or
+        # three patterned streams interleaved or
+        # concatenated, diagonal streams systematically
+        # doubled, and dictionary words spelled backwards
+        # (repeated, anchored, leet, short words included).
+        # Broadening the plain walk's step to the physical
+        # stagger diagonal was measured and rejected: it
+        # triples short-key false refusals (alnum12
+        # 91 -> 313 per 100,000); the broad step is used
+        # only where every interleaved stream must pattern.
+        from uao.canonical import _WEAK_KEY_WORDS, weak_key_marker
+        from uao.cluster import _refuse_placeholder_key
+        from uao.errors import ValidationError
+        from uao.service import ApiIdentity
+        weak = (
+            # The attack's forms, verbatim (padded only
+            # where the service length/class floor needs it;
+            # the marker itself is asserted below too).
+            b"7894561230x9",
+            b"741852963x9k",
+            b"147258369x9k",
+            b"q1w2e3r4t5y6u7",
+            b"zzaaxxsswwddeeff1",
+            b"nimdanimda1x",
+            # Numpad orders: snake, perimeter, diagonals,
+            # through 0, reversed, prefixed/suffixed, doubled.
+            b"7896541230x9",
+            b"741258963x9k",
+            b"147852369x9k",
+            b"369258147x9k",
+            b"963852741x9k",
+            b"789632147x9k",
+            b"741236987x9k",
+            b"1597530x9k2m",
+            b"9513570x9k2m",
+            b"7410852963x9",
+            b"x97894561230",
+            b"77889944556611223300",
+            # Interleaved streams, both orders, period 3,
+            # numpad/letter weave.
+            b"1q2w3e4r5t6y7u8i",
+            b"a1s2d3f4g5h6j7",
+            b"1a2s3d4f5g6h7j",
+            b"z1x2c3v4b5n6m7",
+            b"p0o9i8u7y6t5r4",
+            b"q1aw2se3dr4ft5g",
+            b"7a8s9d4f5g6h1x",
+            # Diagonal streams systematically doubled.
+            b"aazzssxxddccffgg1",
+            b"xxsswwddeeffrrgg1",
+            # Reversed dictionary words: repeated, anchored,
+            # leet, short words.
+            b"nimda-nimda-1",
+            b"nimd4nimd4x9",
+            b"terces-terces-1",
+            b"drowssap1x9k",
+            b"olleh-olleh-1",
+            b"toor-toor-1x",
+            b"resu-resu-1x",
+            b"x9nimdax7k2m",
+            # Reversed row segments separated by punctuation
+            # (audit N-06 on 0.10.9), partial segments too.
+            b"mnbvcxz-lkjhgfdsa-poiuy",
+            b"nbvcxz-lkjhgf-poiuyt",
+            b"mnbvc-lkjhg-poiu-0987",
+            b"vcxz-hgfd-ytre-4321",
+            b"bvcxz-hgfds-oiuytr",
+            b"trewq-gfdsa-vcxz-9876",
+            b"zxcv-asdf-qwer-1234",
+            b"mnbv-lkjh-poiu-0987",
+            b"poiuyt-lkjhgf-nbvcxz",
+        )
+        for key in weak:
+            with self.subTest(key=key):
+                self.assertIsNotNone(weak_key_marker(key), key)
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key, frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
+        # The attack's exact short forms at the marker level.
+        for text in ("7894561230", "741852963", "147258369",
+                     "q1w2e3r4t5y6u7", "zzaaxxsswwddeeff",
+                     "nimdanimda"):
+            self.assertIsNotNone(
+                weak_key_marker(text.encode()), text)
+        # Generated adjacent variants: every numpad row /
+        # column order and its reverse with a suffix, every
+        # keyboard row woven with the digit sequence in both
+        # orders, diagonal pairs doubled across the board,
+        # and every dictionary word reversed and repeated.
+        generated = []
+        for order in ("789456123", "987654321", "123456789",
+                      "321654987", "741852963", "147258369",
+                      "963852741", "369258147", "789654123",
+                      "741258963", "789632147", "741236987"):
+            generated += [order + "0x9", order[::-1] + "0x9"]
+        for row in ("qwertyu", "asdfghj", "zxcvbnm", "poiuytr"):
+            digits = "1234567"
+            generated += [
+                "".join(a + b for a, b in zip(row, digits)),
+                "".join(a + b for a, b in zip(digits, row)),
+                "".join(a + b for a, b in zip(row, digits[::-1])),
+            ]
+        for pairs in ("za xs wd ef rg th", "az sx dw fe gr ht",
+                      "qa ws ed rf tg yh"):
+            generated.append(
+                "".join(ch * 2 for ch in pairs.replace(" ", ""))
+                + "1")
+        for word in _WEAK_KEY_WORDS:
+            generated.append(word[::-1] * 2 + "1x")
+        # Row-segment triples, forward and reversed, every
+        # row order, separated and concatenated.
+        rows = ("qwertyuiop", "asdfghjkl", "zxcvbnm",
+                "1234567890")
+        for order in (rows, rows[::-1]):
+            for flip in (False, True):
+                segments = [(row[::-1] if flip else row)[:7]
+                            for row in order[:3]]
+                generated.append("-".join(segments))
+                generated.append("".join(segments))
+        for text in generated:
+            key = text.encode()
+            with self.subTest(key=key):
+                self.assertIsNotNone(weak_key_marker(key), key)
                 with self.assertRaises(ValidationError):
                     ApiIdentity("operator-1", key, frozenset({"operator"}))
                 with self.assertRaises(ValidationError):
@@ -457,14 +602,19 @@ class PlaceholderKeyTests(unittest.TestCase):
         #   digits16: each digest half mod 10**16, zero-padded
         #   alnum12:  base-62 (0-9a-zA-Z) of each digest half,
         #             12 chars -- the auditor's class
-        #   long 43-64 chars:  8 refused (0.008%)
-        #   24 chars:         15 refused (0.015%)
-        #   hex32:             3 refused (0.003%)
-        #   20 lowercase:     15 refused (0.015%)
-        #   short 16 chars:   47 refused (0.047%)
-        #   digits16:          1 refused (0.001%)
-        #   alnum12:          91 refused (0.091%), all
+        #   long 43-64 chars: 10 refused (0.010%)
+        #   24 chars:         21 refused (0.021%)
+        #   hex32:             4 refused (0.004%)
+        #   20 lowercase:     20 refused (0.020%)
+        #   short 16 chars:   82 refused (0.082%)
+        #   digits16:          5 refused (0.005%)
+        #   alnum12:         111 refused (0.111%), all
         #                     keyboard-walk
+        # (0.10.10 numpad/interleaved/reversed detectors
+        # included; the split-half variant was measured at
+        # short16 143 and alnum12 276 per 100,000 and
+        # rejected, as was broadening the plain walk step,
+        # alnum12 313.)
         # mostly dictionary substrings on long keys and chance
         # keyboard walks on short ones; "xxxx"-caused refusals
         # 0 in every class.  Tightening the walk threshold
@@ -516,8 +666,8 @@ class PlaceholderKeyTests(unittest.TestCase):
                     f"{value % 10 ** 16:016d}".encode())
                 if marker:
                     refused["digits16"][marker] += 1
-        bounds = {"long": 20, "24": 35, "hex32": 10, "lower20": 40,
-                  "short16": 90, "digits16": 5, "alnum12": 150}
+        bounds = {"long": 20, "24": 40, "hex32": 10, "lower20": 40,
+                  "short16": 120, "digits16": 12, "alnum12": 170}
         for name, counter in refused.items():
             self.assertEqual(counter.get("xxxx", 0), 0, (name, counter))
             self.assertLessEqual(sum(counter.values()), bounds[name],

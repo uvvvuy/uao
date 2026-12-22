@@ -588,3 +588,41 @@ the fix, in 0.10.1.
   Pattern detection plus a denylist, not an entropy proof.
   No message shape changes; the bump is the lock's rule for
   any frozen-file change.
+
+## ABI 23 (2026-12-22, local; weak-key numpad/interleaved/diagonal-doubled/reversed/row-segments)
+
+- `canonical.py`: `weak_key_marker` closes the class a
+  proactive attack on 0.10.9 named (numpad traversals
+  `7894561230` / `741852963` / `147258369`, the interleaved
+  walk `q1w2e3r4t5y6u7` whose reverse was caught, the
+  diagonal-doubled `zzaaxxsswwddeeff`, and the reversed
+  dictionary word `nimdanimda` all passed): canonical
+  numpad reading orders (rows/columns/snake/perimeter/
+  diagonals, through the wide 0 key, systematically
+  doubled digits) dominating the key -- not any-adjacency
+  on the 3x3 block, which refuses ~2.9% of random
+  16-digit keys measured; two or three patterned streams
+  interleaved, each dominating itself (4/5 coverage, or
+  a 7+ run at 3/5); diagonal streams systematically
+  doubled with both parity streams patterning; and
+  dictionary words spelled backwards, repeated/anchored
+  and in leet form, short words repeated or anchored
+  only; and keyboard row segments, forward or reversed,
+  separated or concatenated (audit N-06 on 0.10.9:
+  `mnbvcxz-lkjhgfdsa-poiuy` passed), partitioning 12+
+  characters and at least 4/5 of the key as one
+  dominating walk, which added no false refusals on
+  the measured sample.  Broadening the plain walk step to the physical
+  stagger diagonal was measured and rejected (alnum12
+  false refusals 91 -> 313 per 100,000), as was a
+  split-half concatenated-pattern detector (short16
+  47 -> 143); the broad step lives only inside the
+  interleaved detector.  False-refusal rate per key
+  class on 100,000 deterministic random keys each:
+  long 43-64 chars 10 (0.010%), 24 chars 21 (0.021%),
+  hex32 4 (0.004%), 20 lowercase 20 (0.020%), short16
+  82 (0.082%), digits16 5 (0.005%), alnum12 111
+  (0.111%), x-caused 0 in every class.  Pattern
+  detection plus a denylist, not an entropy proof.  No
+  message shape changes; the bump is the lock's rule
+  for any frozen-file change.

@@ -57,7 +57,14 @@ def is_secret_field_name(key: Any) -> bool:
 # sequence) and asdfghjkl;'-asdfghjkl (walk through the
 # symbol keys) evaded those, audit N-04 on 0.10.7;
 # qqwweerrttyyuuii, a keyboard walk with every letter
-# doubled, evaded the walk detector, audit N-05 on 0.10.8).
+# doubled, evaded the walk detector, audit N-05 on 0.10.8;
+# numpad traversals 7894561230 / 741852963 / 147258369,
+# the interleaved walk q1w2e3r4t5y6u7 (its reverse was
+# caught), the diagonal-doubled zzaaxxsswwddeeff and the
+# reversed dictionary word nimdanimda evaded all of those,
+# proactive attack on 0.10.9; reversed row segments
+# separated by punctuation, mnbvcxz-lkjhgfdsa-poiuy,
+# evaded the plain walk, audit N-06 on 0.10.9).
 # One shared list for the service and the cluster: two hand-kept
 # lists drift, and the drift is exactly where the hole was.
 # Every word here is 5+ letters: a 4-letter substring ("xxxx",
@@ -106,6 +113,14 @@ _LEET_FOLD = str.maketrans({
 
 def _collapse_runs(text: str) -> str:
     return re.sub(r"(.)\1+", r"\1", text)
+
+
+# Per-marker leet-folded and run-collapsed forms, computed
+# once: recomputing them per key dominated the check's cost.
+_WEAK_KEY_MARKERS = tuple(
+    (marker, marker.replace("l", "i"),
+     _collapse_runs(marker.replace("l", "i")))
+    for marker in _WEAK_KEY_WORDS)
 
 
 def _leet_form(text: str) -> str:
@@ -218,10 +233,17 @@ def _keyboard_step(a: str, b: str) -> bool:
     return False
 
 
+_KEYBOARD_NEIGHBORS = {
+    a: frozenset(b for b in _KEYBOARD_POS if _keyboard_step(a, b))
+    for a in _KEYBOARD_POS
+}
+
+
 def _longest_keyboard_walk(form: str) -> int:
     best = current = 1
     for a, b in zip(form, form[1:]):
-        current = current + 1 if _keyboard_step(a, b) else 1
+        current = (current + 1
+                   if b in _KEYBOARD_NEIGHBORS.get(a, ()) else 1)
         best = max(best, current)
     return best
 
@@ -299,6 +321,287 @@ def _doubled_walk(form: str) -> bool:
                     or (distinct >= 10
                         and weighted * 2 >= len(form))):
                 return True
+    return False
+
+
+# Numpad geometry (proactive attack on 0.10.9): the digit
+# block is read in traversals no QWERTY walk contains --
+# 7894561230 (rows), 741852963 / 147258369 (columns),
+# snake rows/columns, perimeter and diagonal orders.
+# Any-adjacency on the 3x3 block is not the detector: a
+# chance adjacency run of 10 in a random 16-digit key is
+# ~2.9% (measured), so only canonical reading orders of
+# the block count, as substrings dominating the key.
+def _numpad_orders() -> tuple[str, ...]:
+    rows = ("789", "456", "123")
+    cols = tuple("".join(row[col] for row in rows)
+                 for col in range(3))
+    orders = set()
+    for lines in (rows, cols):
+        for line_order in (lines, lines[::-1]):
+            for flip in (False, True):
+                oriented = [line[::-1] if flip else line
+                            for line in line_order]
+                orders.add("".join(oriented))
+                orders.add("".join(
+                    line if index % 2 == 0 else line[::-1]
+                    for index, line in enumerate(oriented)))
+    # Diagonals and the perimeter cycle, every rotation.
+    orders.update(("1597530", "7531590", "9513570", "3579510"))
+    cycle = "78963214"
+    for start in range(len(cycle)):
+        rotated = cycle[start:] + cycle[:start]
+        orders.add(rotated)
+        orders.add(rotated[::-1])
+        orders.add(rotated + "5")
+        orders.add("5" + rotated)
+    with_zero = set()
+    for order in orders:
+        with_zero.add(order + "0")
+        with_zero.add("0" + order)
+        # The wide 0 key sits under 1/2, so a column order
+        # can pass through it between columns: 7410852963.
+        for at in (3, 6):
+            if len(order) > at:
+                with_zero.add(order[:at] + "0" + order[at:])
+    orders |= with_zero
+    orders |= {order[::-1] for order in list(orders)}
+    return tuple(sorted(orders))
+
+
+_NUMPAD_ORDERS = _numpad_orders()
+# Every 6+ substring of every order, for O(1) match probes.
+_NUMPAD_SUBSTRINGS = {
+    _order[start:end]
+    for _order in _NUMPAD_ORDERS
+    for start in range(len(_order))
+    for end in range(start + 6, len(_order) + 1)
+}
+
+
+def _numpad_match(form: str) -> int:
+    """Longest canonical numpad traversal inside ``form``."""
+    best = 0
+    for index in range(len(form) - 5):
+        if form[index:index + 6] not in _NUMPAD_SUBSTRINGS:
+            continue
+        matched = 6
+        while (index + matched < len(form)
+               and form[index:index + matched + 1]
+               in _NUMPAD_SUBSTRINGS):
+            matched += 1
+        best = max(best, matched)
+    return best
+
+
+def _numpad_walk(form: str) -> bool:
+    """A numpad traversal dominating the key.
+
+    ``7894561230``, ``741852963`` and ``147258369`` with a
+    short prefix/suffix, and the same traversal with its
+    digits systematically doubled.  The traversal must
+    cover at least half the key, and digits at least
+    half, so a chance
+    digit run inside a long random key is not refused.
+    """
+    digits = sum(ch.isdigit() for ch in form)
+    if digits < 7 or digits * 2 < len(form):
+        return False
+    match = _numpad_match(form)
+    if match >= 7 and match * 2 >= len(form):
+        return True
+    runs = _char_runs(form)
+    doubled = sum(1 for _, count in runs if count >= 2)
+    if len(runs) >= 7 and doubled * 3 >= len(runs) * 2:
+        collapsed = "".join(ch for ch, _ in runs)
+        match = _numpad_match(collapsed)
+        return match >= 7 and match * 2 >= len(collapsed)
+    return False
+
+
+def _keyboard_step_broad(a: str, b: str) -> bool:
+    """Physical adjacency including the stagger diagonal.
+
+    ``a`` sits above the z/x boundary and ``w`` above s/d,
+    so a->x and w->d are neighbour steps the plain walk's
+    tighter bound misses.  Broadening the plain walk to
+    this bound triples the measured false-refusal rate on
+    short keys (alnum12: 91 -> 313 per 100,000), so it is
+    used only inside the interleaved-stream detector,
+    where every stream must pattern at once.
+    """
+    if a == b or a not in _KEYBOARD_POS or b not in _KEYBOARD_POS:
+        return False
+    (x1, y1), (x2, y2) = _KEYBOARD_POS[a], _KEYBOARD_POS[b]
+    dx, dy = x2 - x1, y2 - y1
+    if abs(dy) <= 1 and abs(dx) <= 1.51:
+        return True
+    return abs(dy) in (2, 3) and abs(dx) <= 2.51
+
+
+_KEYBOARD_NEIGHBORS_BROAD = {
+    a: frozenset(b for b in _KEYBOARD_POS
+                 if _keyboard_step_broad(a, b))
+    for a in _KEYBOARD_POS
+}
+
+
+def _pattern_run(form: str) -> int:
+    """Longest walk/sequence/numpad run inside ``form``."""
+    best = current = 1
+    for a, b in zip(form, form[1:]):
+        current = (current + 1
+                   if b in _KEYBOARD_NEIGHBORS_BROAD.get(a, ())
+                   else 1)
+        best = max(best, current)
+    digits = sum(ch.isdigit() for ch in form)
+    numpad = (_numpad_match(form)
+              if digits >= 6 and digits * 2 >= len(form) else 0)
+    return max(best, _longest_sequence(form),
+               numpad if numpad >= 6 else 0)
+
+
+def _stream_pattern(stream: str, minimum: int) -> bool:
+    """One interleaved stream is itself a walk/sequence."""
+    run = _pattern_run(stream)
+    # Dominance is tight: at 3/5 coverage alone, chance
+    # streams in short random keys combined into an 18x
+    # false-refusal rate on short16 (47 -> 869 per
+    # 100,000, measured); 4/5 coverage, or a 7+ run at
+    # 3/5, keeps the woven forms and drops the chance ones.
+    return (run >= minimum
+            and (run * 5 >= len(stream) * 4
+                 or (run >= 7 and run * 5 >= len(stream) * 3)))
+
+
+def _interleaved_walk(form: str) -> bool:
+    """Two or three patterned streams interleaved.
+
+    ``q1w2e3r4t5y6u7`` is the qwerty row and the digit
+    sequence woven together; its reverse was caught by
+    the plain walk and it was not, because the stagger
+    makes 1->w a longer step than q->2, and
+    ``q1aw2se3dr4f`` weaves three streams.  Every stream
+    must pattern and dominate itself, so chance streams
+    in a random key do not combine into a refusal.  A
+    split-half variant (two patterns concatenated) was
+    measured and rejected: it tripled the short-key
+    false-refusal rate (short16 47 -> 143 per 100,000
+    with the woven detector, most of it the split scan).
+    """
+    if len(form) < 12:
+        return False
+    for period, minimum in ((2, 6), (3, 4)):
+        streams = [form[index::period] for index in range(period)]
+        if all(_stream_pattern(stream, minimum)
+               for stream in streams):
+            return True
+    return False
+
+
+def _collapsed_interleaved_walk(form: str) -> bool:
+    """A diagonal walk with every letter doubled.
+
+    ``zzaaxxsswwddeeff`` doubles each key of two interleaved
+    diagonal streams (z-x-w-e and a-s-d-f); collapsing the
+    runs spells ``zaxswdef``, whose parity streams are the
+    two walks.  As in ``_doubled_walk`` the doubling must
+    be systematic (at least 2/3 of runs doubled), and both
+    streams must pattern, so chance doubles in a random
+    key are not refused.
+    """
+    runs = _char_runs(form)
+    if len(runs) < 8:
+        return False
+    doubled = sum(1 for _, count in runs if count >= 2)
+    if doubled * 3 < len(runs) * 2:
+        return False
+    collapsed = "".join(ch for ch, _ in runs)
+    return all(_stream_pattern(collapsed[index::2], 4)
+               for index in range(2))
+
+
+def _reversed_weak_word(marker: str, folded_marker: str,
+                        folded_collapsed: str,
+                        reversed_alnum: str, reversed_leet: str,
+                        reversed_collapsed: tuple[str, str],
+                        short: bool = False) -> bool:
+    """A dictionary word spelled backwards.
+
+    ``nimdanimda`` (admin reversed, repeated), ``terces``
+    anchored, ``drowssap`` and leet ``nimd4-nimd4`` are the
+    same public values read right to left; matching the
+    forward word against the reversed key forms is the
+    same test.  Short words (root/user) match reversed
+    only repeated or anchored, as forwards; longer words
+    match as substrings, whose chance occurrence in a
+    random key is negligible at 5+ letters and is counted
+    in the published rate.
+    """
+    if short:
+        return any(form.count(marker) >= 2
+                   or form.startswith(marker)
+                   or form.endswith(marker)
+                   for form in (reversed_alnum, reversed_leet))
+    if marker in reversed_alnum:
+        return True
+    if folded_marker in reversed_leet and (
+            len(marker) >= 6
+            or reversed_leet.count(folded_marker) >= 2
+            or reversed_leet.startswith(folded_marker)
+            or reversed_leet.endswith(folded_marker)):
+        return True
+    return (folded_collapsed != folded_marker
+            and len(folded_collapsed) >= 5
+            and any(folded_collapsed in form
+                    for form in reversed_collapsed))
+
+
+# Keyboard row segments (audit N-06 on 0.10.9):
+# mnbvcxz-lkjhgfdsa-poiuy is three reversed row segments;
+# each segment alone is a walk, but the separators break
+# the plain walk's steps between segments, and partial
+# segments (nbvcxz-lkjhgf-poiuyt) are in no word list.
+_ROW_SEGMENTS = {
+    text[start:end]
+    for row in ("1234567890", "qwertyuiop", "asdfghjkl",
+                "zxcvbnm")
+    for text in (row, row[::-1])
+    for start in range(len(text))
+    for end in range(start + 3, len(text) + 1)
+}
+
+
+def _row_segment_walk(form: str) -> bool:
+    """Row segments, separated or not, dominating the key.
+
+    A contiguous partition of at least 12 characters and
+    at least 4/5 of the key into at least two keyboard
+    row segments (forward or reversed, 3+ keys each; at
+    least three segments when they are short), separators
+    already dropped from ``form``.  Chance partitions of
+    a random key into row substrings are counted in the
+    published false-refusal rate.
+    """
+    if len(form) < 12:
+        return False
+    needed = max(12, (len(form) * 4 + 4) // 5)
+    for start in range(len(form) - 11):
+        if form[start:start + 3] not in _ROW_SEGMENTS:
+            continue
+        stack = [(start, 0)]
+        seen = set()
+        while stack:
+            pos, segments = stack.pop()
+            if (pos, segments) in seen:
+                continue
+            seen.add((pos, segments))
+            covered = pos - start
+            if covered >= needed and segments >= 2:
+                return True
+            for end in range(pos + 3, min(len(form), pos + 10) + 1):
+                if form[pos:end] in _ROW_SEGMENTS:
+                    stack.append((end, min(segments + 1, 3)))
     return False
 
 
@@ -455,7 +758,14 @@ def weak_key_marker(key: bytes) -> str | None:
     the symbol keys: ``qazwsxedcrfv-1234``,
     ``1q2w3e4r5t6y7u8i``, ``asdfghjkl;'-asdfghjkl``), the
     same walk or sequence with its letters systematically
-    doubled (``qqwweerrttyyuuii``, ``aacceeggiikk``), an
+    doubled (``qqwweerrttyyuuii``, ``aacceeggiikk``), a
+    numpad traversal (``7894561230``, ``741852963``), two
+    or three patterned streams interleaved
+    (``q1w2e3r4t5y6u7``, ``0246813579``), a diagonal walk
+    with every letter doubled (``zzaaxxsswwddeeff``), a
+    dictionary word spelled backwards (``nimdanimda``),
+    reversed row segments separated by punctuation
+    (``mnbvcxz-lkjhgfdsa-poiuy``), an
     ascending/descending sequence (``abcdefghij``,
     ``0987654321``) or a doubled-character sequence
     (``aabbccddeeffgghhii``) dominating the key, and
@@ -471,10 +781,12 @@ def weak_key_marker(key: bytes) -> str | None:
     alnum = re.sub(r"[^a-z0-9]+", "", text)
     leet = _leet_form(text)
     collapsed = (_collapse_runs(alnum), _collapse_runs(leet))
-    for marker in _WEAK_KEY_WORDS:
+    reversed_alnum = alnum[::-1]
+    reversed_leet = leet[::-1]
+    reversed_collapsed = (collapsed[0][::-1], collapsed[1][::-1])
+    for marker, folded_marker, folded in _WEAK_KEY_MARKERS:
         if marker in alnum:
             return marker
-        folded_marker = marker.replace("l", "i")
         # Leet matching anywhere only for markers of 6+ letters:
         # folding digits to letters makes short markers
         # (admin/login) collide with random keys far more often.
@@ -487,7 +799,6 @@ def weak_key_marker(key: bytes) -> str | None:
                 or leet.startswith(folded_marker)
                 or leet.endswith(folded_marker)):
             return marker
-        folded = _collapse_runs(folded_marker)
         # Letter-run matching only where the marker itself has a
         # doubled letter to run (password->pasword) and the
         # collapsed form stays 5+ letters; folding every marker
@@ -497,15 +808,34 @@ def weak_key_marker(key: bytes) -> str | None:
         if folded != folded_marker and len(folded) >= 5 and any(
                 folded in form for form in collapsed):
             return marker
+        reversed_hit = _reversed_weak_word(
+            marker, folded_marker, folded, reversed_alnum,
+            reversed_leet, reversed_collapsed)
+        if reversed_hit:
+            return marker
     for marker in _SHORT_WEAK_WORDS:
         if any(form.count(marker) >= 2 or form.startswith(marker)
                or form.endswith(marker) for form in (alnum, leet)):
+            return marker
+        if _reversed_weak_word(marker, marker, marker,
+                               reversed_alnum, reversed_leet,
+                               reversed_collapsed, short=True):
             return marker
     if _x_dominated(alnum):
         return "xxxx"
     if _keyboard_walk(alnum) or _keyboard_walk(_keyboard_form(text)):
         return "keyboard-walk"
     if _doubled_walk(alnum) or _doubled_walk(_keyboard_form(text)):
+        return "keyboard-walk"
+    if _numpad_walk(alnum):
+        return "numpad-walk"
+    if _interleaved_walk(alnum) or _interleaved_walk(
+            _keyboard_form(text)):
+        return "keyboard-walk"
+    if _collapsed_interleaved_walk(alnum) or (
+            _collapsed_interleaved_walk(_keyboard_form(text))):
+        return "keyboard-walk"
+    if _row_segment_walk(alnum):
         return "keyboard-walk"
     if _sequence(alnum):
         return "sequence"

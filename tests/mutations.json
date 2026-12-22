@@ -1535,6 +1535,46 @@
       "mutant": "    if False and _collapsed_sequence(alnum):",
       "original": "    if _collapsed_sequence(alnum):",
       "why_ar": "تعطيل كشف المتتالية المطوية يعيد قبول aacceeggiikk (N-05)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m178-weak-key-numpad-walk-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_numpad_interleaved_diagonal_and_reversed_refused",
+      "mutant": "    if False and _numpad_walk(alnum):",
+      "original": "    if _numpad_walk(alnum):",
+      "why_ar": "تعطيل كشف مشيات لوحة الأرقام يعيد قبول 7894561230 و741852963 و147258369 (هجوم استباقي على 0.10.9)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m179-weak-key-interleaved-walk-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_numpad_interleaved_diagonal_and_reversed_refused",
+      "mutant": "    if False and (_interleaved_walk(alnum) or _interleaved_walk(\n            _keyboard_form(text))):",
+      "original": "    if _interleaved_walk(alnum) or _interleaved_walk(\n            _keyboard_form(text)):",
+      "why_ar": "تعطيل كشف التيارات المتداخلة يعيد قبول q1w2e3r4t5y6u7 (هجوم استباقي على 0.10.9)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m180-weak-key-collapsed-interleaved-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_numpad_interleaved_diagonal_and_reversed_refused",
+      "mutant": "    if False and (_collapsed_interleaved_walk(alnum) or (\n            _collapsed_interleaved_walk(_keyboard_form(text)))):",
+      "original": "    if _collapsed_interleaved_walk(alnum) or (\n            _collapsed_interleaved_walk(_keyboard_form(text))):",
+      "why_ar": "تعطيل كشف القطرية المزدوجة يعيد قبول zzaaxxsswwddeeff (هجوم استباقي على 0.10.9)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m181-weak-key-reversed-word-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_numpad_interleaved_diagonal_and_reversed_refused",
+      "mutant": "        reversed_hit = False",
+      "original": "        reversed_hit = _reversed_weak_word(\n            marker, folded_marker, folded, reversed_alnum,\n            reversed_leet, reversed_collapsed)",
+      "why_ar": "تعطيل مطابقة كلمات القاموس المعكوسة يعيد قبول nimdanimda (هجوم استباقي على 0.10.9)"
+    },
+    {
+      "file": "src/uao/canonical.py",
+      "id": "m182-weak-key-row-segment-walk-disabled",
+      "killer_test": "tests.test_audit_fixes_0104.PlaceholderKeyTests.test_numpad_interleaved_diagonal_and_reversed_refused",
+      "mutant": "    if False and _row_segment_walk(alnum):",
+      "original": "    if _row_segment_walk(alnum):",
+      "why_ar": "تعطيل كشف مقاطع الصفوف المعكوسة المفصولة يعيد قبول nbvcxz-lkjhgf-poiuyt (N-06 على 0.10.9)"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
