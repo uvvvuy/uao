@@ -36,6 +36,23 @@ class Kernel:
         # whose approver is code, not a registered human.  Envelope
         # approvals are verified against enrolled principals either way.
         self.simulated = simulated
+        # H-01 (audit on 0.10.11): classification is a property of
+        # the state file, checked here before any sub-object can
+        # write.  A simulated kernel refuses a non-simulated state
+        # outright (plan-demo on production executed writes under
+        # a simulated owner); a simulated state is pinned as such,
+        # and a legacy non-simulated state with enrolled humans is
+        # pinned non-simulated.  A non-simulated kernel may still
+        # open a simulated state for the T6 migration (legacy
+        # marking, NoOwnerEnrolled until a real human enrolls and
+        # ratchets the pin) -- it gains no simulated shortcut.
+        if store is not None:
+            if simulated:
+                store.assert_simulated_open_allowed()
+                store.pin_state_classification("simulated")
+            elif store.state_classification()[
+                    "classification"] == "non_simulated":
+                store.pin_state_classification("non_simulated")
         self.registry = CapabilityRegistry(store)
         # U2: one identity namespace index, shared by enrollment
         # and actor binding; constructing it over an existing store
@@ -92,6 +109,11 @@ class Kernel:
             single_operator=single_operator, quorum_k=quorum_k,
             founding_admins=founding_admins, os_uid=os_uid,
             os_uid_source=os_uid_source)
+        if trust == "enrolled" and self.store is not None:
+            # H-01 ratchet: founding a real human pins the state
+            # non-simulated forever; simulated profiles refuse it
+            # from here on.
+            self.store.pin_state_classification("non_simulated")
         self.audit.append(
             "principal.enrolled_first_admin", actor=principal_id,
             subject=principal_id,

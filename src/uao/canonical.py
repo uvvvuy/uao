@@ -105,6 +105,17 @@ _WEAK_KEY_WORDS = (
     "jessica", "pepper", "george", "summer",
     "winter", "spring", "autumn", "orange", "purple",
     "banana", "chocolate",
+    # Audit L-01 on 0.10.11: role/company/example values that
+    # passed as keys (administrator2026!!, mustang1969mustang,
+    # Tr0ub4dor&3 repeated, companyname-api-key-2026,
+    # uao-operator-key-0001).  All 7+ letters, so substring
+    # matching refuses a random key containing one only at the
+    # measured per-class rate; a real passphrase of unrelated
+    # words (correcthorsebatterystaple) carries none of them
+    # and still passes -- the denylist names known public
+    # values, it does not ban passphrases.
+    "administrator", "mustang", "troubador", "troubadour",
+    "companyname", "apikey", "operator",
 )
 
 # 4-letter dictionary words: refused only repeated or anchored
@@ -1246,6 +1257,24 @@ def _bounded_marker_match(
     return False
 
 
+def _digit_run_sequence(form: str) -> bool:
+    """Runs of one digit stepping in order: 1111222233334444.
+
+    Audit L-01 on 0.10.11: the cluster accepted that at its old
+    16-byte floor.  All-digit form, at least four runs of length
+    >= 2, run values stepping consistently by 1 (9->0 wrap
+    allowed).  A random digit key essentially never spells this.
+    """
+    if len(form) < 12 or not form.isdigit():
+        return False
+    runs = _char_runs(form)
+    if len(runs) < 4 or any(length < 2 for _ch, length in runs):
+        return False
+    values = [int(ch) for ch, _length in runs]
+    steps = {(b - a) % 10 for a, b in zip(values, values[1:])}
+    return steps in ({1}, {9})
+
+
 def weak_key_marker(key: bytes) -> str | None:
     """Name of the weak/placeholder word in ``key``, else None.
 
@@ -1442,6 +1471,8 @@ def weak_key_marker(key: bytes) -> str | None:
         return "sequence"
     if _doubled_sequence(alnum):
         return "doubled-sequence"
+    if _digit_run_sequence(alnum):
+        return "sequence"
     if _repeated_unit(alnum) or _repeated_unit(leet):
         return "repeated-unit"
     if _counter_unit(alnum):

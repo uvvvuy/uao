@@ -126,9 +126,13 @@ def _nonce_owner_prefix(identity_id: str) -> str:
 KNOWN_ROLES = frozenset(
     {"viewer", "operator", "approver", "admin", "human", "company"}
 )
-# Loopback keeps a 12-byte floor for local compatibility; any
-# non-loopback (TLS) exposure requires 32+ byte identity keys.
-MIN_IDENTITY_KEY_BYTES = 12
+# Audit L-01 on 0.10.11: the loopback floor rises 12 -> 24 bytes
+# (a 12-byte human-chosen key is guessable however it is spelled);
+# any non-loopback (TLS) exposure requires 32+ byte identity keys.
+# Declared break: existing service identities with 12-23 byte keys
+# must rotate to a generated 24+ byte key; there is no grandfather
+# path, because the short key is the weakness.
+MIN_IDENTITY_KEY_BYTES = 24
 NON_LOOPBACK_MIN_KEY_BYTES = 32
 # F-03 + audit LOW on 0.10.4: public sample/placeholder values
 # shipped in the repo are known to everyone; copying them must
@@ -531,9 +535,10 @@ def sign_request(
 
     The v2 message binds the query string, content type, and audience
     (host) so a captured signature cannot be replayed against a
-    different query, media type, or service.  Legacy v1 signatures
-    are only accepted by ``authenticate`` when there is no query, no
-    audience header, and the content type is the expected JSON type.
+    different query, media type, or service.  Audit L-02 on
+    0.10.11: legacy v1 signatures are no longer accepted at all and
+    ``audience`` is mandatory in ``authenticate`` -- a signature
+    without a bound audience is a cross-service replay token.
     """
     body_digest = hashlib.sha256(body).hexdigest()
     message = (
@@ -543,20 +548,17 @@ def sign_request(
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
-def _sign_request_v1(
-    key: bytes, *, method: str, path: str, timestamp: str, nonce: str,
-    body: bytes,
-) -> str:
-    body_digest = hashlib.sha256(body).hexdigest()
-    message = f"{method}\n{path}\n{timestamp}\n{nonce}\n{body_digest}".encode("utf-8")
-    return hmac.new(key, message, hashlib.sha256).hexdigest()
-
 
 def signed_headers(
     identity_id: str, key: bytes, *, method: str, path: str,
-    body: bytes = b"", query: str = "", audience: str = "",
+    audience: str,
+    body: bytes = b"", query: str = "",
     content_type: str = "application/json",
 ) -> dict[str, str]:
+    if not audience or not audience.strip():
+        raise ValidationError(
+            "audience is required: sign for the exact host:port "
+            "of the service (audit L-02)")
     timestamp = str(int(time.time()))
     nonce = uuid.uuid4().hex
     headers = {
@@ -570,8 +572,7 @@ def signed_headers(
         ),
         "Content-Type": content_type,
     }
-    if audience:
-        headers["X-UAO-Audience"] = audience
+    headers["X-UAO-Audience"] = audience
     return headers
 
 
@@ -804,7 +805,11 @@ class UaoService:
         ):
             raise _ApiError(401, "missing or unknown identity",
                             "هوية مفقودة أو غير معروفة؛ وقّع الطلب بمفتاحك المحلي")
-        if audience and host and audience.lower() != host.lower():
+        if not audience:
+            raise _ApiError(
+                401, "audience required",
+                "التوقيع بلا audience مرفوض؛ وقّع لمضيف هذه الخدمة تحديدًا")
+        if host and audience.lower() != host.lower():
             raise _ApiError(401, "audience mismatch", "التوقيع لخدمة أخرى")
         if method.upper() == "POST" and body and content_type != "application/json":
             raise _ApiError(415, "content type must be application/json",
@@ -824,16 +829,6 @@ class UaoService:
             content_type=content_type, audience=audience,
         )
         valid = hmac.compare_digest(expected_v2, signature.lower())
-        if not valid and not query and not audience and content_type in {
-            "", "application/json",
-        }:
-            # Legacy v1: only where query/audience/content-type cannot
-            # be tampered with (no query, no audience, JSON or absent).
-            expected_v1 = _sign_request_v1(
-                identity.key, method=method, path=path,
-                timestamp=timestamp, nonce=nonce, body=body,
-            )
-            valid = hmac.compare_digest(expected_v1, signature.lower())
         if not valid:
             raise _ApiError(401, "bad signature", "توقيع غير صحيح")
         with self._lock:

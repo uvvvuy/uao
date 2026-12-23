@@ -180,8 +180,8 @@ class ClusterScopeAndSplitBrainTests(unittest.TestCase):
     def coordinator(self, tmp, **kwargs):
         return ClusterCoordinator(
             Path(tmp) / "cluster.db",
-            node_keys={"node-1": b"node-one-key-123456", "node-2": b"node-two-key-123456"},
-            operator_key=b"operator-key-1234567",
+            node_keys={"node-1": b"N1xK9Qw8Er7Ty6Ui5Op4As3DfG", "node-2": b"N2xK9Qw8Er7Ty6Ui5Op4As3DfG"},
+            operator_key=b"Zx9Qw8Er7Ty6Ui5Op4As3DfGhJ",
             heartbeat_ttl_seconds=0.2, lease_seconds=30, **kwargs,
         )
 
@@ -195,12 +195,12 @@ class ClusterScopeAndSplitBrainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValidationError):
                 ClusterCoordinator(
-                    Path(tmp) / "x.db", node_keys={"operator": b"node-key-123456789"},
-                    operator_key=b"operator-key-1234567")
+                    Path(tmp) / "x.db", node_keys={"operator": b"N0xK9Qw8Er7Ty6Ui5Op4As3DfG"},
+                    operator_key=b"Zx9Qw8Er7Ty6Ui5Op4As3DfGhJ")
             with self.assertRaises(ValidationError):
                 ClusterCoordinator(
-                    Path(tmp) / "y.db", node_keys={"node-1": b"same-key-123456789"},
-                    operator_key=b"same-key-123456789")
+                    Path(tmp) / "y.db", node_keys={"node-1": b"Sm9Qw8Er7Ty6Ui5Op4As3DfGhJ"},
+                    operator_key=b"Sm9Qw8Er7Ty6Ui5Op4As3DfGhJ")
 
     def test_heartbeat_loss_does_not_reap_or_reassign_before_lease_expiry(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -296,7 +296,7 @@ class ClusterScopeAndSplitBrainTests(unittest.TestCase):
         try:
             client = ClusterClient(
                 f"http://127.0.0.1:{server.server_address[1]}",
-                "operator", b"operator-key-1234567")
+                "operator", b"Zx9Qw8Er7Ty6Ui5Op4As3DfGhJ")
             with self.assertRaises(ClusterError):
                 client.call("/cluster/status", {})
         finally:

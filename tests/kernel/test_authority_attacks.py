@@ -88,34 +88,6 @@ class AuthorityFixture:
             arguments={"goal": "reconcile seed"}, key="seed-1")
         assert seed["status"] == "succeeded", seed
         self.seed_attempt = seed
-        # Unknown-outcome case: rewind the recorded attempt to
-        # running with the kernel key the test owns (declared,
-        # as in F7), restart, and let kernel recovery open the
-        # reconciliation case instead of re-dispatching.
-        self.stack.close()
-        self.stack = ExitStack()
-        from uao.storage import SQLiteStore
-        with SQLiteStore(
-                self.state,
-                kernel_key_file=self.h.kernel_key_file) as store:
-            scoped, attempt = next(
-                (key, item) for key, item in store.load_attempts()
-                if item.id == seed["attempt_id"])
-            attempt.status = "running"
-            store.save_attempt(attempt, scoped)
-        client = self.stack.enter_context(self.h.universal_kernel())
-        self.client = client
-        client.status()
-        db = sqlite3.connect(self.state)
-        try:
-            row = db.execute(
-                "SELECT id FROM reconciliation_cases "
-                "WHERE attempt_id=? AND status='open'",
-                (seed["attempt_id"],)).fetchone()
-        finally:
-            db.close()
-        assert row, "no unknown_outcome case opened"
-        self.case_id = row[0]
         # Unbound direct-human-envelope session (free execute).
         self.session = self.r5.open_session(
             client, context_id="ctx-auth",
@@ -216,6 +188,43 @@ class AuthorityFixture:
             "approval_request", request)["approval"]
         # Binding used by actor_binding_revoke named checks.
         self.h.bind_actor(client, actor_id="agent-revoke", kind="agent")
+        # Unknown-outcome case: rewind the recorded attempt to
+        # running with the kernel key the test owns (declared,
+        # as in F7), restart, and let kernel recovery open the
+        # reconciliation case instead of re-dispatching.
+        self.stack.close()
+        self.stack = ExitStack()
+        from uao.storage import SQLiteStore
+        with SQLiteStore(
+                self.state,
+                kernel_key_file=self.h.kernel_key_file) as store:
+            scoped, attempt = next(
+                (key, item) for key, item in store.load_attempts()
+                if item.id == seed["attempt_id"])
+            attempt.status = "running"
+            store.save_attempt(attempt, scoped)
+        client = self.stack.enter_context(self.h.universal_kernel())
+        # (moved to end of setup: M-03 blocks resource+operation)
+        self.client = client
+        client.status()
+        db = sqlite3.connect(self.state)
+        try:
+            row = db.execute(
+                "SELECT id FROM reconciliation_cases "
+                "WHERE attempt_id=? AND status='open'",
+                (seed["attempt_id"],)).fetchone()
+        finally:
+            db.close()
+        assert row, "no unknown_outcome case opened"
+        self.case_id = row[0]
+        # Sessions do not survive the restart: reopen both.
+        self.session = self.r5.open_session(
+            client, context_id="ctx-auth",
+            grant_id=self.grants["agent-a"])
+        self.plan_session = self.r5.open_session(
+            client, context_id="ctx-plan-auth",
+            grant_id=self.plan_grant,
+            plan_approval_id=self.approval_id)
 
     def close(self):
         self.stack.close()

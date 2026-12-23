@@ -50,7 +50,8 @@ def call(port, method, path, identity=None, payload=None, headers=None,
     hdrs = dict(headers or {})
     if identity:
         hdrs.update(signed_headers(
-            identity, key_for(identity), method=method, path=path, body=body
+            identity, key_for(identity), method=method, path=path,
+            body=body, audience=f"127.0.0.1:{port}"
         ))
     if tls_context is not None:
         conn = http.client.HTTPSConnection(
@@ -704,7 +705,7 @@ class ConfigValidationTest(unittest.TestCase):
         os.chmod(key, 0o600)
         tls = {"tls_certfile": str(cert), "tls_keyfile": str(key)}
         short = {"operator-1": ApiIdentity(
-            "operator-1", b"operator-key-123", frozenset({"operator"}))}
+            "operator-1", b"Xk9Qw8Er7Ty6Ui5Op4As3DfGh", frozenset({"operator"}))}
         with self.assertRaises(ValidationError):
             base_config(self.root, short, host="0.0.0.0", **tls)
         strong = self.config(host="0.0.0.0", **tls)  # fixture key > 32 bytes
@@ -742,8 +743,8 @@ class ConfigValidationTest(unittest.TestCase):
         os.chmod(key, 0o600)
         env = {
             "UAO_API_IDENTITIES":
-                "operator-1:operator-fixture-key-Zx9Qw8Er7Ty6Ui5:operator,"
-                "approver-1:approver-fixture-key-Zx9Qw8Er7Ty6Ui5:approver",
+                "operator-1:Xk9Qw8Er7Ty6Ui5Op4As3DfGhJkLz9Qw:operator,"
+                "approver-1:Ap6Ui5Op4As3DfGhJkLzXcVbNqW9Er7T:approver",
             "UAO_TLS_CERT": str(cert),
             "UAO_TLS_KEY": str(key),
             "UAO_CORS_ORIGINS": "https://app.example, https://ops.example",
@@ -764,7 +765,7 @@ class ConfigValidationTest(unittest.TestCase):
     def test_config_from_env_refuses_unsafe(self):
         base = {
             "UAO_API_IDENTITIES":
-                "operator-1:operator-fixture-key-Zx9Qw8Er7Ty6Ui5:operator",
+                "operator-1:Xk9Qw8Er7Ty6Ui5Op4As3DfGhJk:operator",
             "UAO_STATE": str(self.root / "state.db"),
         }
         cases = [
@@ -773,7 +774,7 @@ class ConfigValidationTest(unittest.TestCase):
             {**base, "UAO_TLS_CERT": "/tmp/only-cert.pem"},     # unpaired
             {**base, "UAO_API_IDENTITIES": "op-1:short:operator"},
             {**base, "UAO_API_IDENTITIES":
-                "op-1:operator-fixture-key-Zx9Qw8Er7Ty6Ui5:root"},
+                "op-1:Xk9Qw8Er7Ty6Ui5Op4As3DfGhJk:root"},
             {**base, "UAO_RATE_PER_MINUTE": "999999"},
             {**base, "UAO_PORT": "not-a-port"},
         ]

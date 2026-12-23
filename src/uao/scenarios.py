@@ -38,7 +38,7 @@ from .models import Identity, SideEffect
 from .orchestrator import Orchestrator, Plan, PlanTask
 from .registry import CapabilityRegistry
 from .security import ApprovalStore, AuditLog, DelegationAuthority
-from .storage import SQLiteStore
+from .storage import SQLiteStore, assert_simulated_state_path
 
 
 @dataclass
@@ -139,6 +139,9 @@ def build_universal_system(
     if mode not in {"service", "reference_scenario"}:
         raise ValueError(f"unknown universal system mode: {mode!r}")
     simulated = mode == "reference_scenario"
+    if simulated and store is None and state_path is not None:
+        # H-01: refuse before a writable open writes anything.
+        assert_simulated_state_path(state_path)
     if store is None and state_path is not None:
         # T7: service-mode stores take the kernel key from the
         # operator-supplied file / UAO_KERNEL_KEY_FILE, outside the
@@ -466,6 +469,10 @@ def run_acceptance(state_path: str | Path | None = None) -> dict[str, Any]:
         result = _run_acceptance_in_process(state_path)
         result["kernel_mode"] = "in_process (dev)"
         return result
+    if state_path is not None:
+        # H-01: plan-demo is simulated; refuse a non-simulated
+        # state before launching a kernel against it.
+        assert_simulated_state_path(state_path)
     import tempfile
     from .kernel.client import connect_or_launch_kernel
     from .orchestrator import client_orchestrator

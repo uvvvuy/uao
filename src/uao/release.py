@@ -144,6 +144,16 @@ def _gate_ok(report: Any, *, test_count: Any = None,
         if check.get("status") == "warn" and \
                 check.get("name") == "sod_independence":
             continue
+        # M-05 (0.10.12): vacuous checks on the labelled simulated
+        # acceptance state are not_applicable, never pass; the
+        # release stage accepts exactly those named checks in
+        # that state (human_path_proven=false is declared), and
+        # no other check may be not_applicable.
+        if check.get("status") == "not_applicable" and \
+                check.get("name") in {
+                    "simulated_contamination", "wrapper_peercred",
+                    "human_key_algs"}:
+            continue
         if check.get("status") != "pass":
             return False
     names = {check.get("name") for check in checks}
@@ -247,6 +257,57 @@ def _version() -> str:
     from . import __version__
 
     return __version__
+
+
+def tree_fingerprint(root: Path = PROJECT_ROOT) -> dict[str, Any]:
+    """L-09: fingerprint of the tree this report describes.
+
+    Hashes every file in the tree (the tracked set once pushed)
+    except release.json itself and the generated block of
+    STATUS.md, which is derived from release.json -- including
+    either would make the fingerprint self-referential and flip
+    on generation.  Ephemeral artefacts (.git, __pycache__, state
+    databases and their sidecars) are excluded by name.  The same
+    algorithm in scripts/check-status-truth.py verifies it, so a
+    release.json from another tree fails the check instead of
+    silently describing this one.
+    """
+    import hashlib
+    import re as _re
+
+    excluded_dirs = {".git", "__pycache__", ".pytest_cache"}
+    excluded_suffixes = (".pyc", ".db", ".db-wal", ".db-shm",
+                         ".db-journal", ".db.lock")
+    entries: list[tuple[str, str]] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(root)
+        if any(part in excluded_dirs for part in rel.parts):
+            continue
+        if rel.as_posix() == "release.json":
+            continue
+        if path.name.endswith(excluded_suffixes):
+            continue
+        data = path.read_bytes()
+        if rel.as_posix() == "STATUS.md":
+            text = data.decode("utf-8", "replace")
+            text = _re.sub(
+                r"<!-- GENERATED:BEGIN -->.*?<!-- GENERATED:END -->",
+                "<!-- GENERATED -->", text, flags=_re.DOTALL)
+            data = text.encode("utf-8")
+        entries.append(
+            (rel.as_posix(), hashlib.sha256(data).hexdigest()))
+    hasher = hashlib.sha256()
+    for rel, file_hash in entries:
+        hasher.update(f"{rel}\0{file_hash}\n".encode("utf-8"))
+    return {
+        "algorithm": "sha256 over sorted (path, sha256(file)) "
+                     "excluding release.json and the STATUS.md "
+                     "generated block",
+        "files": len(entries),
+        "sha256": "sha256:" + hasher.hexdigest(),
+    }
 
 
 def run_release_check(
@@ -417,8 +478,21 @@ def run_release_check(
             "فحص إصدار محلي على مضيف واحد: اختبارات وتقييم وحجم وفوضى وعنقود "
             "وبوابة. ليس إنتاجًا موزعًا ولا يغلق S0-013 ولا بوابات "
             "الإنتاج؛ المزود الحقيقي وKMS/HSM وIdP وعزل الحاويات "
-            "والتوزيع عبر أجهزة ما تزال خارج هذا الإصدار."
+            "والتوزيع عبر أجهزة ما تزال خارج هذا الإصدار. "
+            "بوابة هذا الفحص تعمل على حالة قبول محاكاة موسومة "
+            "(gate_state_classification=simulated) ولا تثبت مسار "
+            "الموافقات البشرية الحقيقي (human_path_proven=false)؛ "
+            "ذلك يثبته gate-report على حالة غير محاكاة ببشر "
+            "Ed25519 في التثبيت نفسه."
         ),
+        # M-05: declared, not implied -- the gate state here is
+        # simulated with zero effective humans, so trust_model
+        # above is the computed yellow value for that state, and
+        # no human approval path is proven by this check.
+        "gate_state_classification": gate_state.get(
+            "state_classification"),
+        "human_path_proven": False,
+        "tree_fingerprint": tree_fingerprint(),
         "stages": stages,
     }
 
@@ -469,11 +543,22 @@ def _hardening_gates() -> dict[str, Any]:
     mutations_survived = None
     mutation_survivors: list[str] = []
     # Q7 permanent rule: at least 23 mutations, and every security
-    # raise site is accounted for.  A new PolicyDenied/ApprovalError/
-    # IdentityError/StorageError raise above the recorded baseline
-    # fails release-check until a mutation guards the new check (and
-    # the baseline is raised in the same change) or a justified
-    # exception {file, max_raises, reason_ar} is recorded.
+    # raise site is accounted for.  A new security raise above the
+    # recorded baseline fails release-check until a mutation guards
+    # the new check (and the baseline is raised in the same change)
+    # or a justified exception {file, max_raises, reason_ar} is
+    # recorded.  M-04 (audit on 0.10.11): the counted types now
+    # include SecretError/AuthorizationError/IsolationError/
+    # SignatureError -- the vault MAC check raised SecretError,
+    # which the old four-type count never saw, so it had neither
+    # a guarding test nor a mutation while the docs claimed every
+    # new security check was refused without one.  The baseline is
+    # exact: a stale (too-high) baseline also fails, so it cannot
+    # silently absorb a future unguarded raise.  Scope limit,
+    # declared: this counts raise sites of the named types in
+    # src/uao; it does not prove every security check has a
+    # mutation, only that a new named-type raise cannot land
+    # unaccounted.
     try:
         mutation_data = json.loads(
             (PROJECT_ROOT / "tests" / "mutations.json").read_text(
@@ -493,7 +578,8 @@ def _hardening_gates() -> dict[str, Any]:
 
         raise_re = _re.compile(
             r"raise (?:PolicyDenied|ApprovalError|IdentityError|"
-            r"StorageError)\b")
+            r"StorageError|SecretError|AuthorizationError|"
+            r"IsolationError|SignatureError)\b")
         for path in sorted((PROJECT_ROOT / "src" / "uao").rglob("*.py")):
             rel = str(path.relative_to(PROJECT_ROOT))
             count = len(raise_re.findall(path.read_text(encoding="utf-8")))
@@ -508,6 +594,12 @@ def _hardening_gates() -> dict[str, Any]:
                     f"baseline {allowed}; add a guarding mutation in "
                     "tests/mutations.json (and raise the baseline in "
                     "the same change) or a justified exception")
+            elif count < baseline.get(rel, 0) and exception is None:
+                problems.append(
+                    f"stale security-raise baseline in {rel}: "
+                    f"{count} < baseline {baseline.get(rel, 0)}; "
+                    "lower the baseline in tests/mutations.json so "
+                    "it cannot absorb a future unguarded raise")
     except Exception as exc:
         problems.append(f"mutations.json unreadable: {type(exc).__name__}")
     gate = PROJECT_ROOT / "scripts" / "mutation-gate.py"

@@ -156,9 +156,9 @@
       "file": "src/uao/gateway.py",
       "id": "fingerprint-block-off",
       "killer_test": "tests.test_mutation_killers.Q7MutationKillerTests.test_fingerprint_block_stops_key_rotation",
-      "mutant": "            if False:",
-      "original": "            if other.status == \"unknown_outcome\" and getattr(other, \"action_fingerprint\", \"\") == fingerprint:",
-      "why_ar": "حذف حظر بصمة الفعل يسمح بتجاوز نتيجة مجهولة مفتوحة بتدوير المفتاح"
+      "mutant": "            if False and other.status == \"unknown_outcome\" and \\",
+      "original": "            if other.status == \"unknown_outcome\" and \\",
+      "why_ar": "حذف حظر المورد+العملية يسمح بتجاوز نتيجة مجهولة مفتوحة بتدوير المفتاح أو تعديل الوسائط"
     },
     {
       "file": "src/uao/gateway.py",
@@ -1623,29 +1623,135 @@
       "mutant": "            if marker in alnum or _bounded_marker_match(",
       "original": "            if short_present and _bounded_marker_match(",
       "why_ar": "تعطيل حد الكلمة للكلمات القصيرة يعيد رفض dragonfly-2026-marmalade المشروعة بسبب dragon (N-07)"
+    },
+    {
+      "id": "m189-h01-simulated-refusal-disabled",
+      "file": "src/uao/storage.py",
+      "original": "        if info[\"classification\"] == \"non_simulated\":",
+      "mutant": "        if False and info[\"classification\"] == \"non_simulated\":",
+      "killer_test": "tests.test_audit_fixes_01012.H01SimulatedOnProductionTests.test_plan_demo_refuses_production_state_no_events_written",
+      "why_ar": "تعطيل رفض الوضع المحاكى على حالة غير محاكاة يعيد H-01: plan-demo ينفذ على إنتاج"
+    },
+    {
+      "id": "m190-nat64-prefix-check-disabled",
+      "file": "src/uao/isolation.py",
+      "original": "    if isinstance(ip, ipaddress.IPv6Address) and any(",
+      "mutant": "    if False and isinstance(ip, ipaddress.IPv6Address) and any(",
+      "killer_test": "tests.test_audit_fixes_01012.M01Nat64SsrfTests.test_nat64_and_embedded_forms_refused",
+      "why_ar": "تعطيل رفض بادئات NAT64 يعيد تجاوز SSRF إلى loopback/metadata (M-01)"
+    },
+    {
+      "id": "m191-sod-allowlist-fail-open",
+      "file": "src/uao/ops.py",
+      "original": "    else:\n        checks.append({\n            \"name\": \"sod_independence\", \"status\": \"fail\",",
+      "mutant": "    else:\n        checks.append({\n            \"name\": \"sod_independence\", \"status\": \"pass\",",
+      "killer_test": "tests.test_audit_fixes_01012.M02SodAllowlistTests.test_allowlist_fail_closed",
+      "why_ar": "جعل الدرجة غير المعروفة pass يعيد fail-open في sod_independence (M-02)"
+    },
+    {
+      "id": "m192-unknown-outcome-fingerprint-only",
+      "file": "src/uao/gateway.py",
+      "original": "                    other.resource == resource:",
+      "mutant": "                    other.resource == resource and other.action_fingerprint == fingerprint:",
+      "killer_test": "tests.test_audit_fixes_01012.M03UnknownOutcomeResourceTests.test_argument_edit_blocked_until_reconciliation",
+      "why_ar": "حصر حجب النتيجة المجهولة بالبصمة الحرفية يعيد تنفيذ hi/HI المعدّلة (M-03)"
+    },
+    {
+      "id": "m193-vault-mac-check-disabled",
+      "file": "src/uao/vault.py",
+      "original": "    if not hmac.compare_digest(expected, tag):",
+      "mutant": "    if False:",
+      "killer_test": "tests.test_audit_fixes_01012.M04VaultMacTests.test_tampered_ciphertext_fails_mac_specifically",
+      "why_ar": "حذف فحص MAC الخزنة يقبل نصًا معبثًا بصمت (M-04)"
+    },
+    {
+      "id": "m194-vacuous-human-key-algs-pass",
+      "file": "src/uao/ops.py",
+      "original": "    elif total_humans == 0:",
+      "mutant": "    elif False and total_humans == 0:",
+      "killer_test": "tests.test_audit_fixes_01012.M05VacuousGateTests.test_zero_counts_are_not_applicable_not_pass",
+      "why_ar": "إلغاء not_applicable عند صفر بشر يعيد الأخضر على فراغ (M-05)"
+    },
+    {
+      "id": "m195-weak-role-words-removed",
+      "file": "src/uao/canonical.py",
+      "original": "    \"administrator\", \"mustang\", \"troubador\", \"troubadour\",",
+      "mutant": "    \"administratorx\", \"mustangx\", \"troubadorx\", \"troubadourx\",",
+      "killer_test": "tests.test_audit_fixes_01012.L01WeakKeyTests.test_auditor_values_refused_passphrase_passes",
+      "why_ar": "حذف كلمات administrator/mustang/troubador من الفحص المشترك يعيد قبولها مفاتيح (L-01)"
+    },
+    {
+      "id": "m196-service-audience-optional",
+      "file": "src/uao/service.py",
+      "original": "        if not audience:",
+      "mutant": "        if False and not audience:",
+      "killer_test": "tests.test_audit_fixes_01012.L02ServiceSignatureTests.test_v1_and_missing_audience_refused",
+      "why_ar": "جعل audience اختياريًا يعيد قبول توقيع بلا ربط بخدمة (L-02)"
+    },
+    {
+      "id": "m197-table-mac-verify-skipped",
+      "file": "src/uao/storage.py",
+      "original": "                       \"capability_claims\", \"credential_refs\",\n                       \"capability_health\", \"signed_nonces\",",
+      "mutant": "                       \"capability_claims\",\n                       \"capability_health\", \"signed_nonces\",",
+      "killer_test": "tests.test_audit_fixes_01012.L05TableMacTests.test_tamper_and_insert_detected",
+      "why_ar": "إخراج credential_refs من تحقق MAC يعيد إدراج صف مزور بصحة خضراء (L-05)"
+    },
+    {
+      "id": "m198-signed-nonces-anchor-disabled",
+      "file": "src/uao/storage.py",
+      "original": "        if (anchor.get(\"count\") != len(ids)",
+      "mutant": "        if False and (anchor.get(\"count\") != len(ids)",
+      "killer_test": "tests.test_audit_fixes_01012.L05TableMacTests.test_signed_nonces_deletion_detected_by_anchor",
+      "why_ar": "تعطيل مرساة عدّ signed_nonces يعيد حذف الـnonces بلا كشف عند الفتح (L-05)"
+    },
+    {
+      "id": "m199-contamination-gate-disabled",
+      "file": "src/uao/ops.py",
+      "original": "    elif state.get(\"simulated_contamination\"):",
+      "mutant": "    elif False and state.get(\"simulated_contamination\"):",
+      "killer_test": "tests.test_audit_fixes_01012.H01SimulatedOnProductionTests.test_contaminated_state_red_alert_and_gate_fail",
+      "why_ar": "تعطيل فشل البوابة عند تلوث المحاكاة يعيد إخفاء H-01 عن gate-report"
+    },
+    {
+      "id": "m200-service-min-key-lowered",
+      "file": "src/uao/service.py",
+      "original": "MIN_IDENTITY_KEY_BYTES = 24",
+      "mutant": "MIN_IDENTITY_KEY_BYTES = 12",
+      "killer_test": "tests.test_audit_fixes_01012.L01WeakKeyTests.test_minimum_lengths_raised",
+      "why_ar": "خفض حد مفاتيح الخدمة إلى 12 يعيد قبول مفاتيح قصيرة قابلة للتخمين (L-01)"
+    },
+    {
+      "id": "m201-release-gate-any-not-applicable",
+      "file": "src/uao/release.py",
+      "original": "                check.get(\"name\") in {\n                    \"simulated_contamination\", \"wrapper_peercred\",\n                    \"human_key_algs\"}:",
+      "mutant": "                check.get(\"name\") not in set():",
+      "killer_test": "tests.test_audit_fixes_01012.M05VacuousGateTests.test_release_gate_accepts_only_named_not_applicable",
+      "why_ar": "قبول not_applicable لأي بند يعيد اخضرار بوابة الإصدار على فراغ (M-05)"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
   "schema_version": 1,
   "security_raise_baseline": {
     "src/uao/connectors.py": 4,
+    "src/uao/ed25519_verify.py": 21,
     "src/uao/gateway.py": 17,
     "src/uao/human_signer.py": 3,
+    "src/uao/isolation.py": 66,
     "src/uao/kernel/actor_bindings.py": 27,
-    "src/uao/kernel/bootstrap.py": 18,
+    "src/uao/kernel/bootstrap.py": 17,
     "src/uao/kernel/client.py": 18,
     "src/uao/kernel/contexts.py": 5,
     "src/uao/kernel/core.py": 12,
     "src/uao/kernel/identities.py": 5,
     "src/uao/kernel/principals.py": 69,
     "src/uao/kernel/server.py": 12,
-    "src/uao/kernel_host.py": 12,
+    "src/uao/kernel_host.py": 135,
     "src/uao/ops.py": 11,
     "src/uao/orchestrator.py": 2,
-    "src/uao/security.py": 24,
-    "src/uao/storage.py": 92,
-    "src/uao/vault.py": 21
+    "src/uao/security.py": 37,
+    "src/uao/storage.py": 99,
+    "src/uao/vault.py": 55
   },
   "security_raise_exceptions": [],
-  "security_raise_rule_ar": "قاعدة دائمة (Q7): كل رفع PolicyDenied/ApprovalError/IdentityError/StorageError في src/uao محسوب في security_raise_baseline؛ أي زيادة عن خط الأساس تُفشل release-check حتى تُضاف طفرة تحرس الفحص الجديد ويُرفع خط الأساس في التغيير نفسه، أو يُضاف استثناء صريح في security_raise_exceptions بصيغة {file, max_raises, reason_ar} مبرر ومراجَع. لا استثناءات حاليًا."
+  "security_raise_rule_ar": "أي موقع رفع جديد من الأنواع المعدودة (PolicyDenied/ApprovalError/IdentityError/StorageError/SecretError/AuthorizationError/IsolationError/SignatureError) فوق خط الأساس الدقيق لكل ملف يفشل release-check حتى تُضاف طفرة تحرسه ويُرفع خط الأساس في التغيير نفسه، أو استثناء مبرر في security_raise_exceptions؛ خط أساس قديم أعلى من العدد الفعلي يفشل أيضًا. حدّ صريح: يعدّ مواقع الرفع من الأنواع المسماة فقط ولا يثبت أن كل فحص أمني له طفرة."
 }

@@ -144,6 +144,40 @@ def _field(block: str, label: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+def tree_fingerprint(root: Path) -> dict:
+    """Same algorithm as uao.release.tree_fingerprint (L-09)."""
+    import hashlib
+
+    excluded_dirs = {".git", "__pycache__", ".pytest_cache"}
+    excluded_suffixes = (".pyc", ".db", ".db-wal", ".db-shm",
+                         ".db-journal", ".db.lock")
+    entries = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(root)
+        if any(part in excluded_dirs for part in rel.parts):
+            continue
+        if rel.as_posix() == "release.json":
+            continue
+        if path.name.endswith(excluded_suffixes):
+            continue
+        data = path.read_bytes()
+        if rel.as_posix() == "STATUS.md":
+            text = data.decode("utf-8", "replace")
+            text = re.sub(
+                r"<!-- GENERATED:BEGIN -->.*?<!-- GENERATED:END -->",
+                "<!-- GENERATED -->", text, flags=re.DOTALL)
+            data = text.encode("utf-8")
+        entries.append(
+            (rel.as_posix(), hashlib.sha256(data).hexdigest()))
+    hasher = hashlib.sha256()
+    for rel, file_hash in entries:
+        hasher.update(f"{rel}\0{file_hash}\n".encode("utf-8"))
+    return {"files": len(entries),
+            "sha256": "sha256:" + hasher.hexdigest()}
+
+
 def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
     problems: list[str] = []
     if not status_path.is_file():
@@ -265,6 +299,32 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
                 "STATUS hmac_only_purposes "
                 f"{status_hmac!r} != release.json "
                 f"{expected_hmac!r}")
+    # L-09: release.json must carry the fingerprint of this tree.
+    fingerprint = report.get("tree_fingerprint")
+    if not isinstance(fingerprint, dict) or not fingerprint.get("sha256"):
+        problems.append(
+            "release.json has no tree_fingerprint; rerun release-check")
+    else:
+        actual = tree_fingerprint(root)
+        if fingerprint.get("sha256") != actual["sha256"] or \
+                fingerprint.get("files") != actual["files"]:
+            problems.append(
+                "release.json tree_fingerprint "
+                f"{fingerprint.get('sha256')} ({fingerprint.get('files')} "
+                f"files) != this tree {actual['sha256']} "
+                f"({actual['files']} files); the report describes "
+                "another tree, rerun release-check")
+        status_fingerprint = _field(block, "tree_fingerprint") or ""
+        if not status_fingerprint.startswith(
+                str(fingerprint.get("sha256"))):
+            problems.append(
+                "STATUS tree_fingerprint "
+                f"{status_fingerprint!r} != release.json "
+                f"{fingerprint.get('sha256')!r}")
+    for field_name in ("gate_state_classification", "human_path_proven"):
+        if report.get(field_name) is None:
+            problems.append(
+                f"release.json has no {field_name}; rerun release-check")
     wrappers = report.get("wrappers_without_peercred")
     if wrappers is None:
         problems.append("release.json has no wrappers_without_peercred; "

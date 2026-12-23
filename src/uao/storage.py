@@ -88,7 +88,8 @@ CREATE TABLE IF NOT EXISTS metadata (
 );
 CREATE TABLE IF NOT EXISTS providers (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS components (
     id TEXT NOT NULL,
@@ -100,19 +101,23 @@ CREATE TABLE IF NOT EXISTS components (
 );
 CREATE TABLE IF NOT EXISTS deployments (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS endpoints (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS capability_claims (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS credential_refs (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS grants (
     id TEXT PRIMARY KEY,
@@ -215,19 +220,23 @@ CREATE TABLE IF NOT EXISTS human_tasks (
 );
 CREATE TABLE IF NOT EXISTS capability_health (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS signed_nonces (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS webhook_events (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS ops_events (
     id TEXT PRIMARY KEY,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    mac TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS authority_artifacts (
     id TEXT PRIMARY KEY,
@@ -283,7 +292,20 @@ _MAC_RECORD_TABLES = frozenset({
     # Round 5: plan approval documents and the attempt_proves
     # index are kernel evidence; MAC-signed like task state.
     "plan_approvals", "attempt_proves",
-    "plan_approval_revocations"})
+    "plan_approval_revocations",
+    # Audit L-05 on 0.10.11: these record tables carried no MAC,
+    # so inserting a credential_ref / deleting signed_nonces left
+    # health green.  Every record table is MAC-signed now; a
+    # pre-0.10.12 unsigned row fails closed, never laundered.
+    "capability_health", "signed_nonces", "webhook_events",
+    "ops_events"})
+
+# Audit L-05: the simple (id, payload_json) registry tables are
+# MAC-signed too (providers/deployments/endpoints/credential_refs
+# named by the auditor, capability_claims the same class).
+_SIMPLE_MAC_TABLES = frozenset({
+    "providers", "deployments", "endpoints", "capability_claims",
+    "credential_refs"})
 
 # -- default audit anchor (M3) ------------------------------------------
 ANCHOR_KIND = "uao-default-audit-anchor"
@@ -527,7 +549,14 @@ class SQLiteStore:
                 # launder a forged task state into kernel evidence).
                 for _table in ("orchestration_plans",
                                "orchestration_tasks", "attempts",
-                               "human_tasks"):
+                               "human_tasks",
+                               # L-05 additive MAC columns; existing
+                               # unsigned rows then fail verification
+                               # below (fail closed, as U3).
+                               "providers", "deployments", "endpoints",
+                               "capability_claims", "credential_refs",
+                               "capability_health", "signed_nonces",
+                               "webhook_events", "ops_events"):
                     _columns = {row[1] for row in self._execute(
                         f"PRAGMA table_info({_table})")}
                     if _columns and "mac" not in _columns:
@@ -713,6 +742,13 @@ class SQLiteStore:
         # tampering refuses the writable open.
         for _table in ("context_packs", "kernel_config", "identities",
                        "authority_artifacts",
+                       # L-05: formerly un-MACed tables verify here
+                       # too, so health/status name tampering or
+                       # insertion instead of staying green.
+                       "providers", "deployments", "endpoints",
+                       "capability_claims", "credential_refs",
+                       "capability_health", "signed_nonces",
+                       "webhook_events", "ops_events",
                        # F-04: plan approvals/revocations and the
                        # attempt_proves index are MAC authority rows
                        # too; a status/health read must not call a
@@ -720,12 +756,256 @@ class SQLiteStore:
                        "plan_approvals", "plan_approval_revocations",
                        "attempt_proves"):
             if _table in tables:
+                _columns = {r[1] for r in self._execute(
+                    f"PRAGMA table_info({_table})")}
+                if "mac" not in _columns:
+                    _rows = int(self._execute_one(
+                        f"SELECT COUNT(*) FROM {_table}")[0])
+                    if _rows:
+                        raise StorageError(
+                            f"{_table} has no MAC column (pre-0.10.12 "
+                            "state) and carries rows; unsigned rows "
+                            "cannot be verified, failing closed")
+                    continue
                 for row in self._execute(
                         f"SELECT id, payload_json, mac FROM {_table}"
                 ):
                     self._verify_mac(
                         _table,
                         {"id": row[0], "payload_json": row[1]}, row[2])
+        self._verify_signed_nonces_anchor(tables)
+
+    # -- signed_nonces deletion anchor (L-05) -------------------------
+    def _signed_nonces_anchor_row(self) -> dict[str, Any] | None:
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "kernel_config" not in tables:
+            return None
+        for payload_json, mac in self._execute(
+                "SELECT payload_json, mac FROM kernel_config "
+                "WHERE id='signed_nonces_anchor'"):
+            self._verify_mac(
+                "kernel_config",
+                {"id": "signed_nonces_anchor",
+                 "payload_json": payload_json}, mac)
+            return _loads(payload_json, what="signed_nonces_anchor")
+        return None
+
+    def _refresh_signed_nonces_anchor(self) -> None:
+        """Pin nonce count+ids digest in a MAC kernel_config row.
+
+        Called inside the same transaction as every signed_nonces
+        write, so deleting nonce rows afterwards (the replay hole
+        in audit L-05) mismatches the anchor at verify/health.
+        Declared limit: deleting the anchor row together with the
+        nonces is detectable only against an external anchor; the
+        anchor row's absence beside a non-empty audit history is
+        named in summary, not silently green.
+        """
+        ids = [str(row[0]) for row in self._execute(
+            "SELECT id FROM signed_nonces ORDER BY id")]
+        record = {
+            "id": "signed_nonces_anchor",
+            "count": len(ids),
+            "ids_digest": digest({"signed_nonce_ids": ids}),
+        }
+        payload = canonical_json(record)
+        row = {"id": record["id"], "payload_json": payload}
+        self._execute(
+            "INSERT INTO kernel_config(id, payload_json, mac) "
+            "VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+            "payload_json=excluded.payload_json, mac=excluded.mac",
+            (record["id"], payload, self._mac("kernel_config", row)))
+
+    def _verify_signed_nonces_anchor(
+            self, tables: set | None = None) -> None:
+        if tables is None:
+            tables = {row[0] for row in self._execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "signed_nonces" not in tables:
+            return
+        anchor = self._signed_nonces_anchor_row()
+        ids = [str(row[0]) for row in self._execute(
+            "SELECT id FROM signed_nonces ORDER BY id")]
+        if anchor is None:
+            if ids:
+                raise StorageError(
+                    "signed_nonces rows exist without their count "
+                    "anchor (pre-0.10.12 or anchor deleted); "
+                    "replay state cannot be verified, failing closed")
+            return
+        if (anchor.get("count") != len(ids)
+                or anchor.get("ids_digest")
+                != digest({"signed_nonce_ids": ids})):
+            raise StorageError(
+                "signed_nonces anchor mismatch: nonce rows were "
+                "deleted or inserted outside the kernel "
+                f"(anchored count={anchor.get('count')}, "
+                f"present={len(ids)})")
+
+    # -- state classification: simulated vs non-simulated (H-01) ------
+    def state_classification(self) -> dict[str, Any]:
+        """Pinned simulated/non-simulated classification of this state.
+
+        Audit H-01 on 0.10.11: plan-demo (simulated) executed on a
+        production state with enrolled humans.  The classification
+        is therefore a property of the state file, never of the
+        caller's say-so: a MAC-signed kernel_config pin written when
+        the state is established (simulated kernel first opens it,
+        or the first enrolled human is founded), checked against
+        the content on every read.  Legacy states without a pin are
+        classified from content: an active enrolled human means
+        non-simulated whatever else is present; simulated markers
+        without an enrolled human mean simulated; established
+        non-simulated content (audit/principals/grants with no
+        simulated marker) means non-simulated; an empty file is
+        unclassified and may become either.  The pin ratchets one
+        way only: simulated -> non-simulated when a real human
+        enrolls (the T6 migration), never back.
+        """
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        pinned: str | None = None
+        pin_mac_invalid = False
+        if "kernel_config" in tables:
+            columns = {r[1] for r in self._execute(
+                "PRAGMA table_info(kernel_config)")}
+            if "mac" in columns:
+                for payload_json, mac in self._execute(
+                        "SELECT payload_json, mac FROM kernel_config "
+                        "WHERE id='state_classification'"):
+                    try:
+                        self._verify_mac(
+                            "kernel_config",
+                            {"id": "state_classification",
+                             "payload_json": payload_json}, mac)
+                        value = _loads(
+                            payload_json,
+                            what="state_classification").get(
+                                "classification")
+                        if value in {"simulated", "non_simulated"}:
+                            pinned = str(value)
+                        else:
+                            pin_mac_invalid = True
+                    except StorageError:
+                        pin_mac_invalid = True
+        enrolled_humans: list[str] = []
+        simulated_principals: list[str] = []
+        simulated_wrappers: list[str] = []
+        enrolled_wrappers: list[str] = []
+        principal_count = 0
+        if "principals" in tables:
+            for (payload_json,) in self._execute(
+                    "SELECT payload_json FROM principals"):
+                principal_count += 1
+                try:
+                    row = json.loads(payload_json)
+                except Exception:
+                    continue
+                if not isinstance(row, dict) or row.get(
+                        "status", "active") != "active":
+                    continue
+                trust = str(row.get("trust", "enrolled"))
+                if (row.get("kind") in {"human", "user"}
+                        and trust == "enrolled"):
+                    enrolled_humans.append(str(row.get("id")))
+                if trust in {"simulated", "simulated_legacy"}:
+                    simulated_principals.append(str(row.get("id")))
+                if str(row.get("id", "")).startswith(
+                        ("runtime:", "cli:")):
+                    if trust == "simulated":
+                        simulated_wrappers.append(str(row.get("id")))
+                    elif trust == "enrolled":
+                        enrolled_wrappers.append(str(row.get("id")))
+        simulated_event_types: dict[str, int] = {}
+        audit_events = 0
+        if "audit_events" in tables:
+            for (payload_json,) in self._execute(
+                    "SELECT payload_json FROM audit_events"):
+                audit_events += 1
+                try:
+                    event_type = str(json.loads(payload_json).get(
+                        "event_type", ""))
+                except Exception:
+                    continue
+                if "simulated" in event_type:
+                    simulated_event_types[event_type] = (
+                        simulated_event_types.get(event_type, 0) + 1)
+        simulated_events = sum(simulated_event_types.values())
+        grants = 0
+        if "grants" in tables:
+            grants = int(self._execute_one(
+                "SELECT COUNT(*) FROM grants")[0])
+        if enrolled_humans:
+            classification = "non_simulated"
+        elif pinned is not None:
+            classification = pinned
+        elif simulated_events or simulated_principals:
+            classification = "simulated"
+        elif audit_events or principal_count or grants:
+            classification = "non_simulated"
+        else:
+            classification = "unclassified"
+        contaminated = classification == "non_simulated" and bool(
+            simulated_events or simulated_wrappers)
+        return {
+            "classification": classification,
+            "pinned": pinned,
+            "pin_mac_invalid": pin_mac_invalid,
+            "enrolled_humans": sorted(enrolled_humans),
+            "simulated_principals": sorted(simulated_principals),
+            "simulated_wrappers": sorted(simulated_wrappers),
+            "enrolled_wrappers": sorted(enrolled_wrappers),
+            "simulated_event_count": simulated_events,
+            "simulated_event_types": simulated_event_types,
+            "contaminated": contaminated,
+        }
+
+    def assert_simulated_open_allowed(self) -> dict[str, Any]:
+        """Refuse a simulated profile on a non-simulated state (H-01).
+
+        Called before any simulated write; the refusal itself
+        writes nothing, so the audit event count is unchanged.
+        """
+        info = self.state_classification()
+        if info["classification"] == "non_simulated":
+            raise StorageError(
+                "simulated profile refused: state "
+                f"{self.path} is classified non_simulated "
+                f"(enrolled_humans={info['enrolled_humans']}, "
+                f"pinned={info['pinned']}); plan-demo/demo/"
+                "benchmark/evaluate run a simulated approver and "
+                "must use a new or documented simulated state -- "
+                "no events were written")
+        return info
+
+    def pin_state_classification(self, classification: str) -> None:
+        """Write/ratchet the classification pin (MAC kernel_config)."""
+        if classification not in {"simulated", "non_simulated"}:
+            raise StorageError(
+                f"unknown state classification: {classification!r}")
+        if self.read_only:
+            return
+        info = self.state_classification()
+        if info["classification"] == "non_simulated" \
+                and classification == "simulated":
+            raise StorageError(
+                "state classification ratchet refused: a "
+                "non_simulated state can never be re-pinned "
+                "simulated")
+        if info["pinned"] == classification:
+            return
+        record = {"id": "state_classification",
+                  "classification": classification}
+        payload = canonical_json(record)
+        row = {"id": record["id"], "payload_json": payload}
+        with self.transaction():
+            self._execute(
+                "INSERT INTO kernel_config(id, payload_json, mac) "
+                "VALUES(?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (record["id"], payload,
+                 self._mac("kernel_config", row)))
 
     def _wrap_principal_key(self, principal_id: str, key: bytes) -> str:
         if self._kernel_key is None:
@@ -1486,19 +1766,25 @@ class SQLiteStore:
             raise StorageError(f"state store operation failed: {exc}") from exc
 
     def _save_simple(self, table: str, entity_id: str, value: Any) -> None:
+        payload = _dumps(value)
+        row = {"id": entity_id, "payload_json": payload}
         with self.transaction():
             self._execute(
-                f"INSERT INTO {table}(id, payload_json) VALUES(?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json",
-                (entity_id, _dumps(value)),
+                f"INSERT INTO {table}(id, payload_json, mac) VALUES(?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "payload_json=excluded.payload_json, mac=excluded.mac",
+                (entity_id, payload, self._mac(table, row)),
             )
 
     def _insert_simple(self, table: str, entity_id: str, value: Any) -> None:
+        payload = _dumps(value)
+        row = {"id": entity_id, "payload_json": payload}
         with self.transaction():
             try:
                 self._execute(
-                    f"INSERT INTO {table}(id, payload_json) VALUES(?, ?)",
-                    (entity_id, _dumps(value)),
+                    f"INSERT INTO {table}(id, payload_json, mac) "
+                    "VALUES(?, ?, ?)",
+                    (entity_id, payload, self._mac(table, row)),
                 )
             except sqlite3.IntegrityError as exc:
                 raise StorageError(
@@ -1506,11 +1792,20 @@ class SQLiteStore:
                 ) from exc
 
     def _load_simple(self, table: str, what: str) -> list[dict[str, Any]]:
+        columns = {row[1] for row in self._execute(
+            f"PRAGMA table_info({table})")}
+        if "mac" not in columns:
+            raise StorageError(
+                f"{table} has no MAC column (pre-0.10.12 state); "
+                "rows cannot be verified, failing closed")
         rows = self._execute(
-            f"SELECT id, payload_json FROM {table} ORDER BY id"
+            f"SELECT id, payload_json, mac FROM {table} ORDER BY id"
         )
         out = []
-        for row_id, payload_json in rows:
+        for row_id, payload_json, mac in rows:
+            # L-05: verify before trusting the payload.
+            self._verify_mac(
+                table, {"id": row_id, "payload_json": payload_json}, mac)
             data = _loads(payload_json, what=what)
             if data.get("id") != row_id:
                 raise StorageError(
@@ -2490,6 +2785,8 @@ class SQLiteStore:
                    "payload_json=excluded.payload_json")
         with self.transaction():
             self._execute(sql, values)
+            if table == "signed_nonces":
+                self._refresh_signed_nonces_anchor()
 
     def insert_record(self, table: str, record: dict[str, Any]) -> None:
         """Insert-only variant (e.g. signed nonces must never overwrite)."""
@@ -2512,6 +2809,8 @@ class SQLiteStore:
                 )
             except sqlite3.IntegrityError as exc:
                 raise StorageError(f"{table} record already exists: {record['id']}") from exc
+            if table == "signed_nonces":
+                self._refresh_signed_nonces_anchor()
 
     def _load_record_rows(self, table: str,
                           record_id: str | None = None,
@@ -2741,7 +3040,10 @@ class SQLiteStore:
                     row.get("trust") == "simulated_legacy"
                     or (simulated_pair and "trust" not in row)):
                 legacy_principals.append(str(row.get("id")))
-        deployment_mode = "quorum"
+        # M-02: the output label is multi_admin, never the bare
+        # "quorum" the docs ban from outputs; a legacy stored
+        # mode="quorum" maps to it on read.
+        deployment_mode = "multi_admin"
         quorum_k = 2
         if "kernel_config" in tables:
             for (payload_json,) in self._execute(
@@ -2751,8 +3053,10 @@ class SQLiteStore:
                     row = json.loads(payload_json)
                 except Exception:
                     continue
-                if row.get("mode") in {"quorum", "single_operator"}:
-                    deployment_mode = str(row["mode"])
+                if row.get("mode") in {"quorum", "multi_admin"}:
+                    deployment_mode = "multi_admin"
+                elif row.get("mode") == "single_operator":
+                    deployment_mode = "single_operator"
                 if isinstance(row.get("quorum_k"), int) \
                         and not isinstance(row.get("quorum_k"), bool) \
                         and row["quorum_k"] >= 2:
@@ -2815,6 +3119,24 @@ class SQLiteStore:
                 if isinstance(row, dict) \
                         and row.get("status") == "identity_conflict":
                     identity_conflicts.append(str(row.get("id", "")))
+        _classification = self.state_classification()
+        _nonce_anchor_present = False
+        _nonce_anchor_mismatch = False
+        if "signed_nonces" in tables:
+            try:
+                _anchor_row = self._signed_nonces_anchor_row()
+                _nonce_anchor_present = _anchor_row is not None
+                if _anchor_row is not None:
+                    _ids = [str(r[0]) for r in self._execute(
+                        "SELECT id FROM signed_nonces ORDER BY id")]
+                    _nonce_anchor_mismatch = (
+                        _anchor_row.get("count") != len(_ids)
+                        or _anchor_row.get("ids_digest") != digest(
+                            {"signed_nonce_ids": _ids}))
+                elif count("signed_nonces"):
+                    _nonce_anchor_mismatch = True
+            except StorageError:
+                _nonce_anchor_mismatch = True
         from .human_signer import HMAC_ONLY_PURPOSES
         from .kernel.authority_table import (
             AUTHORITY_FIELDS_UNATTACKED)
@@ -2928,6 +3250,39 @@ class SQLiteStore:
                 count("authority_artifacts")
                 if "authority_artifacts" in tables else 0),
             "signed_nonces": count("signed_nonces"),
+            "signed_nonces_anchor_present": _nonce_anchor_present,
+            "signed_nonces_anchor_mismatch": _nonce_anchor_mismatch,
+            # H-01: pinned classification + contamination, named.
+            "state_classification": _classification["classification"],
+            "state_classification_pinned": _classification["pinned"],
+            "state_classification_pin_mac_invalid":
+                _classification["pin_mac_invalid"],
+            "simulated_event_count":
+                _classification["simulated_event_count"],
+            # List form: event-type names as dict keys would be
+            # read as secret field names (actor_session.*).
+            "simulated_event_types": [
+                {"event_type": name, "count": count}
+                for name, count in sorted(
+                    _classification["simulated_event_types"].items())],
+            "simulated_wrapper_principals":
+                _classification["simulated_wrappers"],
+            "enrolled_wrapper_principals":
+                _classification["enrolled_wrappers"],
+            "enrolled_humans": _classification["enrolled_humans"],
+            "simulated_contamination": _classification["contaminated"],
             "webhook_events": count("webhook_events"),
             "ops_events": count("ops_events"),
         }
+
+
+def assert_simulated_state_path(state_path: str | Path) -> None:
+    """H-01 pre-flight: refuse a simulated profile on an existing
+    non-simulated state file before a writable open (and therefore
+    before any write, anchor refresh, or kernel launch).  A missing
+    or empty file is a new state and may become simulated."""
+    path = Path(state_path).expanduser()
+    if not path.is_file() or path.stat().st_size == 0:
+        return
+    with SQLiteStore(path, read_only=True) as store:
+        store.assert_simulated_open_allowed()

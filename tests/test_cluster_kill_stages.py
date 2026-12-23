@@ -41,7 +41,7 @@ NODE_KEYS = {
     "node-1": b"kill-stage-node-1-key-Zx9Qw8Er7Ty",
     "node-2": b"kill-stage-node-2-key-Zx9Qw8Er7Ty",
 }
-OPERATOR_KEY = b"kill-stage-operator-key-Zx9Qw8Er"
+OPERATOR_KEY = b"Zx9Qw8Er7Ty6Ui5Op4As3DfGhJk"
 
 WORKER_SCRIPT = r"""
 import os, sys, time

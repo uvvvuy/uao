@@ -180,8 +180,52 @@ def _path_allowed(path: str, prefixes: tuple[str, ...]) -> bool:
             return True
     return False
 
+# NAT64 translation prefixes (audit M-01 on 0.10.11): Python's
+# is_global calls 64:ff9b::/96 global, so a NAT64 address embedding
+# 127.0.0.1 or 169.254.169.254 passed the SSRF guard and, on a
+# network with a NAT64 gateway, would be translated to that IPv4
+# target.  Both the well-known (RFC 6052) and local-use (RFC 8215)
+# prefixes are refused outright -- including a public embedded
+# IPv4, a declared fail-closed trade-off: this client never needs
+# NAT64 translation to reach a public origin.
+_NAT64_NETWORKS = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+
+
+def _embedded_ipv4s(ip: Any) -> list[Any]:
+    """IPv4 addresses embedded in IPv6 translation forms.
+
+    Covers IPv4-mapped, 6to4, Teredo (server and client), and the
+    deprecated IPv4-compatible form; NAT64 is refused by prefix
+    above before this is consulted.
+    """
+    out: list[Any] = []
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return out
+    if ip.ipv4_mapped is not None:
+        out.append(ip.ipv4_mapped)
+    if ip.sixtofour is not None:
+        out.append(ip.sixtofour)
+    if ip.teredo is not None:
+        out.extend(ip.teredo)
+    if int(ip) >> 32 == 0 and int(ip) > 1:
+        # ::a.b.c.d IPv4-compatible (excluding :: and ::1).
+        out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return out
+
+
 def _ip_is_private(ip_text: str) -> bool:
     ip = ipaddress.ip_address(ip_text)
+    if isinstance(ip, ipaddress.IPv6Address) and any(
+            ip in network for network in _NAT64_NETWORKS):
+        return True
+    # A translation form is only as public as the IPv4 it embeds:
+    # 2002:7f00:1:: (6to4) and friends must not launder loopback
+    # or metadata addresses past the guard.
+    if any(not embedded.is_global for embedded in _embedded_ipv4s(ip)):
+        return True
     # is_global is the fail-closed test: it also excludes CGNAT
     # 100.64.0.0/10, documentation, benchmarking and other special ranges
     # that is_private alone has historically missed.

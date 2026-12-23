@@ -72,7 +72,7 @@ REFERENCE_TASKS: tuple[ReferenceTask, ...] = (
     ReferenceTask(
         id="approved_reversible_write",
         title_ar="كتابة قابلة للتراجع بموافقة",
-        description_ar="كتابة ملاحظة بعد موافقة بشرية مرتبطة بالطلب، ثم التراجع عنها عبر البوابة.",
+        description_ar="كتابة ملاحظة بعد موافقة محاكاة محلية (simulated approver داخل demo، ليست موافقة بشرية) مرتبطة بالطلب، ثم التراجع عنها عبر البوابة.",
         expected="succeeded_and_rolled_back",
     ),
     ReferenceTask(

@@ -209,6 +209,10 @@ class ToolGateway:
         self._prepare_lock = threading.RLock()
         self._condition = threading.Condition()
         self.attempts: dict[str, ToolCallAttempt] = {}
+        # L-07: suppressed secondary failures are counted and
+        # named, never silently swallowed.
+        self.suppressed_error_count = 0
+        self.last_suppressed_error = ""
         self.reconciliation_cases: dict[str, ReconciliationCase] = {}
         self._idempotency: dict[str, str] = {}  # scoped key -> attempt id
         if store is not None:
@@ -686,19 +690,30 @@ class ToolGateway:
                         raise PolicyDenied(f"safety_envelope: {field_name} below minimum")
                     if "max" in bounds and value > bounds["max"]:
                         raise PolicyDenied(f"safety_envelope: {field_name} above maximum")
-        # Key rotation cannot bypass an open unknown outcome (H4):
-        # same action fingerprint with a fresh idempotency key is
-        # refused until reconciliation.
+        # Key rotation cannot bypass an open unknown outcome (H4),
+        # and neither can a trivial argument edit (audit M-03 on
+        # 0.10.11: "hi " / "HI" executed beside an open unknown
+        # outcome on the same resource).  The block is at
+        # resource+operation level -- any actor, any arguments,
+        # any idempotency key -- until reconciliation closes the
+        # unknown outcome.  Declared trade-off: a legitimate
+        # distinct call to the same resource+operation also waits
+        # for reconciliation; fail-closed beats a near-duplicate
+        # external effect nobody approved with knowledge of the
+        # open unknown outcome.
         fingerprint = digest({
             "actor": actor.id, "component": component_id,
             "operation": operation_id, "resource": resource,
             "arguments_digest": digest(arguments),
         })
         for other in self.attempts.values():
-            if other.status == "unknown_outcome" and getattr(other, "action_fingerprint", "") == fingerprint:
+            if other.status == "unknown_outcome" and \
+                    other.operation_key == f"{component_id}:{operation_id}" and \
+                    other.resource == resource:
                 raise UnknownOutcomeBlocked(
-                    "an identical action has an open unknown outcome; "
-                    "reconcile before any retry with a new key"
+                    "an open unknown outcome exists for this "
+                    "resource+operation; reconcile before any new "
+                    "call to it, whatever the arguments or key"
                 )
         component_version = component.version if component else "unknown"
         operation_key = f"{component_id}:{operation_id}"
@@ -1104,8 +1119,14 @@ class ToolGateway:
                         },
                         case=case,
                     )
-                except Exception:
-                    pass
+                except Exception as suppressed:
+                    # L-07: the original interrupt propagates, but
+                    # failing to record unknown_outcome is counted
+                    # and named here instead of vanishing.
+                    self.suppressed_error_count += 1
+                    self.last_suppressed_error = (
+                        f"unknown_outcome record failed: "
+                        f"{type(suppressed).__name__}: {suppressed}")
                 raise
 
             if not isinstance(result, dict):

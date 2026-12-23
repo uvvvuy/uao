@@ -115,6 +115,10 @@ class GenStatusTests(unittest.TestCase):
             "human_key_algs": {"ed25519-sshsig": 2},
             "hmac_only_purposes": ["admin_join"],
             "authority_fields_unattacked": 0,
+            "gate_state_classification": "simulated",
+            "human_path_proven": False,
+            "tree_fingerprint": {"files": 1,
+                                 "sha256": "sha256:" + "0" * 64},
             "approval_independence": "quorum_declared",
             "wrappers_without_peercred": [],
             "stages": [

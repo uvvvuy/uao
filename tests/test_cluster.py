@@ -37,11 +37,11 @@ from uao.adapters import AdapterSpec
 from uao.errors import ValidationError
 
 NODE_KEYS = {
-    "node-1": b"node-1-cluster-key-2026!!",
-    "node-2": b"node-2-cluster-key-2026!!",
-    "node-3": b"node-3-cluster-key-2026!!",
+    "node-1": b"N1xK9Qw8Er7Ty6Ui5Op4As3DfG",
+    "node-2": b"N2xK9Qw8Er7Ty6Ui5Op4As3DfG",
+    "node-3": b"N3xK9Qw8Er7Ty6Ui5Op4As3DfG",
 }
-OPERATOR_KEY = b"operator-cluster-key-2026!!"
+OPERATOR_KEY = b"Zx9Qw8Er7Ty6Ui5Op4As3DfGhJ"
 
 
 class ClusterCase(unittest.TestCase):

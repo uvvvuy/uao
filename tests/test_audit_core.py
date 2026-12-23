@@ -510,7 +510,7 @@ class RegistryStorageSchemaTests(unittest.TestCase):
 class ServiceTests(unittest.TestCase):
     def make_service(self, tmp):
         identity = ApiIdentity(
-            "operator-1", b"Op3rator!Key#9f8e7d6c5b4a",
+            "operator-1", b"Xk9Qw8Er7Ty6Ui5Op4As3DfGh",
             frozenset({"operator"}),
         )
         config = ServiceConfig(
@@ -527,7 +527,7 @@ class ServiceTests(unittest.TestCase):
             service, identity = self.make_service(tmp)
             headers = signed_headers(
                 identity.id, identity.key, method="GET",
-                path="/api/capabilities",
+                path="/api/capabilities", audience="127.0.0.1:8765",
             )
             service.authenticate(
                 method="GET", path="/api/capabilities",
@@ -539,14 +539,14 @@ class ServiceTests(unittest.TestCase):
                     method="GET", path="/api/capabilities",
                     headers=headers, body=b"",
                 )
-            self.assertNotIn("Op3rator", repr(identity))
+            self.assertNotIn("Xk9Qw8", repr(identity))
 
     def test_query_tamper_breaks_signature(self):
         with tempfile.TemporaryDirectory() as tmp:
             service, identity = self.make_service(tmp)
             headers = signed_headers(
                 identity.id, identity.key, method="GET",
-                path="/api/plans", query="a=1",
+                path="/api/plans", query="a=1", audience="127.0.0.1:8765",
             )
             with self.assertRaises(Exception):
                 service.authenticate(

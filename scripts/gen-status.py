@@ -100,7 +100,12 @@ def generated_block(root: Path, release_path: Path) -> str:
                        "plan_approvals_revoked",
                        "human_key_algs",
                        "hmac_only_purposes",
-                       "authority_fields_unattacked"):
+                       "authority_fields_unattacked",
+                       # M-05/L-09: simulated-gate declaration and
+                       # tree fingerprint, generated not written.
+                       "gate_state_classification",
+                       "human_path_proven",
+                       "tree_fingerprint"):
         if report.get(field_name) is None:
             raise SystemExit(
                 f"gen-status: release.json has no {field_name}; "
@@ -148,6 +153,16 @@ def generated_block(root: Path, release_path: Path) -> str:
            if report["hmac_only_purposes"] else ""),
         "- authority_fields_unattacked: "
         + str(report["authority_fields_unattacked"]),
+        "- gate_state_classification: "
+        + str(report["gate_state_classification"])
+        + " — بوابة release-check على حالة محاكاة موسومة؛ لا تثبت "
+          "مسار الموافقات البشرية الحقيقي",
+        "- human_path_proven: "
+        + str(report["human_path_proven"]).lower(),
+        "- tree_fingerprint: "
+        + str((report["tree_fingerprint"] or {}).get("sha256"))
+        + f" ({(report['tree_fingerprint'] or {}).get('files')} "
+          "ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)",
     ]
     lines.append(END)
     return "\n".join(lines)

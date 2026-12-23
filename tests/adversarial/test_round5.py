@@ -469,7 +469,7 @@ class Round5Tests(unittest.TestCase):
             state_path=self.state,
             kernel_key_file=self.h.kernel_key_file,
             identities={"operator-1": ApiIdentity(
-                "operator-1", b"operator-key-123456",
+                "operator-1", b"Xk9Qw8Er7Ty6Ui5Op4As3DfGh",
                 frozenset({"operator"}))},
             plan_approval_file=str(approval_path))
         self.assertIsNone(config.owner_key_file)
@@ -654,7 +654,7 @@ class Round5Tests(unittest.TestCase):
                 state_path=self.state,
                 kernel_key_file=self.h.kernel_key_file,
                 identities={"operator-1": ApiIdentity(
-                    "operator-1", b"operator-key-123456",
+                    "operator-1", b"Xk9Qw8Er7Ty6Ui5Op4As3DfGh",
                     frozenset({"operator"}))},
                 owner_principal_id="vooo",
                 owner_key_file=owner_key_file)
@@ -667,7 +667,7 @@ class Round5Tests(unittest.TestCase):
         try:
             from uao.service import config_from_env
             os.environ["UAO_API_IDENTITIES"] = (
-                "operator-1:operator-key-123456:operator")
+                "operator-1:Xk9Qw8Er7Ty6Ui5Op4As3DfGh:operator")
             try:
                 with self.assertRaises(REFUSALS) as caught:
                     config_from_env(state_path=self.state)
@@ -689,7 +689,7 @@ class Round5Tests(unittest.TestCase):
             state_path=self.state,
             kernel_key_file=self.h.kernel_key_file,
             identities={"operator-1": ApiIdentity(
-                "operator-1", b"operator-key-123456",
+                "operator-1", b"Xk9Qw8Er7Ty6Ui5Op4As3DfGh",
                 frozenset({"operator"}))},
             owner_principal_id="vooo",
             owner_key_file=owner_key_file,
@@ -780,7 +780,7 @@ class Round5Tests(unittest.TestCase):
             state_path=self.state,
             kernel_key_file=self.h.kernel_key_file,
             identities={"operator-1": ApiIdentity(
-                "operator-1", b"operator-key-123456",
+                "operator-1", b"Xk9Qw8Er7Ty6Ui5Op4As3DfGh",
                 frozenset({"operator"}))})
         service = UaoService(config)
         try:

@@ -30,7 +30,7 @@ from .kernel import Kernel
 from .kernel.bootstrap import activate_components, ensure_bootstrap
 from .registry import CapabilityRegistry
 from .security import ApprovalStore, AuditLog, DelegationAuthority, DelegationGrant
-from .storage import SQLiteStore
+from .storage import SQLiteStore, assert_simulated_state_path
 
 
 class NoteStore:
@@ -132,6 +132,9 @@ def build_demo_system(
     store: SQLiteStore | None = None,
 ) -> DemoSystem:
     if store is None and state_path is not None:
+        # H-01: demo approval is simulated; refuse a
+        # non-simulated state before any write.
+        assert_simulated_state_path(state_path)
         store = SQLiteStore(state_path)
     # One trust root (Q2): registry/authority/approvals/audit/gateway
     # are the kernel's; demo approval is simulated and labelled.

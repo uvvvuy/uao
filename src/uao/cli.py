@@ -2192,6 +2192,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if all(r["valid"] for r in scan["reports"]) else 1
 
         if args.command == "goal-review":
+            if not args.state:
+                raise UAOError(
+                    "goal-review requires --state <path> of an "
+                    "initialised state (uao init ... first); the "
+                    "catalog it reviews against lives in that "
+                    "state, there is no stateless catalog")
             from .catalog import catalog_view, registry_replica
             data = json.loads(Path(args.path).read_text(encoding="utf-8"))
             kernel_process = _kernel_for(args.state, "universal-service", principal_id=args.principal, key_file=args.principal_key)

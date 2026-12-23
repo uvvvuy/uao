@@ -851,7 +851,7 @@ class Round3Tests(unittest.TestCase):
             "--founding-controller", "person-admin-2",
             "--founding-key-file", admin2_key_file,
             "--kernel-key-file", self.kernel_key_file])
-        self.assertEqual(report["deployment_mode"], "quorum")
+        self.assertEqual(report["deployment_mode"], "multi_admin")
         self.assertEqual(report["quorum_k"], 2)
         approver_key_file = self.write_key(
             "quorum-approver-1.key", self.approver_key)

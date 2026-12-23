@@ -102,7 +102,7 @@ class MutationKillerTests(unittest.TestCase):
                 for attempt in range(2):
                     headers = signed_headers(
                         identity.id, identity.key, method="GET",
-                        path="/api/capabilities",
+                        path="/api/capabilities", audience="127.0.0.1:8765",
                     )
                     if attempt == 0:
                         service.authenticate(

@@ -8,7 +8,7 @@ gateway that is the only path to a tool effect.
 
 # Single source of truth for the package version; pyproject.toml reads
 # this via setuptools dynamic attr (see tests/test_claims_have_evidence.py).
-__version__ = "0.10.11"
+__version__ = "0.10.12"
 
 from .adapters import (
     AdapterCatalog,

@@ -231,6 +231,31 @@ def health_report(
     if summary and not summary.get("audit_chain_valid", True):
         alerts.append({"level": "critical", "code": "audit_chain_invalid",
                        "message_ar": "سلسلة التدقيق غير سليمة؛ أوقف الكتابة وحقق"})
+    # H-01: simulated artefacts inside a non-simulated state are
+    # a red alert, never silent health (plan-demo contamination
+    # was invisible to health/gate on 0.10.11).
+    if summary and summary.get("simulated_contamination"):
+        alerts.append({
+            "level": "critical", "code": "simulated_contamination",
+            "message_ar": (
+                "تلوث محاكاة في حالة غير محاكاة: "
+                f"{summary.get('simulated_event_count')} حدثًا موسومًا "
+                f"محاكاة {summary.get('simulated_event_types')} وأغلفة "
+                f"محاكاة {summary.get('simulated_wrapper_principals')}؛ "
+                "نُفّذت أعمال بموافقة محاكاة لا ظرف بشري، حقق قبل "
+                "أي كتابة جديدة")})
+    if summary and summary.get("state_classification_pin_mac_invalid"):
+        alerts.append({
+            "level": "critical",
+            "code": "state_classification_pin_invalid",
+            "message_ar": "تصنيف الحالة المثبّت غير صالح MAC؛ التصنيف غير موثوق"})
+    if summary and summary.get("signed_nonces_anchor_mismatch"):
+        alerts.append({
+            "level": "critical", "code": "signed_nonces_anchor_mismatch",
+            "message_ar": (
+                "مرساة عدّ signed_nonces لا تطابق الصفوف: حُذفت "
+                "nonces أو أُدرجت خارج النواة؛ حماية إعادة "
+                "الاستخدام غير موثوقة")})
     open_cases = int(summary.get("reconciliation_cases", 0))
     if open_cases:
         alerts.append({"level": "warning", "code": "reconciliation_cases",
@@ -293,44 +318,115 @@ def gate_report(
             }
         )
 
-    add("audit_chain", bool(health["state"].get("audit_chain_valid", True))
-        if state_path else None, "SQLite audit hash chain")
-    # T8/U4: separation-of-duties independence is a named check
-    # carrying the actual grade.  single_operator and
-    # quorum_declared are yellow (warn) with the Arabic reason --
-    # never a silent pass and never a bare quorum label.  Only
-    # quorum_os_separated (founding OS uids proven distinct) and
-    # a labelled simulated state pass.
-    deployment_mode = health["state"].get("deployment_mode")
-    independence = health["state"].get("approval_independence")
-    if state_path and independence == "single_operator":
+    state = health["state"]
+    classification = state.get("state_classification")
+    audit_events = int(state.get("audit_events") or 0)
+    # M-05: a check over zero items is not_applicable, never a
+    # vacuous pass (human_key_algs={} was green on 0.10.11).
+    if not state_path:
+        add("audit_chain", None, "no state supplied")
+    elif audit_events == 0:
+        checks.append({
+            "name": "audit_chain", "status": "not_applicable",
+            "detail": "audit_events=0; an empty chain proves nothing"})
+    else:
+        add("audit_chain", bool(state.get("audit_chain_valid", True)),
+            f"SQLite audit hash chain over {audit_events} events")
+    # H-01: simulated artefacts in a non-simulated state fail the
+    # gate outright; on a labelled simulated state the check is
+    # not_applicable, not a pass about production.
+    if not state_path:
+        checks.append({
+            "name": "simulated_contamination", "status": "not_run",
+            "detail": "no state supplied"})
+    elif state.get("simulated_contamination"):
+        checks.append({
+            "name": "simulated_contamination", "status": "fail",
+            "color": "red",
+            "detail": (
+                "simulated events/wrappers inside a non-simulated "
+                f"state: events={state.get('simulated_event_count')} "
+                f"types={state.get('simulated_event_types')} "
+                f"wrappers={state.get('simulated_wrapper_principals')}")})
+    elif classification == "simulated":
+        checks.append({
+            "name": "simulated_contamination",
+            "status": "not_applicable",
+            "detail": "labelled simulated state; this check is "
+                      "about non-simulated states"})
+    elif classification == "non_simulated":
+        checks.append({
+            "name": "simulated_contamination", "status": "pass",
+            "detail": "no simulated events or wrappers in this "
+                      "non-simulated state"})
+    else:
+        checks.append({
+            "name": "simulated_contamination", "status": "fail",
+            "color": "red",
+            "detail": f"state classification unknown: {classification!r}"})
+    # M-02: explicit allowlist, fail-closed.  Only
+    # quorum_os_separated and a labelled simulated state pass;
+    # single_operator/quorum_declared warn; every other value --
+    # None, bogus, the bare quorum label, simulated on a
+    # non-simulated state -- fails.  (On 0.10.11 any unexpected
+    # value passed and the detail printed deployment_mode=quorum,
+    # the bare label the docs ban from outputs.)
+    deployment_mode = state.get("deployment_mode")
+    independence = state.get("approval_independence")
+    if not state_path:
+        checks.append({
+            "name": "sod_independence", "status": "not_run",
+            "detail": "no state supplied"})
+    elif independence == "quorum_os_separated":
+        checks.append({
+            "name": "sod_independence", "status": "pass",
+            "detail": "approval_independence=quorum_os_separated; "
+                      f"deployment_mode={deployment_mode}; founding "
+                      "OS uids proven distinct"})
+    elif independence == "simulated" and classification == "simulated":
+        checks.append({
+            "name": "sod_independence", "status": "pass",
+            "detail": "approval_independence=simulated on a "
+                      "labelled simulated state; proves nothing "
+                      "about a real installation"})
+    elif independence == "single_operator":
         checks.append({
             "name": "sod_independence", "status": "warn",
             "color": "yellow",
             "detail": "single_operator: هذا التثبيت يديره شخص واحد؛ "
                       "فصل الواجبات غير محقق"})
-    elif state_path and independence == "quorum_declared":
+    elif independence == "quorum_declared":
         checks.append({
             "name": "sod_independence", "status": "warn",
             "color": "yellow",
             "detail": "quorum_declared: النِصاب مُعلَن من طقس "
                       "واحد؛ الاستقلال غير مُثبت"})
-    elif state_path:
-        checks.append({
-            "name": "sod_independence", "status": "pass",
-            "detail": f"approval_independence={independence}; "
-                      f"deployment_mode={deployment_mode}; "
-                      "sensitive roles require a quorum of "
-                      "independent admins"})
     else:
         checks.append({
-            "name": "sod_independence", "status": "not_run",
+            "name": "sod_independence", "status": "fail",
+            "color": "red",
+            "detail": f"approval_independence={independence!r} is "
+                      "not an allowlisted grade "
+                      f"(classification={classification!r}); "
+                      "failing closed"})
+    # U5 + H-01 + M-05: a simulated wrapper in a non-simulated
+    # state fails (it was pass after H-01 contamination); zero
+    # enrolled wrappers is not_applicable, not pass.
+    wrappers_without = state.get("wrappers_without_peercred") or []
+    enrolled_wrappers = state.get("enrolled_wrapper_principals") or []
+    simulated_wrappers = state.get("simulated_wrapper_principals") or []
+    if not state_path:
+        checks.append({
+            "name": "wrapper_peercred", "status": "not_run",
             "detail": "no state supplied"})
-    # U5: wrappers without the SO_PEERCRED layer are a named
-    # yellow check, whether declared --no-peercred or legacy.
-    wrappers_without = health["state"].get(
-        "wrappers_without_peercred") or []
-    if state_path and wrappers_without:
+    elif simulated_wrappers and classification != "simulated":
+        checks.append({
+            "name": "wrapper_peercred", "status": "fail",
+            "color": "red",
+            "detail": "simulated wrapper principal(s) in a "
+                      "non-simulated state: "
+                      + ", ".join(str(i) for i in simulated_wrappers)})
+    elif wrappers_without:
         checks.append({
             "name": "wrapper_peercred", "status": "warn",
             "color": "yellow",
@@ -338,47 +434,65 @@ def gate_report(
                       "SO_PEERCRED layer absent): "
                       + ", ".join(str(item)
                                   for item in wrappers_without)})
-    elif state_path:
+    elif not enrolled_wrappers:
         checks.append({
-            "name": "wrapper_peercred", "status": "pass",
-            "detail": "every enrolled wrapper principal has a "
-                      "registered os_uid for SO_PEERCRED"})
+            "name": "wrapper_peercred", "status": "not_applicable",
+            "detail": "no enrolled wrapper principals; peercred "
+                      "proves nothing on an empty set"
+                      + (" (simulated wrappers only)"
+                         if simulated_wrappers else "")})
     else:
         checks.append({
-            "name": "wrapper_peercred", "status": "not_run",
-            "detail": "no state supplied"})
+            "name": "wrapper_peercred", "status": "pass",
+            "detail": f"{len(enrolled_wrappers)} enrolled wrapper "
+                      "principal(s), every one with a registered "
+                      "os_uid for SO_PEERCRED"})
     # Round 5 P4: declared owner-key custody in an automated
     # process is a named yellow check, never a silent pass.
-    owner_key_in_process = bool(
-        health["state"].get("owner_key_in_process"))
-    if state_path and owner_key_in_process:
+    owner_key_in_process = bool(state.get("owner_key_in_process"))
+    if not state_path:
+        checks.append({
+            "name": "owner_key_delegation", "status": "not_run",
+            "detail": "no state supplied"})
+    elif owner_key_in_process:
         checks.append({
             "name": "owner_key_delegation", "status": "warn",
             "color": "yellow",
             "detail": "owner_key_in_process=true: مفتاح المالك "
                       "داخل عملية آلية؛ كل ما تصدره هذه العملية "
                       "يعادل توقيع المالك"})
-    elif state_path:
+    elif audit_events == 0:
+        checks.append({
+            "name": "owner_key_delegation",
+            "status": "not_applicable",
+            "detail": "audit_events=0; no delegation declaration "
+                      "could have been recorded yet"})
+    else:
         checks.append({
             "name": "owner_key_delegation", "status": "pass",
             "detail": "owner_key_in_process=false; automated "
                       "processes run from signed plan approval "
                       "documents, not the owner's key"})
-    else:
-        checks.append({
-            "name": "owner_key_delegation", "status": "not_run",
-            "detail": "no state supplied"})
-    # Q4 (X3): trust_model computed from effective humans;
+    # Q4 + M-05: trust_model computed from effective humans;
     # green only when every effective human is Ed25519, yellow
-    # for mixed/all-HMAC (and for no effective human outside a
-    # labelled simulated state).
+    # for mixed/all-HMAC, not_applicable at zero humans (a
+    # simulated/fresh state proves no human path).
     from .trust_model import compute_trust_model
-    human_key_algs = health["state"].get("human_key_algs") or {}
+    human_key_algs = state.get("human_key_algs") or {}
     trust = compute_trust_model(human_key_algs)
     legacy_hmac = trust["hmac_humans"]
-    simulated_state = \
-        health["state"].get("approval_independence") == "simulated"
-    if state_path and legacy_hmac and not simulated_state:
+    total_humans = legacy_hmac + trust["ed25519_humans"]
+    if not state_path:
+        checks.append({
+            "name": "human_key_algs", "status": "not_run",
+            "detail": "no state supplied"})
+    elif total_humans == 0:
+        checks.append({
+            "name": "human_key_algs", "status": "not_applicable",
+            "detail": f"human_key_algs={human_key_algs} "
+                      f"trust_model={trust['trust_model']}: لا إنسان "
+                      "فعّال؛ مسار الموافقة البشرية غير مثبت هنا"})
+    elif legacy_hmac:
         checks.append({
             "name": "human_key_algs", "status": "warn",
             "color": "yellow",
@@ -387,24 +501,12 @@ def gate_report(
                       f"hmac_humans={legacy_hmac}: بشر على HMAC؛ "
                       "النواة تستطيع التوقيع باسمهم حتى "
                       "uao identity rotate إلى Ed25519"})
-    elif state_path and not trust["ed25519_humans"] \
-            and not simulated_state:
-        checks.append({
-            "name": "human_key_algs", "status": "warn",
-            "color": "yellow",
-            "detail": f"human_key_algs={human_key_algs} "
-                      f"trust_model={trust['trust_model']}: لا إنسان "
-                      "فعّال على Ed25519 بعد"})
-    elif state_path:
+    else:
         checks.append({
             "name": "human_key_algs", "status": "pass",
             "color": "green",
             "detail": f"human_key_algs={human_key_algs} "
                       f"trust_model={trust['trust_model']}"})
-    else:
-        checks.append({
-            "name": "human_key_algs", "status": "not_run",
-            "detail": "no state supplied"})
     valid_count = (
         isinstance(test_count, int) and not isinstance(test_count, bool)
         and 0 < test_count <= 100000
@@ -479,7 +581,8 @@ def gate_report(
     # the verdict names them pass_with_warnings instead of
     # hiding them or failing a honestly-labelled installation.
     report["ok"] = all(
-        c["status"] in {"pass", "warn"} for c in checks)
+        c["status"] in {"pass", "warn", "not_applicable"}
+        for c in checks)
     report["sod_independence"] = next(
         (c for c in checks if c["name"] == "sod_independence"), None)
     report["wrapper_peercred"] = next(
@@ -509,7 +612,11 @@ def gate_report(
     report["wrappers_without_peercred"] = list(wrappers_without)
     report["verdict"] = (
         "pass_with_warnings" if report["ok"] and any(
-            c["status"] == "warn" for c in checks)
+            c["status"] in {"warn", "not_applicable"} for c in checks)
         else "pass" if report["ok"] else "fail_or_not_run")
+    report["state_classification"] = (
+        classification if state_path else None)
+    report["simulated_contamination"] = bool(
+        state.get("simulated_contamination")) if state_path else None
     report["report_digest"] = digest(redact(report))
     return report

@@ -62,6 +62,7 @@ def authenticate(service: UaoService, identity_id: str) -> ApiIdentity:
     headers = signed_headers(
         identity_id, key_for(identity_id),
         method="GET", path="/api/capabilities",
+        audience="127.0.0.1:8765",
     )
     return service.authenticate(
         method="GET", path="/api/capabilities", headers=headers, body=b"",
@@ -151,7 +152,9 @@ class NonceQuotaIsolationTests(unittest.TestCase):
                         key_for("a"), method="GET", path="/api/capabilities",
                         timestamp=timestamp, nonce=nonce, body=b"",
                         content_type="application/json",
+                        audience="127.0.0.1:8765",
                     ),
+                    "X-UAO-Audience": "127.0.0.1:8765",
                     "Content-Type": "application/json",
                 }
                 service.authenticate(

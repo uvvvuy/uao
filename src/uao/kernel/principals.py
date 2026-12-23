@@ -179,12 +179,14 @@ class PrincipalRegistry:
         self.keyring = keyring or IdentityKeyring(store)
         self._lock = threading.RLock()
         self.records: dict[str, PrincipalRecord] = {}
-        # T8 deployment mode: quorum (k=2) unless init declared
-        # single_operator.  No config row = quorum, never a silent
-        # downgrade.  ``simulated`` is set by the Kernel for
-        # labelled simulated profiles.
+        # T8 deployment mode: multi_admin (k=2) unless init
+        # declared single_operator.  No config row = multi_admin,
+        # never a silent downgrade.  M-02: the label is never the
+        # bare "quorum" banned from outputs; a legacy stored
+        # mode="quorum" maps to multi_admin on read.  ``simulated``
+        # is set by the Kernel for labelled simulated profiles.
         self.simulated = False
-        self.deployment_mode = "quorum"
+        self.deployment_mode = "multi_admin"
         self.quorum_k = DEFAULT_QUORUM_K
         if store is not None:
             config = None
@@ -193,8 +195,10 @@ class PrincipalRegistry:
             except Exception:
                 config = None
             if config is not None:
-                if config.get("mode") in {"quorum", "single_operator"}:
-                    self.deployment_mode = str(config["mode"])
+                if config.get("mode") in {"quorum", "multi_admin"}:
+                    self.deployment_mode = "multi_admin"
+                elif config.get("mode") == "single_operator":
+                    self.deployment_mode = "single_operator"
                 k = config.get("quorum_k", DEFAULT_QUORUM_K)
                 if isinstance(k, int) and not isinstance(k, bool) \
                         and k >= 2:
@@ -573,7 +577,7 @@ class PrincipalRegistry:
             if trust == "enrolled":
                 self._set_deployment_mode(
                     mode=("single_operator" if single_operator
-                          else "quorum"),
+                          else "multi_admin"),
                     quorum_k=quorum_k, declared_by=principal_id)
             record = self._add(
                 Identity(id=principal_id, kind=kind), controller=controller,

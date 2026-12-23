@@ -759,10 +759,10 @@ class PlaceholderKeyTests(unittest.TestCase):
         for key in (b"dragonfly-2026-marmalade",
                     b"guesthouse-2026-marmalade",
                     b"loginpage-2026-marmalade",
-                    b"rootbeer-2026-marmalade",
+                    b"rootbeer-2026-marmalade-9",
                     b"orangejuice-2026-marmalade",
                     b"summerhouse-2026-marmalade",
-                    b"dragonfly2026-marmalade"):
+                    b"dragonfly2026-marmalade9"):
             with self.subTest(key=key):
                 self.assertIsNone(weak_key_marker(key), key)
                 ApiIdentity("operator-1", key, frozenset({"operator"}))
@@ -807,6 +807,9 @@ class PlaceholderKeyTests(unittest.TestCase):
         # plain walk step, alnum12 313, and full
         # alternate-layout geometry, alnum12 alt-geometry
         # walk alone 205.)
+        # (0.10.12 role/company words and digit-run
+        # sequence detector re-measured on the same sample:
+        # every class unchanged from the table above.)
         # mostly dictionary substrings on long keys and chance
         # keyboard walks on short ones; "xxxx"-caused refusals
         # 0 in every class.  Tightening the walk threshold
@@ -996,7 +999,7 @@ class LowFixesTests(unittest.TestCase):
                 state_path=state, port=0,
                 identities={"operator-1": ApiIdentity(
                     "operator-1",
-                    b"X9!operator-random-key-2026-abcdef",
+                    b"Xk9Qw8Er7Ty6Ui5Op4As3DfGhJkLz9Qw",
                     frozenset({"operator"}))})
             with self.assertRaises(ValidationError) as caught:
                 serve(config)

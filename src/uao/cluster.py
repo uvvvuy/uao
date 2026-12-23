@@ -67,6 +67,10 @@ from .errors import AuthorizationError, BudgetExceeded, UAOError, ValidationErro
 
 PROTOCOL_VERSION = "uao-cluster/1"
 OPERATOR_ID = "operator"
+# Audit L-01 on 0.10.11: cluster keys floor rises 16 -> 24 bytes
+# (1111222233334444 was accepted at 16).  Declared break: rotate
+# shorter operator/node keys; no grandfather path.
+MIN_CLUSTER_KEY_BYTES = 24
 
 def _refuse_placeholder_key(what: str, key: bytes) -> None:
     """F-03 class: public sample/placeholder keys never authenticate.
@@ -262,14 +266,16 @@ class ClusterCoordinator:
 
     def __post_init__(self) -> None:
         _refuse_placeholder_key("cluster operator", self.operator_key)
-        if not self.operator_key or len(self.operator_key) < 16:
-            raise ValidationError("cluster operator key must be at least 16 bytes")
+        if not self.operator_key or len(self.operator_key) < MIN_CLUSTER_KEY_BYTES:
+            raise ValidationError(
+                f"cluster operator key must be at least "
+                f"{MIN_CLUSTER_KEY_BYTES} bytes")
         seen_keys = {self.operator_key}
         for node_id, key in self.node_keys.items():
             if node_id == OPERATOR_ID or not node_id or len(node_id) > 200:
                 raise ValidationError("invalid node_id (operator is reserved)")
             _refuse_placeholder_key(f"node {node_id!r}", key)
-            if len(key) < 16:
+            if len(key) < MIN_CLUSTER_KEY_BYTES:
                 raise ValidationError(f"node key for {node_id!r} is too short")
             if key in seen_keys:
                 raise ValidationError("node/operator keys must be distinct")
@@ -329,8 +335,9 @@ class ClusterCoordinator:
         if node_id == OPERATOR_ID or not node_id or len(node_id) > 200:
             raise ValidationError("invalid node_id (operator is reserved)")
         _refuse_placeholder_key(f"node {node_id!r}", key)
-        if len(key) < 16:
-            raise ValidationError("node key must be at least 16 bytes")
+        if len(key) < MIN_CLUSTER_KEY_BYTES:
+            raise ValidationError(
+                f"node key must be at least {MIN_CLUSTER_KEY_BYTES} bytes")
         if key == self.operator_key or any(key == other for nid, other in self.node_keys.items() if nid != node_id):
             raise ValidationError("node/operator keys must be distinct")
         self.node_keys[node_id] = key
@@ -1748,7 +1755,7 @@ class ClusterClient:
             )
         if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
             raise ValidationError("cluster base_url must be a bare origin")
-        if not principal or len(principal) > 200 or len(key) < 16:
+        if not principal or len(principal) > 200 or len(key) < MIN_CLUSTER_KEY_BYTES:
             raise ValidationError("cluster principal/key invalid")
         self.base_url = base_url.rstrip("/")
         self.principal = principal
@@ -1857,11 +1864,11 @@ class TcpPartitionProxy:
             try:
                 sock.shutdown(2)
             except OSError:
-                pass
+                pass  # best-effort teardown; close below is final
             try:
                 sock.close()
             except OSError:
-                pass
+                pass  # already closed by peer; nothing to record
 
     def heal(self) -> None:
         self._cut.clear()
@@ -2214,6 +2221,8 @@ class RemoteWorker:
     version: str = PROTOCOL_VERSION
     lease_seconds: float = 15.0
     poll_seconds: float = 0.2
+    # L-07: heartbeat failures counted, reported by serve().
+    heartbeat_failures: int = 0
 
     @property
     def node_id(self) -> str:
@@ -2326,7 +2335,9 @@ class RemoteWorker:
                 try:
                     self.heartbeat()
                 except Exception:
-                    pass
+                    # L-07: counted, not silent; lease expiry at
+                    # the coordinator is the fail-closed backstop.
+                    self.heartbeat_failures += 1
                 last_beat = time.time()
             try:
                 outcome = self.run_once()
@@ -2336,7 +2347,8 @@ class RemoteWorker:
                 time.sleep(self.poll_seconds)
             else:
                 done += 1
-        return {"node_id": self.node_id, "tasks_processed": done}
+        return {"node_id": self.node_id, "tasks_processed": done,
+                "heartbeat_failures": self.heartbeat_failures}
 
 
 # ---------------------------------------------------------------------------
@@ -2588,6 +2600,18 @@ def run_cluster_test(
                     "p95": round(percentile(latencies_ms, 95), 3),
                     "p99": round(percentile(latencies_ms, 99), 3),
                     "max": round(max(latencies_ms), 3) if latencies_ms else 0.0,
+                    # L-08: nearest-rank p99 on a small sample is
+                    # the sample maximum, not a tail estimate;
+                    # label it with its sample size.
+                    "samples": len(latencies_ms),
+                    "percentile_method": "nearest-rank",
+                    "p99_note_ar": (
+                        f"p99 على {len(latencies_ms)} عينة بطريقة "
+                        "nearest-rank يساوي max العينة نفسه؛ ليس "
+                        "تقدير ذيل إحصائيًا"
+                        if len(latencies_ms) < 100 else
+                        f"p99 على {len(latencies_ms)} عينة "
+                        "nearest-rank"),
                 },
                 "isolation": isolation,
                 "quota": quota,
@@ -2629,7 +2653,8 @@ def format_cluster_ar(report: dict[str, Any]) -> str:
         f"{report.get('effect_count')} مرة واحدة",
         f"- الحمل: {report.get('load_completed')}/{report.get('load_tasks')} "
         f"مهمة، p95={report.get('latency_ms', {}).get('p95')}ms، "
-        f"p99={report.get('latency_ms', {}).get('p99')}ms",
+        f"p99={report.get('latency_ms', {}).get('p99')}ms "
+        f"({report.get('latency_ms', {}).get('p99_note_ar', '')})",
         f"- التدقيق: {report.get('audit')}",
     ]
     for name, ok in (report.get("checks") or {}).items():

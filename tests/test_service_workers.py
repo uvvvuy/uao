@@ -26,7 +26,7 @@ def call(base, method, path, identity=None, key=None, payload=None, headers=None
     body = json.dumps(payload).encode() if payload is not None else b""
     hdrs = dict(headers or {})
     if identity:
-        hdrs.update(signed_headers(identity, key, method=method, path=path, body=body))
+        hdrs.update(signed_headers(identity, key, method=method, path=path, body=body, audience=base.split("://",1)[1]))
     req = urllib.request.Request(
         base + path, data=body if method == "POST" else None,
         headers=hdrs, method=method,
@@ -184,10 +184,10 @@ class ServiceWorkersTest(unittest.TestCase):
         self.state = str(root / "state.db")
         self.queue_path = str(root / "queue.db")
         self.keys = {
-            "operator-1": b"operator-key-123",
-            "viewer-1": b"viewer-key-123",
-            "company.example-ops": b"company-key-123",
-            "approver-1": b"approver-key-123456",
+            "operator-1": b"Xk9Qw8Er7Ty6Ui5Op4As3DfGh",
+            "viewer-1": b"Vw8Er7Ty6Ui5Op4As3DfGhJkL",
+            "company.example-ops": b"Cm7Ty6Ui5Op4As3DfGhJkLzXc",
+            "approver-1": b"Ap6Ui5Op4As3DfGhJkLzXcVbN",
         }
         enroll_approver(self.state)
         from tests._support import honest_kernel_key_file
@@ -246,7 +246,8 @@ class ServiceWorkersTest(unittest.TestCase):
                          "operator-1", b"wrong-key")
         self.assertEqual(status, 401)
         headers = signed_headers("operator-1", self.keys["operator-1"],
-                                 method="GET", path="/api/metrics")
+                                 method="GET", path="/api/metrics",
+                                 audience=self.base.split("://", 1)[1])
         status, _ = call(self.base, "GET", "/api/metrics", headers=headers)
         self.assertEqual(status, 200)
         status, body = call(self.base, "GET", "/api/metrics", headers=headers)
