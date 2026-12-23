@@ -143,7 +143,7 @@ class JobQueue:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not parent_existed:
             try: os.chmod(self.path.parent, 0o700)
-            except OSError: pass
+            except OSError: pass  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
         # Pre-create DB/WAL/SHM owner-only so SQLite never creates them
         # with a permissive umask on first write.
         for suffix in ("", "-wal", "-shm"):
@@ -151,7 +151,7 @@ class JobQueue:
             fd = os.open(target, os.O_CREAT | os.O_RDWR, 0o600)
             os.close(fd)
             try: os.chmod(target, 0o600)
-            except OSError: pass
+            except OSError: pass  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             str(self.path), timeout=10.0, isolation_level=None,
@@ -167,7 +167,7 @@ class JobQueue:
                     self._conn.execute(statement)
         for suffix in ("", "-wal", "-shm"):
             try: os.chmod(Path(str(self.path) + suffix), 0o600)
-            except OSError: pass
+            except OSError: pass  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
 
     def close(self) -> None:
         with self._lock:

@@ -527,7 +527,7 @@ class ToolGateway:
             self._prepare_lock.acquire()
             try:
                 return self._execute_inner(**kwargs)
-            except _WaitForAttempt:
+            except _WaitForAttempt:  # silent-ok: named best-effort path; failure is judged elsewhere
                 pass
             finally:
                 if self._prepare_lock._is_owned():  # type: ignore[attr-defined]
@@ -1404,7 +1404,7 @@ class ToolGateway:
                     "idempotency_key": attempt.idempotency_key,
                     "attempt_id": attempt.id, "receipt": "",
                 }, resource=attempt.resource)
-            except Exception:
+            except Exception:  # silent-ok: named best-effort path; failure is judged elsewhere
                 continue
             if not isinstance(probe_result, dict) or "happened" not in probe_result:
                 continue

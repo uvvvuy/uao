@@ -140,18 +140,32 @@ def percentile(values: list[float], percent: float) -> float:
     return ordered[rank - 1]
 
 
-def latency_summary(values: list[float]) -> dict[str, float]:
+def latency_summary(values: list[float]) -> dict[str, Any]:
+    # L-08/N-07: nearest-rank p99 on a small sample is the sample
+    # maximum, not a tail estimate; every latency summary carries
+    # its sample size and that label (chaos published p99 on 9
+    # scenarios unlabelled while cluster labelled it).
+    count = len(values)
+    note = (
+        f"p99 على {count} عينة بطريقة nearest-rank يساوي max "
+        "العينة نفسه؛ ليس تقدير ذيل إحصائيًا"
+        if count < 100 else
+        f"p99 على {count} عينة nearest-rank")
     if not values:
         return {"count": 0, "mean": 0.0, "p50": 0.0, "p95": 0.0,
-                "p99": 0.0, "min": 0.0, "max": 0.0}
+                "p99": 0.0, "min": 0.0, "max": 0.0,
+                "percentile_method": "nearest-rank",
+                "p99_note_ar": note}
     return {
-        "count": len(values),
+        "count": count,
         "mean": round(statistics.fmean(values), 4),
         "p50": round(percentile(values, 50), 4),
         "p95": round(percentile(values, 95), 4),
         "p99": round(percentile(values, 99), 4),
         "min": round(min(values), 4),
         "max": round(max(values), 4),
+        "percentile_method": "nearest-rank",
+        "p99_note_ar": note,
     }
 
 
@@ -1363,6 +1377,8 @@ def run_chaos_suite(
             "p50_latency_ms": round(percentile(durations, 50), 4),
             "p95_latency_ms": round(percentile(durations, 95), 4),
             "p99_latency_ms": round(percentile(durations, 99), 4),
+            "scenario_samples": len(durations),
+            "p99_note_ar": latency_summary(durations)["p99_note_ar"],
             "load_enqueue_latency_ms": load_detail.get("enqueue_latency_ms"),
             "load_completion_latency_ms": load_detail.get("completion_latency_ms"),
             "load_max_queue_depth_observed":
@@ -1406,7 +1422,7 @@ def write_report_json(path: str | Path, report: dict[str, Any]) -> Path:
     except BaseException:
         try:
             os.unlink(tmp_name)
-        except OSError:
+        except OSError:  # silent-ok: best-effort cleanup of an already-dead resource
             pass
         raise
     return target
@@ -1427,7 +1443,8 @@ def format_chaos_ar(report: dict[str, Any]) -> str:
             f"{summary['wall_duration_ms']:.0f}ms؛ زمن السيناريو "
             f"p50 ‏{summary['p50_latency_ms']:.1f}ms، "
             f"p95 ‏{summary['p95_latency_ms']:.1f}ms، "
-            f"p99 ‏{summary['p99_latency_ms']:.1f}ms"
+            f"p99 ‏{summary['p99_latency_ms']:.1f}ms "
+            f"({summary.get('p99_note_ar', '')})"
         ),
     ]
     load = next(

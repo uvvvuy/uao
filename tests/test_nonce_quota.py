@@ -155,6 +155,7 @@ class NonceQuotaIsolationTests(unittest.TestCase):
                         audience="127.0.0.1:8765",
                     ),
                     "X-UAO-Audience": "127.0.0.1:8765",
+                    "Host": "127.0.0.1:8765",
                     "Content-Type": "application/json",
                 }
                 service.authenticate(

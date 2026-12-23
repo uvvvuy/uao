@@ -386,6 +386,18 @@ class PlaceholderKeyTests(unittest.TestCase):
                     ApiIdentity("operator-1", key, frozenset({"operator"}))
                 with self.assertRaises(ValidationError):
                     _refuse_placeholder_key("cluster operator", key)
+        # Isolation (0.10.13): the digit-changing separated
+        # phrases are refused by weak_key_marker only via
+        # _repeated_phrase; since 0.10.13 human_phrase_key
+        # also refuses them as identity/cluster keys, which
+        # masked mutation m173 (disabling _repeated_phrase
+        # survived).  Assert the marker directly.
+        from uao.canonical import weak_key_marker
+        for key in (b"zebra1-mango-zebra2-mango",
+                    b"mango7-zebra-mango9-zebra-42"):
+            with self.subTest(key=key):
+                self.assertEqual(weak_key_marker(key),
+                                 "repeated-phrase")
         # Generated adjacent variants: doubled slices of the
         # alphabet/digits in both directions, and every
         # keyboard row extended through its symbol keys.
@@ -752,10 +764,16 @@ class PlaceholderKeyTests(unittest.TestCase):
                     _refuse_placeholder_key("cluster operator", key)
 
         # Legitimate compounds containing a short dictionary
-        # word inside a longer word pass (audit N-07: the
-        # auditor's dragonfly-2026-marmalade was refused for
-        # the dragon inside dragonfly); the same words at a
-        # word boundary above are refused.
+        # word inside a longer word pass weak_key_marker
+        # (audit N-07: the auditor's dragonfly-2026-marmalade
+        # was refused for the dragon inside dragonfly); the
+        # same words at a word boundary above are refused.
+        # Since 0.10.13 (audit N-04 on 0.10.12) identity and
+        # cluster keys must additionally be generated, not
+        # human phrases, so these passphrases are refused in
+        # those two roles while weak_key_marker itself --
+        # the shared denylist/pattern check -- still passes
+        # them.  The N-07 boundary fix is unchanged.
         for key in (b"dragonfly-2026-marmalade",
                     b"guesthouse-2026-marmalade",
                     b"loginpage-2026-marmalade",
@@ -765,8 +783,11 @@ class PlaceholderKeyTests(unittest.TestCase):
                     b"dragonfly2026-marmalade9"):
             with self.subTest(key=key):
                 self.assertIsNone(weak_key_marker(key), key)
-                ApiIdentity("operator-1", key, frozenset({"operator"}))
-                _refuse_placeholder_key("cluster operator", key)
+                with self.assertRaises(ValidationError):
+                    ApiIdentity("operator-1", key,
+                                frozenset({"operator"}))
+                with self.assertRaises(ValidationError):
+                    _refuse_placeholder_key("cluster operator", key)
 
     def test_large_random_sample_false_refusal_rate(self):
         # Structural detectors + dictionary words must not
@@ -876,6 +897,7 @@ class PlaceholderKeyTests(unittest.TestCase):
         import hashlib
 
         from uao.cluster import _refuse_placeholder_key
+        from uao.errors import ValidationError
         from uao.service import ApiIdentity
         accepted = 0
         for i in range(200):
@@ -887,10 +909,20 @@ class PlaceholderKeyTests(unittest.TestCase):
                 accepted += 1
         self.assertEqual(accepted, 400)
         for key in (b"Ch4nge!Xq7vR2mZ9pL4nB8wS",
-                    b"Xq7!vR2#mZ9$pL4&nB8*wS3yT",
-                    b"correct-horse-battery-staple-9"):
+                    b"Xq7!vR2#mZ9$pL4&nB8*wS3yT"):
             ApiIdentity("operator-1", key, frozenset({"operator"}))
             _refuse_placeholder_key("cluster operator", key)
+        # 0.10.13 (audit N-04): a human passphrase, however
+        # long, is refused as an identity/cluster key; those
+        # roles require generated keys.
+        with self.assertRaises(ValidationError):
+            ApiIdentity("operator-1",
+                        b"correct-horse-battery-staple-9",
+                        frozenset({"operator"}))
+        with self.assertRaises(ValidationError):
+            _refuse_placeholder_key(
+                "cluster operator",
+                b"correct-horse-battery-staple-9")
 
 
 class TamperedStateHealthTests(unittest.TestCase):

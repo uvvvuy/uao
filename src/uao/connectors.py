@@ -585,7 +585,7 @@ def make_human_task_http_server(
             if not semaphore.acquire(blocking=False):
                 try:
                     request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                except OSError:
+                except OSError:  # silent-ok: best-effort cleanup of an already-dead resource
                     pass
                 self.shutdown_request(request)
                 return

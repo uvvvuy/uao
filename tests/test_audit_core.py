@@ -516,9 +516,10 @@ class ServiceTests(unittest.TestCase):
         config = ServiceConfig(
             state_path=str(Path(tmp) / "state.db"),
             identities={"operator-1": identity},
-            # Ephemeral port: the fixed default (8765) collides when the
-            # suite runs in parallel, which was this test's flakiness.
-            port=0,
+            # Direct authenticate() calls never bind, so the
+            # configured port is the derived audience (N-01); no
+            # socket is opened here to collide.
+            port=8765,
         )
         return UaoService(config), identity
 

@@ -169,6 +169,12 @@ class M01Nat64SsrfTests(unittest.TestCase):
                 "2002:7f00:1::",            # 6to4 loopback
                 "2002:a9fe:a9fe::",         # 6to4 metadata
                 "::7f00:1",                 # compatible
+                # Isolation (0.10.13): site-local fec0::/10 is
+                # refused only by the _REFUSED_NETWORKS prefix
+                # check; NAT64/SIIT are also is_reserved, which
+                # masked mutation m190 (disabling the prefix
+                # check survived on the NAT64 forms alone).
+                "fec0::1",
         ):
             with self.subTest(host=host):
                 with self.assertRaises(IsolationError):

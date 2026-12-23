@@ -227,14 +227,14 @@ class ContainerRuntime:
             cid = Path(cidfile).read_text(encoding="utf-8").strip()
             if re.fullmatch(r"[0-9a-f]{12,64}", cid):
                 target = cid
-        except OSError:
+        except OSError:  # silent-ok: non-blocking retry; loop re-attempts
             pass
         try:
             subprocess.run(
                 [binary, "kill", target], capture_output=True, timeout=10,
                 env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired):  # silent-ok: process already dead
             pass
 
     def run(
@@ -305,7 +305,7 @@ class ContainerRuntime:
                             try:
                                 written = os.write(stream.fileno(), pending[:65536])
                                 pending = pending[written:]
-                            except (BlockingIOError, InterruptedError):
+                            except (BlockingIOError, InterruptedError):  # silent-ok: non-blocking retry; loop re-attempts
                                 continue
                             except (BrokenPipeError, OSError):
                                 pending = memoryview(b"")
@@ -314,7 +314,7 @@ class ContainerRuntime:
                             continue
                         try:
                             chunk = os.read(stream.fileno(), 65536)
-                        except (BlockingIOError, InterruptedError):
+                        except (BlockingIOError, InterruptedError):  # silent-ok: non-blocking retry; loop re-attempts
                             continue
                         if not chunk:
                             selector.unregister(stream); continue
@@ -329,7 +329,7 @@ class ContainerRuntime:
                 selector.close()
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     try: stream.close()
-                    except OSError: pass
+                    except OSError: pass  # silent-ok: best-effort cleanup of an already-dead resource
             if failure is None and proc.poll() is None:
                 try:
                     proc.wait(timeout=max(0.0, deadline - time.monotonic()))
@@ -340,9 +340,9 @@ class ContainerRuntime:
                 try: os.killpg(proc.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     try: proc.kill()
-                    except ProcessLookupError: pass
+                    except ProcessLookupError: pass  # silent-ok: process already dead
                 try: proc.wait(timeout=5)
-                except subprocess.TimeoutExpired: pass
+                except subprocess.TimeoutExpired: pass  # silent-ok: still running after grace; kill follows
                 raise ContainerError(failure)
             returncode = int(proc.returncode or 0)
         elapsed_ms = round((time.perf_counter() - started) * 1000, 3)

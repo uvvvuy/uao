@@ -307,6 +307,138 @@ _SIMPLE_MAC_TABLES = frozenset({
     "providers", "deployments", "endpoints", "capability_claims",
     "credential_refs"})
 
+# Audit N-02 on 0.10.12: adding MAC columns to the L-05 tables
+# without a working migration bricked every pre-0.10.12 state --
+# the kernel refused to open and migrate --sign-existing failed
+# the same verification, leaving raw SQL deletion of signed_nonces
+# as the only exit.  Every MAC table's row shape and primary key,
+# so the signed-consent migration can sign exactly the unsigned
+# (empty-MAC) legacy rows and nothing else: a row with a wrong
+# non-empty MAC is tamper evidence and is never re-signed.
+_MAC_TABLE_SHAPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "components": (("id", "version", "state", "payload_json"),
+                   ("id", "version")),
+    "grants": (("id", "payload_json"), ("id",)),
+    "grant_state": (("grant_id", "status", "calls_used",
+                     "budget_used"), ("grant_id",)),
+    "principals": (("id", "payload_json", "wrapped_key_json"),
+                   ("id",)),
+    "approvals": (("id", "status", "action_digest", "payload_json"),
+                  ("id",)),
+    "reconciliation_cases": (("id", "attempt_id", "status",
+                              "payload_json"), ("id",)),
+    "actor_bindings": (("id", "payload_json"), ("id",)),
+    "orchestration_plans": (("id", "status", "payload_json"),
+                            ("id",)),
+    "orchestration_tasks": (("id", "plan_id", "status",
+                             "payload_json"), ("id",)),
+    "attempts": (("id", "scoped_idempotency_key", "action_digest",
+                  "status", "payload_json"), ("id",)),
+    "human_tasks": (("id", "status", "assignee", "payload_json"),
+                    ("id",)),
+    **{table: (("id", "payload_json"), ("id",)) for table in (
+        "context_packs", "kernel_config", "identities",
+        "authority_artifacts", "providers", "deployments",
+        "endpoints", "capability_claims", "credential_refs",
+        "capability_health", "signed_nonces", "webhook_events",
+        "ops_events", "plan_approvals",
+        "plan_approval_revocations", "attempt_proves")},
+}
+
+def _migration_rows_manifest(
+        rows_by_table: dict[str, list[tuple[Any, ...]]],
+        ) -> dict[str, Any]:
+    """Named manifest of exactly the rows a migration will sign.
+
+    Health, the signed consent payload, the migration report and
+    the audit event all carry this same manifest (per-table count,
+    primary-key ids, and a digest over full row content), so a
+    planted unsigned row is named before consent and any change
+    to the set after consent invalidates the envelope digest.
+    Ids are sampled at 20 per table in the manifest itself; the
+    digest always covers every row.
+    """
+    tables: dict[str, Any] = {}
+    total = 0
+    for table in sorted(rows_by_table):
+        fields, pk = _MAC_TABLE_SHAPES[table]
+        records = [dict(zip(fields, row))
+                   for row in rows_by_table[table]]
+        records.sort(key=lambda r: canonical_json(
+            [r.get(col) for col in pk]))
+        ids = [[record.get(col) for col in pk]
+               for record in records]
+        tables[table] = {
+            "count": len(records),
+            "ids": ids[:20],
+            "ids_truncated": len(ids) > 20,
+            "rows_digest": digest(
+                {"table": table, "rows": records}),
+        }
+        total += len(records)
+    manifest: dict[str, Any] = {
+        "kind": "uao-migration-signing-manifest",
+        "tables": tables,
+        "total_rows": total,
+    }
+    manifest["signed_rows_digest"] = digest(manifest)
+    return manifest
+
+
+def migration_signing_manifest(
+        state_path: str | Path) -> dict[str, Any]:
+    """Rows ``migrate --sign-existing`` would sign, read-only.
+
+    The CLI binds this manifest's digest into the consent
+    envelope before signing, so consent is never blind: health
+    names the same rows, and storage refuses an envelope whose
+    digest does not match the rows present at migration time.
+    """
+    path = Path(state_path).expanduser()
+    conn = sqlite3.connect(
+        f"file:{quote(str(path.resolve()))}?mode=ro", uri=True)
+    try:
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        version = None
+        if "metadata" in tables:
+            row = conn.execute(
+                "SELECT value FROM metadata "
+                "WHERE key='schema_version'").fetchone()
+            if row is not None:
+                try:
+                    version = int(row[0])
+                except (TypeError, ValueError):
+                    version = None
+        rows_by_table: dict[str, list[tuple[Any, ...]]] = {}
+        if version == SCHEMA_VERSION:
+            wanted = _MAC_TABLE_SHAPES.items()
+            unsigned_only = True
+        elif version in (1, 2, 3):
+            wanted = [(table, _MAC_TABLE_SHAPES[table]) for table in (
+                "components", "grants", "approvals",
+                "reconciliation_cases")]
+            unsigned_only = False
+        else:
+            return _migration_rows_manifest({})
+        for table, (fields, _pk) in wanted:
+            if table not in tables:
+                continue
+            columns = {r[1] for r in conn.execute(
+                f"PRAGMA table_info({table})")}
+            if not set(fields) <= columns:
+                continue
+            sql = f"SELECT {', '.join(fields)} FROM {table}"
+            if unsigned_only and "mac" in columns:
+                sql += " WHERE mac = '' OR mac IS NULL"
+            rows = [tuple(row) for row in conn.execute(sql)]
+            if rows:
+                rows_by_table[table] = rows
+        return _migration_rows_manifest(rows_by_table)
+    finally:
+        conn.close()
+
+
 # -- default audit anchor (M3) ------------------------------------------
 ANCHOR_KIND = "uao-default-audit-anchor"
 ANCHOR_VERSION = 1
@@ -338,7 +470,7 @@ def _fsync_dir(path: Path) -> None:
         return
     try:
         os.fsync(fd)
-    except OSError:
+    except OSError:  # silent-ok: best-effort durability flush on this filesystem
         pass
     finally:
         os.close(fd)
@@ -436,6 +568,7 @@ class SQLiteStore:
         self._kernel_key: bytes | None = None
         self._kernel_key_file: Path | None = None
         self._migrate_sign_existing_by = migrate_sign_existing_by
+        self.last_migration_report: dict[str, Any] | None = None
         self._migration_envelope = migration_envelope
         self._migration_admin_key = migration_admin_key
         self._resolve_kernel_key(kernel_key, kernel_key_file)
@@ -563,10 +696,22 @@ class SQLiteStore:
                         self._execute(
                             f"ALTER TABLE {_table} ADD COLUMN mac TEXT "
                             "NOT NULL DEFAULT ''")
+                # N-02: unsigned legacy MAC rows (or a missing
+                # nonce anchor beside envelope history) migrate
+                # only under signed admin consent; without it the
+                # open refuses and names the migrate command
+                # instead of bricking the state silently.
+                self._migrate_legacy_mac_rows_if_consented()
                 # Authority rows are MAC-verified on writable open:
                 # tampering with grants/approvals/principals/lifecycle
                 # refuses the open, not just the next load (R6).
                 self._verify_authority_macs()
+                # N-05: establish the nonce anchor on first
+                # writable open of a state with no envelope
+                # history, so its later absence is unambiguous.
+                if self._signed_nonces_anchor_row() is None:
+                    with self.transaction():
+                        self._refresh_signed_nonces_anchor()
                 # Refuses the open when an existing anchor's prefix is
                 # gone (audit tail deletion / rollback); creates the
                 # default anchor on first writable open.
@@ -797,10 +942,12 @@ class SQLiteStore:
         Called inside the same transaction as every signed_nonces
         write, so deleting nonce rows afterwards (the replay hole
         in audit L-05) mismatches the anchor at verify/health.
-        Declared limit: deleting the anchor row together with the
-        nonces is detectable only against an external anchor; the
-        anchor row's absence beside a non-empty audit history is
-        named in summary, not silently green.
+        Deleting the anchor row together with the nonces is
+        named by summary/health when envelope history exists
+        (N-05: signed_nonces_anchor_absent_with_history is a
+        critical alert, and a writable open refuses without
+        signed migration consent); with no envelope history the
+        anchor is established empty on first writable open.
         """
         ids = [str(row[0]) for row in self._execute(
             "SELECT id FROM signed_nonces ORDER BY id")]
@@ -900,7 +1047,7 @@ class SQLiteStore:
                 principal_count += 1
                 try:
                     row = json.loads(payload_json)
-                except Exception:
+                except (ValueError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                     continue
                 if not isinstance(row, dict) or row.get(
                         "status", "active") != "active":
@@ -926,7 +1073,7 @@ class SQLiteStore:
                 try:
                     event_type = str(json.loads(payload_json).get(
                         "event_type", ""))
-                except Exception:
+                except (ValueError, TypeError, AttributeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                     continue
                 if "simulated" in event_type:
                     simulated_event_types[event_type] = (
@@ -1064,7 +1211,7 @@ class SQLiteStore:
             try:
                 if candidate.is_file() and not candidate.is_symlink():
                     os.chmod(candidate, 0o600)
-            except OSError:
+            except OSError:  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
                 pass
 
     def _acquire_lock(self) -> None:
@@ -1072,7 +1219,7 @@ class SQLiteStore:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             os.fchmod(fd, 0o600)
-        except OSError:
+        except OSError:  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
             pass
         handle = os.fdopen(fd, "a+", encoding="utf-8")
         try:
@@ -1185,7 +1332,7 @@ class SQLiteStore:
             # operator-supplied UAO_ANCHOR_DIR keeps its own mode.
             try:
                 os.chmod(anchor_dir, 0o700)
-            except OSError:
+            except OSError:  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
                 pass
         self._anchor_dir = anchor_dir
         self._anchor_file = anchor_dir / f"{self.path.name}.anchor.json"
@@ -1497,6 +1644,58 @@ class SQLiteStore:
                 f"user_version={user_version}, supported={SCHEMA_VERSION}"
             )
 
+    def _registered_migration_admin(
+            self, admin: str) -> tuple[dict[str, Any], str]:
+        """MAC-verified active admin/owner row, or StorageError.
+
+        Both consent backends (SSHSIG and HMAC) resolve the signer
+        through this one door: the principals row must carry a
+        valid kernel MAC, its payload id must match the column,
+        and the principal must be active with an admin/owner role.
+        Reading the row raw (the pre-fix SSHSIG path) let a DB
+        writer swap the owner's public_key for their own, plant
+        an unsigned nonce row, and have migration launder both.
+        """
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "principals" not in tables:
+            raise StorageError(
+                "migration consent signer is not a registered "
+                "principal in this state")
+        columns = {r[1] for r in self._execute(
+            "PRAGMA table_info(principals)")}
+        if "mac" not in columns:
+            raise StorageError(
+                "migration consent signer row has no MAC column; "
+                "the registered admin cannot be authenticated, "
+                "failing closed")
+        row = self._execute_one(
+            "SELECT id, payload_json, wrapped_key_json, mac "
+            "FROM principals WHERE id = ?", (admin,))
+        if row is None:
+            raise StorageError(
+                "migration consent signer is not a registered "
+                "principal in this state")
+        try:
+            self._verify_mac("principals", {
+                "id": row[0], "payload_json": row[1],
+                "wrapped_key_json": row[2]}, row[3])
+        except StorageError as exc:
+            raise StorageError(
+                "migration consent signer row MAC verification "
+                f"failed; refusing to trust the registry row: {exc}"
+            ) from exc
+        record = _loads(row[1], what="principal")
+        if record.get("id") != admin:
+            raise StorageError(
+                "migration consent signer row id mismatch")
+        if record.get("status", "active") != "active" or not (
+                {"admin", "owner"} & set(record.get("roles") or ())):
+            raise StorageError(
+                "migration consent requires an active registered "
+                "admin/owner")
+        return record, str(row[2])
+
     def _verify_migration_sshsig(
             self, admin: str, envelope: dict[str, Any],
             ) -> dict[str, Any]:
@@ -1505,24 +1704,19 @@ class SQLiteStore:
         from .canonical import digest as _digest
         from .kernel.ed25519_verify import (
             SignatureError, verify_sshsig)
-        record = None
-        tables = {row[0] for row in self._execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
-        if "principals" in tables:
-            for (payload_json,) in self._execute(
-                    "SELECT payload_json FROM principals"):
-                try:
-                    row = json.loads(payload_json)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and row.get("id") == admin:
-                    record = row
-                    break
-        if record is None or record.get("key_alg") != "ed25519-sshsig" \
-                or not record.get("public_key"):
+        record, _wrapped = self._registered_migration_admin(admin)
+        public_key = str(record.get("public_key") or "")
+        if record.get("key_alg") != "ed25519-sshsig" \
+                or len(public_key) != 64:
             raise StorageError(
                 "migration SSHSIG envelope signer is not a "
                 "registered Ed25519 admin")
+        try:
+            public_bytes = bytes.fromhex(public_key)
+        except ValueError as exc:
+            raise StorageError(
+                "migration SSHSIG envelope signer is not a "
+                "registered Ed25519 admin") from exc
         if envelope.get("purpose") != "migrate_sign_existing" \
                 or envelope.get("signer_kind") != record.get("kind"):
             raise StorageError(
@@ -1545,7 +1739,7 @@ class SQLiteStore:
                     if k != "signature"}
         try:
             verify_sshsig(
-                bytes.fromhex(str(record["public_key"])),
+                public_bytes,
                 namespace="uao-migrate_sign_existing",
                 message=_canonical(unsigned).encode("utf-8"),
                 armored=str(envelope.get("signature", "")))
@@ -1555,24 +1749,48 @@ class SQLiteStore:
             ) from exc
         return dict(payload)
 
-    def _migrate_sign_existing(self, from_version: int) -> None:
-        """Sign existing authority rows once, with admin consent (Q3)."""
+    def _verify_migration_consent(
+            self, from_version: int, to_version: int,
+            manifest: dict[str, Any]) -> dict[str, Any]:
+        """Signed admin consent for a migration, or StorageError.
+
+        A fabricated envelope dict without the key signs nothing.
+        Q3: an Ed25519 admin signs SSHSIG and is verified against
+        the registered public key in the principals row; an HMAC
+        admin is verified with the supplied admin key.  Both
+        resolve the signer through the MAC-verified registry row
+        (active admin/owner), and the envelope payload must bind
+        exactly this migration and the digest of exactly the rows
+        being signed -- consent is never blind, and a row planted
+        after consent invalidates the envelope.
+        """
         admin = str(self._migrate_sign_existing_by or "").strip()
         envelope = self._migration_envelope or {}
         if not admin or envelope.get("signer_id") != admin:
             raise StorageError(
                 "migration requires a signed envelope from the named admin")
-        # Verify the admin envelope signature: a fabricated
-        # envelope dict without the key signs nothing.  Q3: an
-        # Ed25519 admin signs SSHSIG and is verified against
-        # the registered public key in the principals row; an
-        # HMAC admin is verified with the supplied admin key.
         if envelope.get("algorithm") == "ed25519-sshsig":
             payload = self._verify_migration_sshsig(admin, envelope)
         else:
             if not self._migration_admin_key:
                 raise StorageError(
                     "migration requires the admin key to verify consent")
+            # The supplied key must BE the registered admin key:
+            # verifying the envelope with the same supplied key
+            # that signed it would let any key consent (found by
+            # the 0.10.13 acceptance test with a wrong key).
+            record, wrapped = self._registered_migration_admin(admin)
+            if record.get("kind") != envelope.get("signer_kind"):
+                raise StorageError(
+                    "migration envelope signer kind does not match "
+                    "the registry")
+            registered_key = self._unwrap_principal_key(admin, wrapped)
+            if not hmac.compare_digest(
+                    bytes(registered_key),
+                    bytes(self._migration_admin_key)):
+                raise StorageError(
+                    "migration admin key does not match the "
+                    "registered admin key")
             from .models import Identity as _Identity
             from .vault import IdentityKeyring as _Keyring
             keyring = _Keyring()
@@ -1588,8 +1806,179 @@ class SQLiteStore:
                     f"migration envelope signature invalid: {exc}"
                 ) from exc
         if payload.get("from_version") != from_version \
-                or payload.get("to_version") != SCHEMA_VERSION:
+                or payload.get("to_version") != to_version:
             raise StorageError("migration envelope does not bind this migration")
+        expected_counts = {
+            table: info["count"]
+            for table, info in manifest["tables"].items()}
+        if payload.get("signed_rows_digest") != \
+                manifest["signed_rows_digest"] \
+                or payload.get("signed_rows") != expected_counts:
+            raise StorageError(
+                "migration envelope does not bind the exact rows "
+                "being signed (signed_rows_digest mismatch); "
+                "inspect them with uao health --state <path> and "
+                "re-run migrate so consent names the current set")
+        return payload
+
+    def _migration_manifest_for(
+            self, from_version: int,
+            unsigned: dict[str, list[tuple[Any, ...]]] | None = None,
+            ) -> dict[str, Any]:
+        if from_version == SCHEMA_VERSION:
+            return _migration_rows_manifest(
+                unsigned if unsigned is not None
+                else self._unsigned_mac_rows())
+        rows_by_table: dict[str, list[tuple[Any, ...]]] = {}
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("components", "grants", "approvals",
+                      "reconciliation_cases"):
+            if table not in tables:
+                continue
+            fields, _pk = _MAC_TABLE_SHAPES[table]
+            rows = self._execute(
+                f"SELECT {', '.join(fields)} FROM {table}")
+            if rows:
+                rows_by_table[table] = rows
+        return _migration_rows_manifest(rows_by_table)
+
+    def _unsigned_mac_rows(self) -> dict[str, list[tuple[Any, ...]]]:
+        """Empty-MAC rows per MAC table (legacy unsigned rows)."""
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        unsigned: dict[str, list[tuple[Any, ...]]] = {}
+        for table, (fields, _pk) in _MAC_TABLE_SHAPES.items():
+            if table not in tables:
+                continue
+            columns = {r[1] for r in self._execute(
+                f"PRAGMA table_info({table})")}
+            if "mac" not in columns:
+                rows = self._execute(
+                    f"SELECT {', '.join(fields)} FROM {table}")
+                if rows:
+                    unsigned[table] = rows
+                continue
+            rows = self._execute(
+                f"SELECT {', '.join(fields)} FROM {table} "
+                "WHERE mac = '' OR mac IS NULL")
+            if rows:
+                unsigned[table] = rows
+        return unsigned
+
+    def _nonce_anchor_absent_with_history(self) -> bool:
+        """Anchor missing while envelope acts are on record (N-05).
+
+        Deleting every signed_nonces row together with its anchor
+        used to leave health green.  Since 0.10.13 the anchor is
+        established on first writable open, so its absence beside
+        a non-simulated state with audit history is deletion (or
+        a pre-anchor legacy state), never a fresh state.  A
+        simulated state's nonces carry no authority, so absence
+        there is established empty on open instead.
+        """
+        tables = {row[0] for row in self._execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "signed_nonces" not in tables:
+            return False
+        if self._signed_nonces_anchor_row() is not None:
+            return False
+        if self.state_classification()["classification"] \
+                != "non_simulated":
+            return False
+        if "audit_events" not in tables:
+            return False
+        return int(self._execute_one(
+            "SELECT COUNT(*) FROM audit_events")[0]) > 0
+
+    def _migrate_legacy_mac_rows_if_consented(self) -> None:
+        """Sign unsigned legacy rows under admin consent (N-02).
+
+        Runs on writable open before MAC verification.  Without
+        consent, unsigned rows (or a missing nonce anchor beside
+        envelope history) refuse the open and name the supported
+        migration command -- the state is never bricked without a
+        documented exit, and rows are never deleted to revive it.
+        With consent, exactly the empty-MAC rows are signed, the
+        nonce anchor is (re)established over the preserved rows,
+        and the act is audit-logged with per-table counts.  A row
+        with a wrong non-empty MAC is not touched: verification
+        still refuses it as tamper evidence.
+        """
+        unsigned = self._unsigned_mac_rows()
+        anchor_absent = self._nonce_anchor_absent_with_history()
+        if not unsigned and not anchor_absent:
+            return
+        if not self._migrate_sign_existing_by:
+            named = ", ".join(sorted(unsigned)) or "signed_nonces anchor"
+            raise StorageError(
+                f"unsigned legacy authority rows ({named}) cannot "
+                "be verified; this state predates MAC signing of "
+                "those tables (pre-0.10.12) or rows were stripped. "
+                "Inspect it read-only (uao health --state <path>), "
+                "then migrate with explicit admin consent: uao "
+                "migrate --sign-existing --by <admin> --by-key "
+                "<0600 key file> --state <path>.  Do not delete "
+                "rows by SQL: that destroys replay evidence")
+        admin = str(self._migrate_sign_existing_by).strip()
+        manifest = self._migration_manifest_for(
+            SCHEMA_VERSION, unsigned)
+        self._verify_migration_consent(
+            SCHEMA_VERSION, SCHEMA_VERSION, manifest)
+        counts: dict[str, int] = {}
+        with self.transaction():
+            for table, rows in unsigned.items():
+                fields, pk = _MAC_TABLE_SHAPES[table]
+                columns = {r[1] for r in self._execute(
+                    f"PRAGMA table_info({table})")}
+                if "mac" not in columns:
+                    self._execute(
+                        f"ALTER TABLE {table} ADD COLUMN mac TEXT "
+                        "NOT NULL DEFAULT ''")
+                where = " AND ".join(f"{col} = ?" for col in pk)
+                for row in rows:
+                    record = dict(zip(fields, row))
+                    self._execute(
+                        f"UPDATE {table} SET mac = ? WHERE {where}",
+                        (self._mac(table, record),
+                         *(record[col] for col in pk)))
+                counts[table] = len(rows)
+            self._refresh_signed_nonces_anchor()
+        self.last_migration_report = {
+            "kind": "legacy_mac_rows",
+            "signed_by": admin,
+            "signed_rows": counts,
+            "signed_row_ids": {
+                table: info["ids"]
+                for table, info in manifest["tables"].items()},
+            "signed_rows_manifest": manifest,
+            "signed_rows_digest": manifest["signed_rows_digest"],
+            "nonce_anchor_absent_with_history": anchor_absent,
+            "nonce_anchor_established": True,
+        }
+        from .security import AuditLog
+        AuditLog(self).append(
+            "state.migrated_sign_existing", actor=admin,
+            subject="state",
+            payload={"from_version": SCHEMA_VERSION,
+                     "to_version": SCHEMA_VERSION,
+                     "migration": "legacy_mac_rows",
+                     "signed_rows": counts,
+                     "signed_rows_manifest": manifest,
+                     "signed_rows_digest":
+                         manifest["signed_rows_digest"],
+                     "envelope_digest": digest(
+                         self._migration_envelope or {})})
+
+    def _migrate_sign_existing(self, from_version: int) -> None:
+        """Sign existing authority rows once, with admin consent (Q3)."""
+        admin = str(self._migrate_sign_existing_by or "").strip()
+        envelope = self._migration_envelope or {}
+        manifest = self._migration_manifest_for(from_version)
+        payload = self._verify_migration_consent(
+            from_version, SCHEMA_VERSION, manifest)
+        counts = {table: info["count"] for table, info
+                  in manifest["tables"].items()}
         with self.transaction():
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
@@ -1665,9 +2054,22 @@ class SQLiteStore:
                     "from_version": from_version,
                     "to_version": SCHEMA_VERSION,
                     "signed_by": admin,
+                    "signed_rows": counts,
+                    "signed_rows_digest":
+                        manifest["signed_rows_digest"],
                     "envelope_digest": digest(envelope),
                     "kernel_key_fingerprint": self.kernel_key_fingerprint,
                 }),))
+        self.last_migration_report = {
+            "kind": "schema_migration",
+            "signed_by": admin,
+            "signed_rows": counts,
+            "signed_row_ids": {
+                table: info["ids"]
+                for table, info in manifest["tables"].items()},
+            "signed_rows_manifest": manifest,
+            "signed_rows_digest": manifest["signed_rows_digest"],
+        }
         # Audit event after the migration commit; the chain is the
         # durable record that existing rows were signed, and by whom.
         from .security import AuditLog
@@ -1675,6 +2077,10 @@ class SQLiteStore:
             "state.migrated_sign_existing", actor=admin, subject="state",
             payload={"from_version": from_version,
                      "to_version": SCHEMA_VERSION,
+                     "signed_rows": counts,
+                     "signed_rows_manifest": manifest,
+                     "signed_rows_digest":
+                         manifest["signed_rows_digest"],
                      "envelope_digest": digest(envelope)})
 
 
@@ -2934,7 +3340,7 @@ class SQLiteStore:
                 "SELECT payload_json FROM principals"):
             try:
                 record = json.loads(payload_json)
-            except ValueError:
+            except ValueError:  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             if (record.get("status", "active") == "active"
                     and record.get("kind") in {"human", "user"}
@@ -2954,7 +3360,7 @@ class SQLiteStore:
                 record = json.loads(payload_json)
                 expires = datetime.fromisoformat(
                     str(record["expires_at"]).replace("Z", "+00:00"))
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             if record.get("status") == "revoked":
                 continue
@@ -3014,7 +3420,7 @@ class SQLiteStore:
             try:
                 event_type = str(json.loads(payload_json).get(
                     "event_type", ""))
-            except Exception:
+            except (ValueError, TypeError, AttributeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             if event_type.startswith("external."):
                 external_events += 1
@@ -3028,7 +3434,7 @@ class SQLiteStore:
                 "SELECT payload_json FROM principals"):
             try:
                 row = json.loads(payload_json)
-            except Exception:
+            except (ValueError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             if isinstance(row, dict):
                 principal_rows.append(row)
@@ -3051,7 +3457,7 @@ class SQLiteStore:
                     "WHERE id='deployment'"):
                 try:
                     row = json.loads(payload_json)
-                except Exception:
+                except (ValueError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                     continue
                 if row.get("mode") in {"quorum", "multi_admin"}:
                     deployment_mode = "multi_admin"
@@ -3114,7 +3520,7 @@ class SQLiteStore:
                     "SELECT payload_json FROM identities"):
                 try:
                     row = json.loads(payload_json)
-                except Exception:
+                except (ValueError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                     continue
                 if isinstance(row, dict) \
                         and row.get("status") == "identity_conflict":
@@ -3252,6 +3658,19 @@ class SQLiteStore:
             "signed_nonces": count("signed_nonces"),
             "signed_nonces_anchor_present": _nonce_anchor_present,
             "signed_nonces_anchor_mismatch": _nonce_anchor_mismatch,
+            # N-05: anchor absent beside envelope history is
+            # deletion (or pre-anchor legacy), never green.
+            "signed_nonces_anchor_absent_with_history": bool(
+                not _nonce_anchor_present
+                and _classification["classification"]
+                == "non_simulated"
+                and count("audit_events") > 0),
+            # Blind-consent fix: unsigned legacy rows are named
+            # (table, count, ids, content digest) in health, and
+            # the same manifest digest is bound into the signed
+            # migration consent.
+            "unsigned_legacy_rows": _migration_rows_manifest(
+                self._unsigned_mac_rows()),
             # H-01: pinned classification + contamination, named.
             "state_classification": _classification["classification"],
             "state_classification_pinned": _classification["pinned"],

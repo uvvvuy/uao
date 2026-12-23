@@ -500,7 +500,7 @@ class _Kit:
                     self.subject.handler, self.subject.secret_arguments,
                     self.key("secret-canary"),
                 )
-            except Exception:
+            except Exception:  # silent-ok: probe failure is no evidence; case stays open
                 pass  # the error text is captured and scanned below
         problems: list[str] = []
         for item in self.captured:

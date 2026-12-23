@@ -684,3 +684,48 @@ the fix, in 0.10.1.
   not an entropy proof; a word outside the list stays
   outside the claim.  No message shape changes; the
   bump is the lock's rule for any frozen-file change.
+
+## ABI 25 (2026-12-22, local; audit fixes on 0.10.11, release 0.10.12)
+
+- Locked files changed: `canonical.py` (role/company
+  dictionary words and digit-run sequence detection in
+  `weak_key_marker`), `gateway.py` (unknown-outcome block
+  at resource+operation level), `kernel/core.py` and
+  `kernel/principals.py` (simulated/non-simulated state
+  classification pinned by MAC and derived from file
+  content; simulated profiles refuse a non-simulated
+  state before any write).  Declared contract changes:
+  signature audience mandatory, v1 signatures refused,
+  `deployment_mode=multi_admin`.  Entry added in
+  0.10.13; it was missing from this file in 0.10.12.
+
+## ABI 26 (2026-12-23, local; re-audit fixes on 0.10.12, release 0.10.13)
+
+- Locked files changed: `canonical.py` (`human_phrase_key`
+  dominance detector: identity/cluster keys must be
+  generated, not human phrases -- one exempting feature
+  no longer exempts the whole phrase) and `gateway.py`
+  (silent-exception justification comments, audit N-06;
+  no behaviour change there).  Declared contract changes:
+  server-configured/derived signature audience with
+  mandatory Host and wildcard/unspecified audiences
+  refused, human-phrase identity/cluster keys refused,
+  and a non-simulated state without a nonces anchor
+  requires a signed migration.  No message shape
+  changes beyond those declared; the bump is the lock's
+  rule for any frozen-file change.
+
+## ABI 27 (2026-12-23, local; evening attack fixes folded into 0.10.13)
+
+- Locked files changed: `canonical.py` (`human_phrase_key`
+  folds case and separator choice -- all-caps, underscore,
+  alternating-case concatenation, double leet, digit
+  separators, vowel-dropped skeletons, half-phrase/half-pad
+  no longer exempt a composed identity/cluster key).
+  Declared contract changes outside the lock: migration
+  consent resolves the signer through the MAC-verified
+  registry row (active admin/owner) on both SSHSIG and HMAC
+  paths and binds the exact signed-rows manifest digest;
+  derived loopback audience stays inside one address family
+  ([::1] does not accept 127.0.0.1/localhost signatures).
+  The bump is the lock's rule for any frozen-file change.

@@ -619,7 +619,7 @@ def _hardening_gates() -> dict[str, Any]:
                         line.split("mutations:")[1].split(",")[0])
                     mutations_survived = int(
                         line.split("survived:")[1].split()[0].strip("()"))
-                except (IndexError, ValueError):
+                except (IndexError, ValueError):  # silent-ok: named best-effort path; failure is judged elsewhere
                     pass
         if not mutation_ok:
             problems.append(

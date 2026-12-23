@@ -1324,7 +1324,7 @@ def verify_use(*, events, grants, grant_backing, sessions,
                                             allowed_refs)
                                     if marked != resolved:
                                         candidates.append(marked)
-                                except ValueError:
+                                except ValueError:  # silent-ok: candidate rejected; verification continues
                                     pass
                                 args_digest = str(
                                     attempt_row.get(

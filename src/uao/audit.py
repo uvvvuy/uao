@@ -384,7 +384,7 @@ def export_audit(state_path: str, out_path: str) -> dict[str, Any]:
             try:
                 envelope = json.loads(
                     str(event.get("envelope_json") or ""))
-            except ValueError:
+            except ValueError:  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             return {"envelope": envelope,
                     "manifest": record.get("manifest"),
@@ -1130,7 +1130,7 @@ def verify_external(allowed_signers_path: str, export_path: str,
                 raise UAOError("attestation lists no artifacts")
             attested_superseded.setdefault(signer, set()).update(
                 str(item) for item in listed)
-        except Exception:  # noqa: BLE001 - judged in main loop
+        except Exception:  # noqa: BLE001 - judged in main loop silent-ok: unreadable entry skipped in a data-only scan
             pass  # the artifact loop below names this failure
     seen_artifacts: set[tuple[str, str, str, str]] = set()
     seen_envelope_nonces: dict[tuple[str, str, str], str] = {}

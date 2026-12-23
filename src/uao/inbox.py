@@ -121,7 +121,7 @@ def _parse_scalar(text: str) -> Any:
         return [] if not inner else [_parse_scalar(part) for part in inner.split(",")]
     try:
         return int(text)
-    except ValueError:
+    except ValueError:  # silent-ok: parse probe; caller handles the None path
         pass
     try:
         return float(text)
@@ -269,7 +269,7 @@ def _parse_ip_loose(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address 
     text = host.strip().strip("[]").split("%", 1)[0]
     try:
         return ipaddress.ip_address(text)
-    except ValueError:
+    except ValueError:  # silent-ok: parse probe; caller handles the None path
         pass
     if re.fullmatch(r"[0-9a-fA-FxX.]+", text) and any(ch.isdigit() for ch in text):
         try:

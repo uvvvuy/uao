@@ -59,7 +59,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .canonical import redact, scrub_text, weak_key_marker
+from .canonical import (
+    human_phrase_key, redact, scrub_text, weak_key_marker,
+)
 from .errors import UAOError, ValidationError
 from .models import Identity
 from .ops import health_report
@@ -180,12 +182,14 @@ def _validate_identity_key(identity_id: str, key: bytes, *, minimum: int) -> Non
             f"({len(key)} bytes; minimum {minimum})"
         )
     lowered = key.decode("utf-8", "ignore").lower()
-    if lowered == identity_id.lower() or weak_key_marker(key) is not None:
+    if lowered == identity_id.lower() or weak_key_marker(key) is not None \
+            or human_phrase_key(key):
         raise ValidationError(
-            f"identity {identity_id!r} key is a known weak or "
-            "placeholder/sample value; generate a long random key "
-            "per identity (the shipped example values are public "
-            "and refused)")
+            f"identity {identity_id!r} key is a known weak, "
+            "placeholder/sample, or human-phrase value; generate "
+            "a long random key per identity (the shipped example "
+            "values are public and refused, and a phrase built "
+            "from names/words/a year is guessable however long)")
     if len(set(key)) < 6:
         raise ValidationError(f"identity {identity_id!r} key has too little variety")
     classes = sum((
@@ -310,6 +314,98 @@ def _check_tls_file(path: str, *, label: str, private: bool = False) -> Path:
     return candidate
 
 
+
+def normalize_audience(value: str) -> str:
+    """Canonical ``host:port`` audience, or ValidationError.
+
+    Audit N-01 on 0.10.12: the audience was compared with the
+    client-supplied ``Host`` header, so a signature captured for
+    service A replayed on service B by keeping ``Host: A`` (or
+    dropping Host).  The expected audience is now server-configured
+    (``ServiceConfig.audiences`` / ``UAO_AUDIENCES`` / ``--audience``)
+    or derived from the bind address; the client's Host header is
+    never the authority.  A port is mandatory: two services on one
+    host differ only by port, and a port-less audience would be a
+    cross-service replay token again.  Wildcard/unspecified hosts
+    (``*``, ``0.0.0.0``, ``[::]``) are not audiences -- configuring
+    one would accept signatures for any service -- and numeric or
+    IPv6 hosts canonicalise through ipaddress so alternate
+    spellings cannot split one audience into two.
+    """
+    import ipaddress as _ipaddress
+
+    text = str(value or "").strip().lower()
+    if (not text or any(ch.isspace() or ord(ch) < 32 for ch in text)
+            or "://" in text or "/" in text or "@" in text
+            or "?" in text or "#" in text
+            or "_" in text):
+        raise ValidationError(
+            f"audience {value!r} must be a bare host:port")
+    if text.startswith("["):
+        host, sep, port_text = text[1:].partition("]:")
+        if not sep or not host:
+            raise ValidationError(
+                f"audience {value!r} must be [ipv6]:port")
+        try:
+            address = _ipaddress.IPv6Address(host)
+        except ValueError:
+            raise ValidationError(
+                f"audience {value!r} has a bad IPv6 host") from None
+        if address.is_unspecified:
+            raise ValidationError(
+                f"audience {value!r} is a wildcard, not a service")
+        host = f"[{address.compressed}]"
+    else:
+        host, sep, port_text = text.rpartition(":")
+        if not sep or not host or ":" in host:
+            raise ValidationError(
+                f"audience {value!r} must be host:port with an "
+                "explicit port")
+        host = host.rstrip(".")
+        if not host or host.startswith(".") or ".." in host:
+            raise ValidationError(f"audience {value!r} has a bad host")
+        if all(ch in "0123456789.xabcdef" for ch in host) and (
+                host[0].isdigit()):
+            # Numeric host: only canonical dotted-quad IPv4.
+            # 127.000.0.1 / 0x7f000001 / 2130706433 spellings are
+            # refused, never canonicalised into a second audience.
+            try:
+                address = _ipaddress.IPv4Address(host)
+            except ValueError:
+                raise ValidationError(
+                    f"audience {value!r} numeric host must be "
+                    "canonical dotted-quad IPv4") from None
+            if str(address) != host or address.is_unspecified:
+                raise ValidationError(
+                    f"audience {value!r} numeric host must be "
+                    "canonical dotted-quad IPv4, not a wildcard")
+            host = str(address)
+        else:
+            try:
+                host = host.encode("idna").decode("ascii")
+            except (UnicodeError, ValueError):
+                raise ValidationError(
+                    f"audience {value!r} has a bad host") from None
+            labels = host.split(".")
+            if len(host) > 253 or any(
+                    not label or len(label) > 63
+                    or label.startswith("-") or label.endswith("-")
+                    or not all(ch.isalnum() or ch == "-"
+                               for ch in label)
+                    for label in labels):
+                raise ValidationError(
+                    f"audience {value!r} has a bad host")
+    try:
+        port = int(port_text)
+    except ValueError:
+        raise ValidationError(
+            f"audience {value!r} port must be an integer") from None
+    if str(port) != port_text or not (1 <= port <= 65535):
+        raise ValidationError(
+            f"audience {value!r} port must be in 1..65535")
+    return f"{host}:{port}"
+
+
 @dataclass
 class ServiceConfig:
     state_path: str
@@ -327,6 +423,12 @@ class ServiceConfig:
     tls_client_cafile: str | None = None
     # Exact allowlisted CORS origins; empty = CORS fully closed.
     cors_origins: tuple[str, ...] = ()
+    # Server-configured signature audiences (host:port), audit
+    # N-01: empty = derive from the bind host:port (plus loopback
+    # aliases).  Behind a proxy or on a wildcard bind, configure the
+    # public host:port clients sign for; the client Host header is
+    # never trusted to name this service.
+    audiences: tuple[str, ...] = ()
     # Round 5 P4 (W1): an owner key inside this automated
     # process is a declared delegation or it refuses startup.
     # The preferred production path holds no owner key at all:
@@ -437,6 +539,16 @@ def validate_service_config(config: ServiceConfig) -> None:
     except TypeError:
         raise ValidationError("cors_origins must be a collection of origins") from None
     config.cors_origins = tuple(dict.fromkeys(normalized))
+    if isinstance(config.audiences, str):
+        raw_audiences: Any = (config.audiences,)
+    else:
+        raw_audiences = config.audiences
+    try:
+        config.audiences = tuple(dict.fromkeys(
+            normalize_audience(a) for a in raw_audiences))
+    except TypeError:
+        raise ValidationError(
+            "audiences must be a collection of host:port values") from None
     # TLS pairing and files.
     for attr in ("tls_certfile", "tls_keyfile", "tls_client_cafile"):
         value = getattr(config, attr)
@@ -508,7 +620,7 @@ def build_tls_context(config: ServiceConfig) -> ssl.SSLContext | None:
             "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:"
             "DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384"
         )
-    except ssl.SSLError:
+    except ssl.SSLError:  # silent-ok: platform TLS defaults remain in force
         pass  # platform defaults still enforce TLS >= 1.2 above
     try:
         context.load_cert_chain(
@@ -537,8 +649,10 @@ def sign_request(
     (host) so a captured signature cannot be replayed against a
     different query, media type, or service.  Audit L-02 on
     0.10.11: legacy v1 signatures are no longer accepted at all and
-    ``audience`` is mandatory in ``authenticate`` -- a signature
-    without a bound audience is a cross-service replay token.
+    ``audience`` is mandatory in ``authenticate`` and must equal a
+    server-configured/derived audience of that service (audit
+    N-01 on 0.10.12: comparing it with the client Host header made
+    it a cross-service replay token again).
     """
     body_digest = hashlib.sha256(body).hexdigest()
     message = (
@@ -573,6 +687,9 @@ def signed_headers(
         "Content-Type": content_type,
     }
     headers["X-UAO-Audience"] = audience
+    # Host is required by authenticate (its absence is refused);
+    # it must name the same service the signature is bound to.
+    headers["Host"] = audience
     return headers
 
 
@@ -658,6 +775,44 @@ class UaoService:
         self.queue = JobQueue(config.queue_path) if config.queue_path else None
         self._kernel_process: Any = None
         self.kernel_mode = "process"
+        # Actual bound port once make_server binds (config.port may
+        # be 0 = ephemeral); the derived audience uses it.
+        self._bound_port: int | None = None
+
+    def expected_audiences(self) -> frozenset[str]:
+        """Audiences this service accepts signatures for (N-01).
+
+        Server-side only: configured audiences win; otherwise the
+        bind host:port, with loopback aliases kept inside one
+        address family (a service bound to 127.0.0.1 is the same
+        service reached as localhost; a service bound to ::1
+        accepts only [::1], so a signature for the v4 sibling on
+        the same port does not replay onto the v6 service, and
+        localhost -- which resolves to either family -- is not
+        derived for v6).  A
+        wildcard bind derives no usable audience, so signatures
+        fail closed until audiences are configured.
+        """
+        if self.config.audiences:
+            return frozenset(self.config.audiences)
+        port = self._bound_port or self.config.port
+        if not port:
+            return frozenset()
+        host = self.config.host.strip().lower()
+        if host in {"0.0.0.0", "::", "[::]"}:
+            return frozenset()
+        hosts = {host}
+        if host in {"127.0.0.1", "localhost"}:
+            hosts |= {"127.0.0.1", "localhost"}
+        elif host in {"::1", "[::1]"}:
+            hosts = {"[::1]"}
+        out = set()
+        for item in hosts:
+            try:
+                out.add(normalize_audience(f"{item}:{port}"))
+            except ValidationError:  # silent-ok: named best-effort path; failure is judged elsewhere
+                continue
+        return frozenset(out)
 
     @property
     def nonce_quota_per_identity(self) -> int:
@@ -809,7 +964,27 @@ class UaoService:
             raise _ApiError(
                 401, "audience required",
                 "التوقيع بلا audience مرفوض؛ وقّع لمضيف هذه الخدمة تحديدًا")
-        if host and audience.lower() != host.lower():
+        # N-01: the audience must name THIS service as configured
+        # or derived server-side; the client Host header cannot
+        # vouch for it (keeping Host: A replayed A's signature on
+        # B, and dropping Host skipped the old check entirely).
+        try:
+            audience = normalize_audience(audience)
+        except ValidationError:
+            raise _ApiError(401, "audience mismatch",
+                            "التوقيع لخدمة أخرى") from None
+        if audience not in self.expected_audiences():
+            raise _ApiError(401, "audience mismatch", "التوقيع لخدمة أخرى")
+        if not host:
+            raise _ApiError(
+                401, "host required",
+                "ترويسة Host مفقودة؛ الطلب بلا مضيف مرفوض")
+        host_norm = host.strip().lower().rstrip(".")
+        audience_host = audience.rpartition(":")[0]
+        audience_port = audience.rpartition(":")[2]
+        if host_norm != audience and not (
+                audience_port in {"80", "443"}
+                and host_norm == audience_host):
             raise _ApiError(401, "audience mismatch", "التوقيع لخدمة أخرى")
         if method.upper() == "POST" and body and content_type != "application/json":
             raise _ApiError(415, "content type must be application/json",
@@ -1607,7 +1782,7 @@ def make_server(service: UaoService) -> ThreadingHTTPServer:
                         b"HTTP/1.1 503 Service Unavailable\r\n"
                         b"Content-Length: 0\r\nConnection: close\r\n\r\n"
                     )
-                except OSError:
+                except OSError:  # silent-ok: best-effort cleanup of an already-dead resource
                     pass
                 self.shutdown_request(request)
                 return
@@ -1643,6 +1818,9 @@ def make_server(service: UaoService) -> ThreadingHTTPServer:
                 f"cannot start TLS listener: {type(exc).__name__}"
             ) from None
     server.tls_enabled = tls_enabled  # type: ignore[attr-defined]
+    # N-01: the derived audience binds the actual bound port, so
+    # an ephemeral-port service still refuses sibling signatures.
+    service._bound_port = int(server.server_address[1])
     return server
 
 
@@ -1665,6 +1843,7 @@ def config_from_env(
     tls_keyfile: str | None = None,
     tls_client_cafile: str | None = None,
     cors_origins: tuple[str, ...] | None = None,
+    audiences: tuple[str, ...] | None = None,
 ) -> ServiceConfig:
     """Build config from safe environment settings.
 
@@ -1727,6 +1906,11 @@ def config_from_env(
                 key=entry["key"].encode("utf-8"),
                 roles=frozenset(roles),
             )
+    if audiences is None:
+        raw_audiences = os.environ.get("UAO_AUDIENCES", "").strip()
+        audiences = tuple(
+            part.strip() for part in raw_audiences.split(",")
+            if part.strip())
     if cors_origins is None:
         raw_cors = os.environ.get("UAO_CORS_ORIGINS", "").strip()
         cors_origins = tuple(
@@ -1745,6 +1929,7 @@ def config_from_env(
             tls_client_cafile or os.environ.get("UAO_TLS_CLIENT_CA") or None
         ),
         cors_origins=cors_origins,
+        audiences=audiences,
         owner_principal_id=os.environ.get("UAO_OWNER_PRINCIPAL") or None,
         owner_key_file=os.environ.get("UAO_OWNER_KEY_FILE") or None,
         # P4: UAO_OWNER_KEY_FILE alone never delegates silently;
@@ -1785,7 +1970,7 @@ def serve(config: ServiceConfig) -> dict[str, Any]:
     print(f"UAO local service: {scheme}://{host}:{port}/ui (Ctrl+C to stop)", flush=True)
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
+    except KeyboardInterrupt:  # silent-ok: operator stop
         pass
     finally:
         server.shutdown()

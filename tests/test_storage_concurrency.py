@@ -31,7 +31,79 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from uao.storage import SQLiteStore
 
 
+class _LockCheckingCursor:
+    """Cursor proxy recording whether fetch ran under the lock."""
+
+    def __init__(self, cursor, lock, violations):
+        self._cursor = cursor
+        self._lock = lock
+        self._violations = violations
+
+    def fetchall(self):
+        # Deterministic (audit N-09): if fetchall runs outside
+        # store._lock, another thread can acquire it right now.
+        # The old race test killed m159 only when scheduling
+        # cooperated (3/6 survivals under load); this check does
+        # not depend on timing at all.
+        acquired = []
+
+        def probe():
+            if self._lock.acquire(blocking=False):
+                acquired.append(True)
+                self._lock.release()
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join(timeout=10)
+        if acquired:
+            self._violations.append("fetchall outside store lock")
+        return self._cursor.fetchall()
+
+    @property
+    def rowcount(self):
+        return self._cursor.rowcount
+
+
+class _LockCheckingConnection:
+    def __init__(self, conn, lock, violations):
+        self._conn = conn
+        self._lock = lock
+        self._violations = violations
+
+    def execute(self, sql, params=()):
+        return _LockCheckingCursor(
+            self._conn.execute(sql, params), self._lock,
+            self._violations)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
 class StorageConcurrencyTests(unittest.TestCase):
+    def test_fetchall_runs_under_store_lock_deterministic(self):
+        # N-09 killer for m159-cursor-escapes-lock: rows must be
+        # fetched while the store lock is held, proven by lock
+        # ownership at fetch time, not by a timing race.
+        with tempfile.TemporaryDirectory() as tmp:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                store = SQLiteStore(Path(tmp) / "state.db")
+            store.save_record(
+                "plan_approvals", {"id": "seed-1", "status": "ok"})
+            violations: list[str] = []
+            real_conn = store._conn
+            store._conn = _LockCheckingConnection(
+                real_conn, store._lock, violations)
+            try:
+                rows = store.load_records("plan_approvals")
+                self.assertEqual([r["id"] for r in rows], ["seed-1"])
+                store.save_record(
+                    "signed_nonces", {"id": "n-1", "v": 1})
+            finally:
+                store._conn = real_conn
+                store.close()
+            self.assertEqual(violations, [])
+
     def test_concurrent_read_write_no_cursor_corruption(self):
         errors: list[str] = []
         stop = threading.Event()

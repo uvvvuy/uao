@@ -192,14 +192,42 @@ _NAT64_NETWORKS = (
     ipaddress.ip_network("64:ff9b::/96"),
     ipaddress.ip_network("64:ff9b:1::/48"),
 )
+# Audit N-03 on 0.10.12 (M-01 residue): SIIT IPv4-translated
+# ::ffff:0:0/96 (RFC 2765/6145) embeds an IPv4 in its low 32 bits
+# and Python calls it global, so ::ffff:0:7f00:1 (127.0.0.1) and
+# ::ffff:0:a9fe:a9fe (169.254.169.254) passed.  Refused outright
+# like NAT64, public embedded address included: this client never
+# needs SIIT translation to reach a public origin.  Deprecated
+# site-local fec0::/10 is likewise is_global in Python; it is not
+# a public destination and is refused by prefix.
+_REFUSED_NETWORKS = _NAT64_NETWORKS + (
+    ipaddress.ip_network("0:0:0:0:ffff::/96"),
+    ipaddress.ip_network("fec0::/10"),
+)
+# Adjacent-door sweep on the N-03 fix: is_global alone calls
+# multicast, ORCHID, SRv6 SIDs and documentation ranges global.
+# The SSRF guard accepts only ordinary global unicast: every IANA
+# special-purpose range that is not a normal public destination
+# is refused by prefix, v4 and v6 alike.
+_SPECIAL_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
+    # IPv4 special-purpose (AS112/AMT/6to4-relay anycast and
+    # protocol assignments are not ordinary origins).
+    "192.0.0.0/24", "192.31.196.0/24", "192.52.193.0/24",
+    "192.88.99.0/24", "192.175.48.0/24",
+    # IPv6: multicast, protocol assignments (incl. ORCHID
+    # 2001:20::/28, AMT, AS112), documentation, SRv6 SIDs,
+    # discard-only.
+    "ff00::/8", "2001::/23", "2001:db8::/32", "3fff::/20",
+    "5f00::/16", "100::/64",
+))
 
 
 def _embedded_ipv4s(ip: Any) -> list[Any]:
     """IPv4 addresses embedded in IPv6 translation forms.
 
-    Covers IPv4-mapped, 6to4, Teredo (server and client), and the
-    deprecated IPv4-compatible form; NAT64 is refused by prefix
-    above before this is consulted.
+    Covers IPv4-mapped, 6to4, Teredo (server and client), the
+    deprecated IPv4-compatible form, and ISATAP; NAT64 and SIIT
+    are refused by prefix above before this is consulted.
     """
     out: list[Any] = []
     if not isinstance(ip, ipaddress.IPv6Address):
@@ -213,13 +241,22 @@ def _embedded_ipv4s(ip: Any) -> list[Any]:
     if int(ip) >> 32 == 0 and int(ip) > 1:
         # ::a.b.c.d IPv4-compatible (excluding :: and ::1).
         out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if (int(ip) >> 32) & 0xFFFFFFFF == 0x00005EFE:
+        # ISATAP interface identifier ::0:5efe:a.b.c.d embeds the
+        # IPv4 endpoint in the low 32 bits under any prefix.
+        out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return out
 
 
 def _ip_is_private(ip_text: str) -> bool:
     ip = ipaddress.ip_address(ip_text)
     if isinstance(ip, ipaddress.IPv6Address) and any(
-            ip in network for network in _NAT64_NETWORKS):
+            ip in network for network in _REFUSED_NETWORKS):
+        return True
+    if any(ip in network for network in _SPECIAL_NETWORKS
+           if ip.version == network.version):
+        return True
+    if ip.is_multicast or ip.is_unspecified or ip.is_reserved:
         return True
     # A translation form is only as public as the IPv4 it embeds:
     # 2002:7f00:1:: (6to4) and friends must not launder loopback
@@ -505,7 +542,7 @@ class SafeHttpClient:
                 for item in (sock, raw_sock):
                     if item is not None:
                         try: item.close()
-                        except OSError: pass
+                        except OSError: pass  # silent-ok: best-effort cleanup of an already-dead resource
         raise IsolationError(scrub_text(f"HTTP call failed: {last_error}"))
 
 @dataclass
@@ -553,7 +590,7 @@ def _apply_limits(limits: ResourceLimits) -> Callable[[], None]:
             resource.setrlimit(
                 resource.RLIMIT_NPROC, (limits.max_processes, limits.max_processes)
             )
-        except (ValueError, OSError):
+        except (ValueError, OSError):  # silent-ok: named best-effort path; failure is judged elsewhere
             pass
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
@@ -629,9 +666,9 @@ def _run_process_bytes(
         try: os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             try: proc.kill()
-            except ProcessLookupError: pass
+            except ProcessLookupError: pass  # silent-ok: process already dead
         try: proc.wait(timeout=5)
-        except subprocess.TimeoutExpired: pass
+        except subprocess.TimeoutExpired: pass  # silent-ok: still running after grace; kill follows
     try:
         while selector.get_map():
             remaining = deadline - time.monotonic()
@@ -646,7 +683,7 @@ def _run_process_bytes(
                     try:
                         written = os.write(stream.fileno(), pending[:65536])
                         pending = pending[written:]
-                    except (BlockingIOError, InterruptedError):
+                    except (BlockingIOError, InterruptedError):  # silent-ok: non-blocking retry; loop re-attempts
                         continue
                     except (BrokenPipeError, OSError):
                         pending = memoryview(b"")
@@ -655,7 +692,7 @@ def _run_process_bytes(
                     continue
                 try:
                     chunk = os.read(stream.fileno(), 65536)
-                except (BlockingIOError, InterruptedError):
+                except (BlockingIOError, InterruptedError):  # silent-ok: non-blocking retry; loop re-attempts
                     continue
                 if not chunk:
                     selector.unregister(stream); continue
@@ -670,7 +707,7 @@ def _run_process_bytes(
         selector.close()
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             try: stream.close()
-            except OSError: pass
+            except OSError: pass  # silent-ok: best-effort cleanup of an already-dead resource
     remaining = deadline - time.monotonic()
     try:
         returncode = proc.wait(timeout=max(0.0, remaining))

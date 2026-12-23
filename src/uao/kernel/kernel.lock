@@ -1,9 +1,9 @@
 {
-  "abi": "25",
+  "abi": "27",
   "files": {
-    "src/uao/canonical.py": "e853d258c4c3f8e3b7a306ff857dd78c9d203f2aca608335d4557d7add21702f",
+    "src/uao/canonical.py": "aae823af398524069dc6c52a71140f18193265d5b6f7c14ed0cdad9003fe0f73",
     "src/uao/errors.py": "7f092307ec87b86c41b2b2e8ba71316beeea90587720e63110d4598807c2978b",
-    "src/uao/gateway.py": "a34a8d061fbb0f9cad7ac760c5fa8011190008dc87acc165d60b9ddc8ef5ad74",
+    "src/uao/gateway.py": "abf4f65b705e92d3647038a91d03b1a9bb7a4fa3e511a33f9453102fd2ef095c",
     "src/uao/kernel/__init__.py": "fe15037ab142396757e722bb3a73d5eb534278674ba20afd9962573b27aaeb72",
     "src/uao/kernel/actor_bindings.py": "4aa4eac4996726ca0d11d51f77740ee6655b55a84bfac31c3fbcefdeea2f32f6",
     "src/uao/kernel/authority_table.py": "439d8c80e79d2c1a86f3c772766c7d6abf20f2b085ab8a42e5c953e68510b991",

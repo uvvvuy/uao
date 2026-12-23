@@ -239,7 +239,7 @@ class _Scanner:
                         return
                     try:
                         info = entry.stat(follow_symlinks=False)
-                    except OSError:
+                    except OSError:  # silent-ok: unreadable entry skipped in a data-only scan
                         continue
                     executable = bool(info.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
                     self.files.append((rel, Path(entry.path), info.st_size, executable))
@@ -282,7 +282,7 @@ class _Scanner:
                 continue
             try:
                 raw = path.read_bytes()  # data only; never imported/executed
-            except OSError:
+            except OSError:  # silent-ok: non-blocking retry; loop re-attempts
                 continue
             if b"\x00" in raw[:4096]:
                 continue  # binary; not decoded

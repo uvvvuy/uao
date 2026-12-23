@@ -1306,7 +1306,7 @@ class Orchestrator:
         try:
             from .kernel.client import close_actor_session
             close_actor_session(self.kernel, session)
-        except Exception:  # noqa: BLE001 - expiry is the backstop
+        except Exception:  # noqa: BLE001 - expiry is the backstop silent-ok: best-effort cleanup of an already-dead resource
             pass
 
     @staticmethod

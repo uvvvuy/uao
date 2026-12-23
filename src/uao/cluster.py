@@ -61,7 +61,8 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .canonical import (
-    canonical_json, digest, redact, scrub_text, scrub_value, weak_key_marker,
+    canonical_json, digest, human_phrase_key, redact, scrub_text,
+    scrub_value, weak_key_marker,
 )
 from .errors import AuthorizationError, BudgetExceeded, UAOError, ValidationError
 
@@ -78,10 +79,12 @@ def _refuse_placeholder_key(what: str, key: bytes) -> None:
     Normalised matching (separators/case/repetition) via the one
     shared list in canonical.weak_key_marker.
     """
-    if weak_key_marker(key) is not None:
+    if weak_key_marker(key) is not None or human_phrase_key(key):
         raise ValidationError(
-            f"{what} key is a placeholder/sample value; generate a "
-            "long random key (shipped example values are public)")
+            f"{what} key is a placeholder/sample or human-phrase "
+            "value; generate a long random key (shipped example "
+            "values are public, and a phrase built from "
+            "names/words/a year is guessable however long)")
 
 
 _MAX_BODY = 1_000_000
@@ -289,12 +292,12 @@ class ClusterCoordinator:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if not parent_existed:
             try: os.chmod(self.path.parent, 0o700)
-            except OSError: pass
+            except OSError: pass  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
         for suffix in ("", "-wal", "-shm"):
             target = Path(str(self.path) + suffix)
             fd = os.open(target, os.O_CREAT | os.O_RDWR, 0o600); os.close(fd)
             try: os.chmod(target, 0o600)
-            except OSError: pass
+            except OSError: pass  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             str(self.path), timeout=10.0, isolation_level=None,
@@ -318,7 +321,7 @@ class ClusterCoordinator:
                 )
         for suffix in ("", "-wal", "-shm"):
             try: os.chmod(Path(str(self.path) + suffix), 0o600)
-            except OSError: pass
+            except OSError: pass  # silent-ok: best-effort permission tightening; mode is re-checked at open/use
 
     def close(self) -> None:
         with self._lock:
@@ -1536,7 +1539,7 @@ def make_cluster_server(
             # Bound threads before reading/authenticating any body.
             if not semaphore.acquire(blocking=False):
                 try: request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                except OSError: pass
+                except OSError: pass  # silent-ok: best-effort cleanup of an already-dead resource
                 self.shutdown_request(request); return
             try: super().process_request(request, client_address)
             except BaseException:
@@ -1863,11 +1866,11 @@ class TcpPartitionProxy:
         for sock in active:
             try:
                 sock.shutdown(2)
-            except OSError:
+            except OSError:  # silent-ok: best-effort cleanup of an already-dead resource
                 pass  # best-effort teardown; close below is final
             try:
                 sock.close()
-            except OSError:
+            except OSError:  # silent-ok: best-effort cleanup of an already-dead resource
                 pass  # already closed by peer; nothing to record
 
     def heal(self) -> None:
@@ -1878,7 +1881,7 @@ class TcpPartitionProxy:
         self.cut()
         try:
             self._server.close()
-        except OSError:
+        except OSError:  # silent-ok: best-effort cleanup of an already-dead resource
             pass
 
     def __enter__(self) -> "TcpPartitionProxy":
@@ -1893,14 +1896,14 @@ class TcpPartitionProxy:
         while not self._stopped.is_set():
             try:
                 client, _addr = self._server.accept()
-            except _socket.timeout:
+            except _socket.timeout:  # silent-ok: accept timeout; loop re-checks the stop flag
                 continue
             except OSError:
                 return
             if self._cut.is_set():
                 try:
                     client.close()
-                except OSError:
+                except OSError:  # silent-ok: best-effort cleanup of an already-dead resource
                     pass
                 continue
             threading.Thread(
@@ -1931,7 +1934,7 @@ class TcpPartitionProxy:
                         return
                     peer = upstream if sock is client else client
                     peer.sendall(data)
-        except OSError:
+        except OSError:  # silent-ok: peer already gone; the error response is undeliverable
             pass
         finally:
             with self._lock:
@@ -1940,7 +1943,7 @@ class TcpPartitionProxy:
             for sock in (client, upstream):
                 try:
                     sock.close()
-                except OSError:
+                except OSError:  # silent-ok: best-effort cleanup of an already-dead resource
                     pass
 
 

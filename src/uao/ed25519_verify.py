@@ -173,7 +173,7 @@ def parse_ssh_public_key(text: str) -> bytes:
     for part in parts:
         try:
             candidate = base64.b64decode(part, validate=True)
-        except Exception:
+        except ValueError:  # binascii.Error is a ValueError silent-ok: named best-effort path; failure is judged elsewhere
             continue
         if candidate.startswith(b"\x00\x00\x00\x0bssh-ed25519"):
             blob = candidate

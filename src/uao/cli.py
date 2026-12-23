@@ -29,7 +29,7 @@ from .registry import CapabilityRegistry
 from .scale import format_scale_ar, run_scale_test
 from .scenarios import format_acceptance_ar, run_acceptance
 from .schema_validation import load_contract_schemas, validate_contract
-from .storage import SQLiteStore
+from .storage import SQLiteStore, migration_signing_manifest
 from .ops import backup_state, gate_report, health_report, restore_state
 from .planner import GoalPlanner, GoalSpec
 from .vault import (
@@ -360,7 +360,11 @@ def main(argv: list[str] | None = None) -> int:
                          help="admin key file (0600) signing the migration")
     migrate.add_argument("--by-kind", default="human",
                          choices=("human", "user"))
-    migrate.add_argument("--from-version", type=int, default=3)
+    migrate.add_argument(
+        "--from-version", type=int, default=None,
+        help="schema version being migrated from; default: read "
+             "from the state itself (4 = legacy unsigned MAC rows "
+             "from before 0.10.12, audit N-02)")
     sub.add_parser("list-capabilities", help="list demo components and quarantined inbox items")
     sub.add_parser("list-contracts", help="list the 13 UAO contract schemas")
 
@@ -703,6 +707,11 @@ def main(argv: list[str] | None = None) -> int:
         help="وثيقة اعتماد خطة موقعة مسبقًا؛ بلا مفتاح مالك في الخدمة")
     serve.add_argument("--cors-origins",
                        help="أصول CORS مسموحة مفصولة بفواصل؛ الافتراضي مغلق")
+    serve.add_argument(
+        "--audience", action="append", default=None,
+        help="جمهور توقيع مهيأ من الخادم host:port (يكرر)؛ "
+             "الافتراضي يُشتق من عنوان الربط، وخلف وكيل أو على "
+             "ربط wildcard يجب تسمية المضيف العام هنا")
 
     serve_kernel = sub.add_parser(
         "serve-kernel",
@@ -1909,14 +1918,61 @@ def main(argv: list[str] | None = None) -> int:
                 raise UAOError(
                     "migration requires --sign-existing (explicit consent "
                     "to sign existing authority rows)")
+            # N-02: detect the state's actual schema version so
+            # the consent envelope binds the real migration: a v4
+            # state with unsigned legacy MAC rows (pre-0.10.12)
+            # migrates 4 -> 4 by signing those rows; v1-v3 states
+            # migrate to v4 as before.
+            import sqlite3 as _sqlite3
+            try:
+                _conn = _sqlite3.connect(
+                    f"file:{args.state}?mode=ro", uri=True)
+                try:
+                    _row = _conn.execute(
+                        "SELECT value FROM metadata "
+                        "WHERE key='schema_version'").fetchone()
+                finally:
+                    _conn.close()
+                actual_version = int(_row[0]) if _row else None
+            except Exception:
+                actual_version = None
+            from_version = (
+                args.from_version if args.from_version is not None
+                else actual_version)
+            if from_version is None:
+                raise UAOError(
+                    "cannot read the state schema version; pass "
+                    "--from-version explicitly")
+            if actual_version is not None \
+                    and from_version != actual_version:
+                raise UAOError(
+                    f"--from-version {from_version} does not match "
+                    f"the state schema version {actual_version}")
             # Q3: backend from the admin's registered key_alg;
             # an Ed25519 admin signs SSHSIG and storage verifies
             # it against the registered public key.
+            # Blind-consent fix: name exactly the rows about to
+            # be signed (same manifest health prints) and bind
+            # its digest into the signed envelope, so a row
+            # planted after inspection invalidates consent.
+            manifest = migration_signing_manifest(args.state)
+            print(
+                "صفوف سيوقّعها الترحيل (افحصها قبل الموافقة): "
+                + json.dumps(manifest, ensure_ascii=False,
+                             sort_keys=True),
+                file=sys.stderr)
             envelope = _human_envelope(
                 args.state,
                 Identity(id=args.by, kind=args.by_kind),
                 args.by_key, "migrate_sign_existing",
-                {"from_version": args.from_version, "to_version": 4})
+                {"from_version": from_version, "to_version": 4,
+                 "signed_rows": {
+                     table: info["count"] for table, info
+                     in manifest["tables"].items()},
+                 "signed_rows_digest":
+                     manifest["signed_rows_digest"],
+                 **({"migration": "legacy_mac_rows"}
+                    if from_version == 4 else {})})
             admin_key = (
                 _read_identity_key_file(args.by_key)
                 if envelope.get("algorithm") == "HMAC-SHA256"
@@ -1927,6 +1983,8 @@ def main(argv: list[str] | None = None) -> int:
                     migration_admin_key=admin_key) as store:
                 _print({
                     "valid": True, "schema_version": 4,
+                    "from_version": from_version,
+                    "migration": store.last_migration_report,
                     "signed_by": args.by,
                     "kernel_key_fingerprint": store.kernel_key_fingerprint,
                     "message_ar": (
@@ -2326,6 +2384,7 @@ def main(argv: list[str] | None = None) -> int:
                 cors_origins=tuple(
                     o.strip() for o in args.cors_origins.split(",") if o.strip()
                 ) if args.cors_origins else None,
+                audiences=tuple(args.audience) if args.audience else None,
             )
             if args.owner or args.owner_key_file \
                     or args.owner_key_delegation \
@@ -2525,7 +2584,7 @@ def main(argv: list[str] | None = None) -> int:
                 }, ensure_ascii=False), flush=True)
                 try:
                     server.serve_forever()
-                except KeyboardInterrupt:
+                except KeyboardInterrupt:  # silent-ok: operator stop
                     pass
                 finally:
                     server.server_close()

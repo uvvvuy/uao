@@ -1482,6 +1482,231 @@ def weak_key_marker(key: bytes) -> str | None:
     return None
 
 
+def human_phrase_key(key: bytes) -> bool:
+    """True when ``key`` reads as a human-chosen phrase (N-04).
+
+    Audit N-04 on 0.10.12: 24+ byte keys built from product/company
+    words and a year passed the pattern denylist.  Identity/cluster
+    keys must be generated, not composed.  Detection is by
+    dominance, not conjunctive exemptions (adjacent-door attack on
+    the first version: one exempting feature -- a full date, a
+    single-letter token, a vowel-less abbreviation, a consonant
+    cluster word, short words, two tokens, leet digits, a non-Latin
+    phrase -- exempted the whole phrase): explicit separator
+    segments (or a pure-alpha camelCase segment, or one long word
+    with a digit suffix) whose word-like tokens dominate the
+    alphabetic content are a phrase however long it is.  Leet
+    digits inside a mostly-letter segment fold back to letters.
+    This reverses the 0.10.12 declared trade-off that let
+    ``correct-horse-battery-staple`` pass as an identity key.
+    Case and separator choice are folded (all-caps, underscore,
+    alternating-case concatenation, double leet, digit
+    separators, vowel-dropped skeletons, half-phrase/half-pad:
+    evening attack, 10/40 forms accepted before this fold).
+    Measured false-reject per generated class (100k each, seed
+    20261223, uniform alphabet per class): hex32/hex64/lower24
+    zero, base64url43 0.068%, alnum32 0.001%, alnum24 0.011%.
+    Scope: service identity and cluster
+    keys, not human principal keys or passphrases elsewhere.
+    """
+    raw = bytes(key or b"").decode("utf-8", "ignore")
+    # Underscore is a separator like hyphen/dot/slash: case and
+    # separator choice never exempt a phrase (evening attack:
+    # CORRECT-HORSE-... and correct_horse_... passed while the
+    # hyphenated lower-case form was refused).
+    segments = [seg for seg in re.split(r"[^\w]+|_+", raw,
+                                         flags=re.UNICODE) if seg]
+    if not segments:
+        return False
+    vowels = set("aeiouy")
+    leet = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
+            "7": "t"}
+
+    def wordlike(token: str) -> bool:
+        if len(token) < 2:
+            return False
+        if not token.isascii():
+            return len(token) >= 3
+        if not (set(token) & vowels):
+            return False
+        if sum(ch in vowels for ch in token) / len(token) < 0.1:
+            return False
+        run = longest = 0
+        for ch in token:
+            run = run + 1 if ch not in vowels else 0
+            longest = max(longest, run)
+        return longest <= 5
+
+    def phraselike(token: str) -> bool:
+        """Word-like, or a vowel-dropped/abbreviated skeleton.
+
+        ``crrct-hrs-bttry-stpl`` and ``prd-srv-api-key-prod``
+        are composed phrases with the vowels removed; a short
+        mostly-consonant alphabetic token in a separated
+        sequence counts toward phrase dominance.
+        """
+        if wordlike(token):
+            return True
+        return bool(
+            token.isascii() and token.isalpha()
+            and 2 <= len(token) <= 8
+            and sum(ch in vowels for ch in token) / len(token)
+            <= 0.2)
+
+    seg_words: list[list[str]] = []
+    seg_raw: list[list[str]] = []
+    seg_ok: list[bool] = []
+    alpha_chars = 0
+    digit_chars = 0
+    for seg in segments:
+        digit_chars += sum(ch.isdigit() for ch in seg)
+        core = seg.strip("0123456789")
+        if not core:
+            seg_words.append([])
+            seg_raw.append([])
+            seg_ok.append(False)
+            continue
+        if any(ch.isdigit() for ch in core):
+            letters = sum(ch.isalpha() for ch in core)
+            digs = sum(ch.isdigit() for ch in core)
+            alpha_tokens = re.findall(r"[^\W\d_]+", core,
+                                       flags=re.UNICODE)
+            if len(alpha_tokens) >= 3 and digs <= len(alpha_tokens) \
+                    and sum(map(len, alpha_tokens)) >= 20 \
+                    and all(len(t) >= 4 for t in alpha_tokens) \
+                    and all(t.islower() or t.isupper()
+                            or (t[:1].isupper() and t[1:].islower())
+                            for t in alpha_tokens) \
+                    and all(wordlike(_unicode_fold(t.lower()))
+                            for t in alpha_tokens):
+                # Digits as separators (correct1horse2battery3):
+                # each alpha token is its own phrase segment.
+                for token in alpha_tokens:
+                    folded = _unicode_fold(token.lower())
+                    alpha_chars += len(folded)
+                    seg_words.append([folded])
+                    seg_raw.append([token])
+                    seg_ok.append(True)
+                continue
+            seg_letters = [ch for ch in core if ch.isalpha()]
+            leet_case_ok = bool(seg_letters) and (
+                all(ch.islower() for ch in seg_letters)
+                or all(ch.isupper() for ch in seg_letters)
+                or (seg_letters[0].isupper()
+                    and all(ch.islower()
+                            for ch in seg_letters[1:])))
+            if letters >= 3 and digs <= 2 and leet_case_ok \
+                    and letters >= len(core) * 0.6:
+                core = "".join(leet.get(ch, ch) for ch in core)
+            else:
+                # Random-looking mixed segment: its letters count
+                # toward the total but are not word candidates.
+                alpha_chars += sum(ch.isalpha() for ch in seg)
+                seg_words.append([])
+                seg_raw.append([])
+                seg_ok.append(False)
+                continue
+        spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", core)
+        spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", spaced)
+        raw_words = [w for w in spaced.split() if w.isalpha()]
+        words = [_unicode_fold(w.lower()) for w in raw_words]
+        alpha_chars += sum(map(len, words))
+        seg_words.append(words)
+        seg_raw.append(raw_words)
+        # Case is folded, never an exemption: all-caps,
+        # alternating-case, lower, title and camelCase segments
+        # are the same words.  A random mixed-case fragment
+        # (generated base64url/alnum) is not phrase-eligible.
+        letters = [ch for ch in seg if ch.isalpha()]
+        upper = sum(ch.isupper() for ch in letters)
+        alternating = sum(
+            1 for a, b in zip(letters, letters[1:])
+            if a.isupper() != b.isupper())
+        seg_ok.append(
+            not core.isascii() or not letters
+            or upper == 0 or upper == len(letters)
+            or upper <= 0.35 * max(len(core), 1)
+            or (len(letters) > 1
+                and alternating >= 0.9 * (len(letters) - 1)))
+    # One concatenated phrase in a human case pattern
+    # (CORRECTHORSEBATTERYSTAPLE2026x, CoRrEcThOrSe...2026):
+    # a long alpha prefix with word-like vowel ratio, spelled
+    # all-upper or alternating-case.  A generated key is
+    # essentially never 20+ alpha chars in one such pattern.
+    if len(segments) == 1:
+        match = re.match(r"[A-Za-z]+", segments[0])
+        if match:
+            prefix = match.group(0)
+            suffix = segments[0][len(prefix):]
+            folded = prefix.lower()
+            vowel_ratio = (
+                sum(ch in vowels for ch in folded) / len(folded)
+                if folded else 0)
+            alternating = sum(
+                1 for a, b in zip(prefix, prefix[1:])
+                if a.isupper() != b.isupper())
+            if len(prefix) >= 20 and len(suffix) <= 6 \
+                    and 0.28 <= vowel_ratio <= 0.55 \
+                    and (prefix.isupper()
+                         or alternating >= 0.9 * (len(prefix) - 1)):
+                return True
+    wl = [w for words in seg_words for w in words if phraselike(w)]
+    wl_chars = sum(map(len, wl))
+    wl_ok_chars = sum(
+        len(w) for words, ok in zip(seg_words, seg_ok) if ok
+        for w in words if phraselike(w))
+    if wl_ok_chars < 12 or not alpha_chars:
+        return False
+    if wl_ok_chars / alpha_chars < 0.4:
+        return False
+    if alpha_chars / (alpha_chars + digit_chars) < 0.5:
+        return False
+    seg_with_wl = sum(
+        1 for words, ok in zip(seg_words, seg_ok)
+        if ok and any(phraselike(w) for w in words))
+    if seg_with_wl >= 3 and wl_ok_chars >= 0.7 * wl_chars \
+            and wl_ok_chars / alpha_chars >= 0.7:
+        return True
+    if seg_with_wl == 2 and wl_chars >= 16 \
+            and wl_ok_chars >= 0.7 * wl_chars \
+            and wl_ok_chars / alpha_chars >= 0.7:
+        return True
+    # Half phrase, half random pad (correct-horse-<random>):
+    # two word segments totalling 12+ chars beside one pad
+    # segment is still a composed key, not a generated one.
+    if seg_with_wl == 2 and wl_ok_chars >= 12 \
+            and len(segments) == 3 \
+            and wl_ok_chars / alpha_chars >= 0.4:
+        return True
+    # camelCase single segment, pure-alpha core (digits only as
+    # suffix), titlecase words with human vowel ratio: random
+    # alphanumeric fragments fail the case/vowel shape.
+    if len(segments) == 1 and len(wl) >= 3 \
+            and wl_chars / len(wl) >= 3.5 \
+            and segments[0].strip("0123456789").isalpha():
+        raw_words = seg_raw[0]
+        title_chars = sum(
+            len(w) for w in raw_words
+            if w.islower()
+            or (w[:1].isupper() and w[1:].islower()))
+        vowel_ratio = (
+            sum(ch in vowels for w in wl for ch in w) / wl_chars)
+        if title_chars >= 0.7 * alpha_chars \
+                and vowel_ratio >= 0.35:
+            return True
+    # One long word with a digit suffix (productionkernelkey2026).
+    longest = max((len(w) for w in wl), default=0)
+    if longest >= 16 and wl_chars / alpha_chars >= 0.85 \
+            and digit_chars > 0:
+        token = max(wl, key=len)
+        vowel_ratio = (
+            sum(ch in vowels for ch in token) / len(token)
+            if token.isascii() else 0.4)
+        if 0.28 <= vowel_ratio <= 0.55:
+            return True
+    return False
+
+
 def _normalise(value: Any, _depth: int = 0) -> Any:
     if _depth > 100:
         raise ValueError("value nesting is too deep to canonicalise safely")

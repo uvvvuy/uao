@@ -127,7 +127,7 @@ def registered_principal(
                 "SELECT payload_json FROM principals"):
             try:
                 record = json.loads(payload_json)
-            except ValueError:
+            except ValueError:  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             if isinstance(record, dict) \
                     and record.get("id") == principal_id:

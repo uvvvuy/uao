@@ -220,6 +220,24 @@ def health_report(
             "message_ar": (
                 "لم يُتحقق من MAC صفوف السلطة في هذه القراءة "
                 "(مفتاح النواة غير متاح)؛ السلامة غير مثبتة")})
+    _unsigned = summary.get("unsigned_legacy_rows") or {}
+    if summary and _unsigned.get("total_rows"):
+        _named = "; ".join(
+            f"{table}: count={info.get('count')} "
+            f"ids={info.get('ids')}"
+            + (" (truncated)" if info.get("ids_truncated") else "")
+            for table, info in sorted(
+                (_unsigned.get("tables") or {}).items()))
+        alerts.append({
+            "level": "critical", "code": "unsigned_legacy_rows",
+            "message_ar": (
+                "صفوف سلطة غير موقعة MAC ستوقّعها موافقة "
+                "الترحيل إن وافقت، وهي مسماة هنا قبل أي توقيع: "
+                + _named
+                + f"؛ signed_rows_digest="
+                  f"{_unsigned.get('signed_rows_digest')}؛ "
+                  "افحص كل صف قبل migrate --sign-existing، "
+                  "فالموافقة تربط هذه المجموعة بالضبط")})
     if summary and summary.get("audit_verification") == \
             "chain_only_no_anchor":
         alerts.append({
@@ -256,6 +274,17 @@ def health_report(
                 "مرساة عدّ signed_nonces لا تطابق الصفوف: حُذفت "
                 "nonces أو أُدرجت خارج النواة؛ حماية إعادة "
                 "الاستخدام غير موثوقة")})
+    if summary and summary.get(
+            "signed_nonces_anchor_absent_with_history"):
+        alerts.append({
+            "level": "critical",
+            "code": "signed_nonces_anchor_absent",
+            "message_ar": (
+                "مرساة signed_nonces غائبة رغم وجود تاريخ أظرف "
+                "سلطة: حُذف سجل الـnonces مع مرساته أو الحالة "
+                "سابقة للمرساة؛ حماية إعادة الاستخدام غير "
+                "موثوقة حتى الترحيل بموافقة مدير موقعة "
+                "(uao migrate --sign-existing)")})
     open_cases = int(summary.get("reconciliation_cases", 0))
     if open_cases:
         alerts.append({"level": "warning", "code": "reconciliation_cases",
