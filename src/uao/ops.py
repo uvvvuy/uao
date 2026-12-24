@@ -15,7 +15,8 @@ from typing import Any
 from .canonical import digest, redact
 from .errors import StorageError, ValidationError
 from .models import utcnow
-from .storage import SCHEMA_VERSION, SQLiteStore
+from .storage import (
+    SCHEMA_VERSION, SQLiteStore, _foreign_schema_objects_conn)
 
 
 def _sha256_file(path: Path) -> str:
@@ -204,8 +205,33 @@ def health_report(
     """Metrics + local alerts from durable state and live objects."""
     summary: dict[str, Any] = {}
     if state_path is not None:
-        with SQLiteStore(state_path, read_only=True) as store:
-            summary = store.summary()
+        try:
+            with SQLiteStore(state_path, read_only=True) as store:
+                summary = store.summary()
+        except StorageError as exc:
+            # A view shadowing a table (or a dropped table) makes
+            # the store unopenable even read-only; health must
+            # still name it red instead of crashing.
+            foreign: list[dict[str, str]] = []
+            try:
+                _conn = sqlite3.connect(
+                    f"file:{Path(state_path).expanduser().resolve()}"
+                    "?mode=ro", uri=True)
+                try:
+                    foreign = _foreign_schema_objects_conn(_conn)
+                finally:
+                    _conn.close()
+            except sqlite3.Error:  # silent-ok: unreadable state already named by the StorageError below
+                foreign = []
+            summary = {
+                "schema_version": SCHEMA_VERSION,
+                "audit_events": 0,
+                "audit_chain_valid": False,
+                "authority_mac_verified": False,
+                "authority_mac_error": str(exc),
+                "foreign_schema_objects": foreign,
+                "state_unreadable": True,
+            }
     alerts: list[dict[str, str]] = []
     if summary and summary.get("authority_mac_verified") is False:
         alerts.append({
@@ -220,6 +246,23 @@ def health_report(
             "message_ar": (
                 "لم يُتحقق من MAC صفوف السلطة في هذه القراءة "
                 "(مفتاح النواة غير متاح)؛ السلامة غير مثبتة")})
+    _tampered = summary.get("unsigned_authority_rows") or {}
+    if summary and _tampered.get("total_rows"):
+        _named_t = "; ".join(
+            f"{table}: count={info.get('count')} "
+            f"ids={info.get('ids')}"
+            for table, info in sorted(
+                (_tampered.get("tables") or {}).items()))
+        alerts.append({
+            "level": "critical",
+            "code": "unsigned_authority_tamper",
+            "message_ar": (
+                "صفوف سلطة فارغة الختم MAC في جداول موقعة "
+                "تاريخيًا أو بلا مصدر قديم مثبت: عبث لا صفوف "
+                "قديمة، والترحيل لن يوقّعها أبدًا: "
+                + _named_t
+                + "؛ استعد الحالة من نسخة احتياطية متحققة "
+                  "وحقّق في كاتب قاعدة البيانات")})
     _unsigned = summary.get("unsigned_legacy_rows") or {}
     if summary and _unsigned.get("total_rows"):
         _named = "; ".join(
@@ -231,13 +274,15 @@ def health_report(
         alerts.append({
             "level": "critical", "code": "unsigned_legacy_rows",
             "message_ar": (
-                "صفوف سلطة غير موقعة MAC ستوقّعها موافقة "
-                "الترحيل إن وافقت، وهي مسماة هنا قبل أي توقيع: "
+                "صفوف قديمة غير موقعة MAC من جداول كانت غير "
+                "موقعة قبل 0.10.12 وبمصدر مثبت، ستوقّعها "
+                "موافقة الترحيل إن وافقت، وهي مسماة هنا: "
                 + _named
                 + f"؛ signed_rows_digest="
                   f"{_unsigned.get('signed_rows_digest')}؛ "
-                  "افحص كل صف قبل migrate --sign-existing، "
-                  "فالموافقة تربط هذه المجموعة بالضبط")})
+                  "شغّل migrate --sign-existing دون "
+                  "--expect-digest لعرض محتوى كل صف وبصمته "
+                  "دون توقيع، ثم مرّر البصمة صراحة")})
     if summary and summary.get("audit_verification") == \
             "chain_only_no_anchor":
         alerts.append({
@@ -274,6 +319,41 @@ def health_report(
                 "مرساة عدّ signed_nonces لا تطابق الصفوف: حُذفت "
                 "nonces أو أُدرجت خارج النواة؛ حماية إعادة "
                 "الاستخدام غير موثوقة")})
+    _foreign = summary.get("foreign_schema_objects") or []
+    if summary and _foreign:
+        alerts.append({
+            "level": "critical",
+            "code": "foreign_schema_objects",
+            "message_ar": (
+                "كائنات مخطط SQLite غريبة لا ينشئها UAO "
+                "(trigger/view/جدول أو فهرس غير متوقع): "
+                + ", ".join(
+                    f"{item.get('type')}:{item.get('name')}"
+                    for item in _foreign)
+                + "؛ الفتح الكتابي والترحيل مرفوضان قبل أي "
+                  "توقيع، فمشغّل مزروع قد يحذف صفوف سلطة "
+                  "داخل معاملة التوقيع؛ استعد من نسخة "
+                  "احتياطية متحققة وحقّق في كاتب قاعدة البيانات")})
+    if summary and summary.get("principals_anchor_mismatch"):
+        alerts.append({
+            "level": "critical",
+            "code": "principals_anchor_mismatch",
+            "message_ar": (
+                "مرساة principals لا تطابق الصفوف: حُذف "
+                "principal أو أُدرج خارج النواة؛ سجل الهويات "
+                "غير موثوق")})
+    if summary and summary.get(
+            "principals_anchor_absent_with_history"):
+        alerts.append({
+            "level": "critical",
+            "code": "principals_anchor_absent",
+            "message_ar": (
+                "مرساة principals غائبة رغم تاريخ غير محاكى: "
+                "حذف principals مع مرساتها أو حالة سابقة "
+                "للمرساة؛ الفتح الكتابي لن يؤسسها بصمت، "
+                "افحص معرّفات principals المرشحة في بيان "
+                "الترحيل ووافق ببصمتها صراحة أو استعد من "
+                "نسخة احتياطية متحققة")})
     if summary and summary.get(
             "signed_nonces_anchor_absent_with_history"):
         alerts.append({
@@ -283,8 +363,9 @@ def health_report(
                 "مرساة signed_nonces غائبة رغم وجود تاريخ أظرف "
                 "سلطة: حُذف سجل الـnonces مع مرساته أو الحالة "
                 "سابقة للمرساة؛ حماية إعادة الاستخدام غير "
-                "موثوقة حتى الترحيل بموافقة مدير موقعة "
-                "(uao migrate --sign-existing)")})
+                "موثوقة؛ الترحيل لن يعيد تأسيس المرساة على "
+                "العدد الحاضر وحده، فاستعد الحالة أو مرساتها "
+                "من نسخة احتياطية متحققة")})
     open_cases = int(summary.get("reconciliation_cases", 0))
     if open_cases:
         alerts.append({"level": "warning", "code": "reconciliation_cases",

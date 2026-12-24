@@ -29,7 +29,9 @@ from .registry import CapabilityRegistry
 from .scale import format_scale_ar, run_scale_test
 from .scenarios import format_acceptance_ar, run_acceptance
 from .schema_validation import load_contract_schemas, validate_contract
-from .storage import SQLiteStore, migration_signing_manifest
+from .storage import (
+    SQLiteStore, migration_signing_manifest,
+    migration_signing_rows)
 from .ops import backup_state, gate_report, health_report, restore_state
 from .planner import GoalPlanner, GoalSpec
 from .vault import (
@@ -360,6 +362,12 @@ def main(argv: list[str] | None = None) -> int:
                          help="admin key file (0600) signing the migration")
     migrate.add_argument("--by-kind", default="human",
                          choices=("human", "user"))
+    migrate.add_argument(
+        "--expect-digest", default=None,
+        help="signed_rows_digest of exactly the rows being "
+             "signed, copied after inspecting their content; "
+             "without it migrate prints content+digest and "
+             "signs nothing (audit P-01)")
     migrate.add_argument(
         "--from-version", type=int, default=None,
         help="schema version being migrated from; default: read "
@@ -1934,7 +1942,7 @@ def main(argv: list[str] | None = None) -> int:
                 finally:
                     _conn.close()
                 actual_version = int(_row[0]) if _row else None
-            except Exception:
+            except Exception:  # silent-ok: unreadable version is reported below as an explicit error, never guessed
                 actual_version = None
             from_version = (
                 args.from_version if args.from_version is not None
@@ -1956,11 +1964,27 @@ def main(argv: list[str] | None = None) -> int:
             # its digest into the signed envelope, so a row
             # planted after inspection invalidates consent.
             manifest = migration_signing_manifest(args.state)
+            rows = migration_signing_rows(args.state)
             print(
-                "صفوف سيوقّعها الترحيل (افحصها قبل الموافقة): "
-                + json.dumps(manifest, ensure_ascii=False,
-                             sort_keys=True),
+                "صفوف سيوقّعها الترحيل بمحتواها الكامل "
+                "(افحصها قبل الموافقة): "
+                + json.dumps(
+                    {"manifest": manifest, "rows": rows},
+                    ensure_ascii=False, sort_keys=True),
                 file=sys.stderr)
+            if not args.expect_digest:
+                raise UAOError(
+                    "migration signs nothing without explicit "
+                    "consent to the inspected rows: re-run with "
+                    "--expect-digest "
+                    + manifest["signed_rows_digest"]
+                    + " after inspecting the row content above")
+            if args.expect_digest != manifest["signed_rows_digest"]:
+                raise UAOError(
+                    "--expect-digest does not match the current "
+                    "signed_rows_digest "
+                    + manifest["signed_rows_digest"]
+                    + "; inspect the row content again")
             envelope = _human_envelope(
                 args.state,
                 Identity(id=args.by, kind=args.by_kind),
@@ -1971,6 +1995,7 @@ def main(argv: list[str] | None = None) -> int:
                      in manifest["tables"].items()},
                  "signed_rows_digest":
                      manifest["signed_rows_digest"],
+                 "expect_digest": args.expect_digest,
                  **({"migration": "legacy_mac_rows"}
                     if from_version == 4 else {})})
             admin_key = (

@@ -1625,260 +1625,364 @@
       "why_ar": "تعطيل حد الكلمة للكلمات القصيرة يعيد رفض dragonfly-2026-marmalade المشروعة بسبب dragon (N-07)"
     },
     {
-      "id": "m189-h01-simulated-refusal-disabled",
       "file": "src/uao/storage.py",
-      "original": "        if info[\"classification\"] == \"non_simulated\":",
-      "mutant": "        if False and info[\"classification\"] == \"non_simulated\":",
+      "id": "m189-h01-simulated-refusal-disabled",
       "killer_test": "tests.test_audit_fixes_01012.H01SimulatedOnProductionTests.test_plan_demo_refuses_production_state_no_events_written",
+      "mutant": "        if False and info[\"classification\"] == \"non_simulated\":",
+      "original": "        if info[\"classification\"] == \"non_simulated\":",
       "why_ar": "تعطيل رفض الوضع المحاكى على حالة غير محاكاة يعيد H-01: plan-demo ينفذ على إنتاج"
     },
     {
-      "id": "m190-nat64-prefix-check-disabled",
       "file": "src/uao/isolation.py",
-      "original": "    if isinstance(ip, ipaddress.IPv6Address) and any(",
-      "mutant": "    if False and isinstance(ip, ipaddress.IPv6Address) and any(",
+      "id": "m190-nat64-prefix-check-disabled",
       "killer_test": "tests.test_audit_fixes_01012.M01Nat64SsrfTests.test_nat64_and_embedded_forms_refused",
+      "mutant": "    if False and isinstance(ip, ipaddress.IPv6Address) and any(",
+      "original": "    if isinstance(ip, ipaddress.IPv6Address) and any(",
       "why_ar": "تعطيل رفض بادئات NAT64 يعيد تجاوز SSRF إلى loopback/metadata (M-01)"
     },
     {
-      "id": "m191-sod-allowlist-fail-open",
       "file": "src/uao/ops.py",
-      "original": "    else:\n        checks.append({\n            \"name\": \"sod_independence\", \"status\": \"fail\",",
-      "mutant": "    else:\n        checks.append({\n            \"name\": \"sod_independence\", \"status\": \"pass\",",
+      "id": "m191-sod-allowlist-fail-open",
       "killer_test": "tests.test_audit_fixes_01012.M02SodAllowlistTests.test_allowlist_fail_closed",
+      "mutant": "    else:\n        checks.append({\n            \"name\": \"sod_independence\", \"status\": \"pass\",",
+      "original": "    else:\n        checks.append({\n            \"name\": \"sod_independence\", \"status\": \"fail\",",
       "why_ar": "جعل الدرجة غير المعروفة pass يعيد fail-open في sod_independence (M-02)"
     },
     {
-      "id": "m192-unknown-outcome-fingerprint-only",
       "file": "src/uao/gateway.py",
-      "original": "                    other.resource == resource:",
-      "mutant": "                    other.resource == resource and other.action_fingerprint == fingerprint:",
+      "id": "m192-unknown-outcome-fingerprint-only",
       "killer_test": "tests.test_audit_fixes_01012.M03UnknownOutcomeResourceTests.test_argument_edit_blocked_until_reconciliation",
+      "mutant": "                    other.resource == resource and other.action_fingerprint == fingerprint:",
+      "original": "                    other.resource == resource:",
       "why_ar": "حصر حجب النتيجة المجهولة بالبصمة الحرفية يعيد تنفيذ hi/HI المعدّلة (M-03)"
     },
     {
-      "id": "m193-vault-mac-check-disabled",
       "file": "src/uao/vault.py",
-      "original": "    if not hmac.compare_digest(expected, tag):",
-      "mutant": "    if False:",
+      "id": "m193-vault-mac-check-disabled",
       "killer_test": "tests.test_audit_fixes_01012.M04VaultMacTests.test_tampered_ciphertext_fails_mac_specifically",
+      "mutant": "    if False:",
+      "original": "    if not hmac.compare_digest(expected, tag):",
       "why_ar": "حذف فحص MAC الخزنة يقبل نصًا معبثًا بصمت (M-04)"
     },
     {
-      "id": "m194-vacuous-human-key-algs-pass",
       "file": "src/uao/ops.py",
-      "original": "    elif total_humans == 0:",
-      "mutant": "    elif False and total_humans == 0:",
+      "id": "m194-vacuous-human-key-algs-pass",
       "killer_test": "tests.test_audit_fixes_01012.M05VacuousGateTests.test_zero_counts_are_not_applicable_not_pass",
+      "mutant": "    elif False and total_humans == 0:",
+      "original": "    elif total_humans == 0:",
       "why_ar": "إلغاء not_applicable عند صفر بشر يعيد الأخضر على فراغ (M-05)"
     },
     {
-      "id": "m195-weak-role-words-removed",
       "file": "src/uao/canonical.py",
-      "original": "    \"administrator\", \"mustang\", \"troubador\", \"troubadour\",",
-      "mutant": "    \"administratorx\", \"mustangx\", \"troubadorx\", \"troubadourx\",",
+      "id": "m195-weak-role-words-removed",
       "killer_test": "tests.test_audit_fixes_01012.L01WeakKeyTests.test_auditor_values_refused_passphrase_passes",
+      "mutant": "    \"administratorx\", \"mustangx\", \"troubadorx\", \"troubadourx\",",
+      "original": "    \"administrator\", \"mustang\", \"troubador\", \"troubadour\",",
       "why_ar": "حذف كلمات administrator/mustang/troubador من الفحص المشترك يعيد قبولها مفاتيح (L-01)"
     },
     {
-      "id": "m196-service-audience-optional",
       "file": "src/uao/service.py",
-      "original": "        if not audience:",
-      "mutant": "        if False and not audience:",
+      "id": "m196-service-audience-optional",
       "killer_test": "tests.test_audit_fixes_01012.L02ServiceSignatureTests.test_v1_and_missing_audience_refused",
+      "mutant": "        if False and not audience:",
+      "original": "        if not audience:",
       "why_ar": "جعل audience اختياريًا يعيد قبول توقيع بلا ربط بخدمة (L-02)"
     },
     {
-      "id": "m197-table-mac-verify-skipped",
       "file": "src/uao/storage.py",
-      "original": "                       \"capability_claims\", \"credential_refs\",\n                       \"capability_health\", \"signed_nonces\",",
-      "mutant": "                       \"capability_claims\",\n                       \"capability_health\", \"signed_nonces\",",
+      "id": "m197-table-mac-verify-skipped",
       "killer_test": "tests.test_audit_fixes_01012.L05TableMacTests.test_tamper_and_insert_detected",
+      "mutant": "                       \"capability_claims\",\n                       \"capability_health\", \"signed_nonces\",",
+      "original": "                       \"capability_claims\", \"credential_refs\",\n                       \"capability_health\", \"signed_nonces\",",
       "why_ar": "إخراج credential_refs من تحقق MAC يعيد إدراج صف مزور بصحة خضراء (L-05)"
     },
     {
-      "id": "m198-signed-nonces-anchor-disabled",
       "file": "src/uao/storage.py",
-      "original": "        if (anchor.get(\"count\") != len(ids)",
-      "mutant": "        if False and (anchor.get(\"count\") != len(ids)",
+      "id": "m198-signed-nonces-anchor-disabled",
       "killer_test": "tests.test_audit_fixes_01012.L05TableMacTests.test_signed_nonces_deletion_detected_by_anchor",
+      "mutant": "        if False and (anchor.get(\"count\") != len(ids)\n                or anchor.get(\"ids_digest\")\n                != digest({\"signed_nonce_ids\": ids})):",
+      "original": "        if (anchor.get(\"count\") != len(ids)\n                or anchor.get(\"ids_digest\")\n                != digest({\"signed_nonce_ids\": ids})):",
       "why_ar": "تعطيل مرساة عدّ signed_nonces يعيد حذف الـnonces بلا كشف عند الفتح (L-05)"
     },
     {
-      "id": "m199-contamination-gate-disabled",
       "file": "src/uao/ops.py",
-      "original": "    elif state.get(\"simulated_contamination\"):",
-      "mutant": "    elif False and state.get(\"simulated_contamination\"):",
+      "id": "m199-contamination-gate-disabled",
       "killer_test": "tests.test_audit_fixes_01012.H01SimulatedOnProductionTests.test_contaminated_state_red_alert_and_gate_fail",
+      "mutant": "    elif False and state.get(\"simulated_contamination\"):",
+      "original": "    elif state.get(\"simulated_contamination\"):",
       "why_ar": "تعطيل فشل البوابة عند تلوث المحاكاة يعيد إخفاء H-01 عن gate-report"
     },
     {
-      "id": "m200-service-min-key-lowered",
       "file": "src/uao/service.py",
-      "original": "MIN_IDENTITY_KEY_BYTES = 24",
-      "mutant": "MIN_IDENTITY_KEY_BYTES = 12",
+      "id": "m200-service-min-key-lowered",
       "killer_test": "tests.test_audit_fixes_01012.L01WeakKeyTests.test_minimum_lengths_raised",
+      "mutant": "MIN_IDENTITY_KEY_BYTES = 12",
+      "original": "MIN_IDENTITY_KEY_BYTES = 24",
       "why_ar": "خفض حد مفاتيح الخدمة إلى 12 يعيد قبول مفاتيح قصيرة قابلة للتخمين (L-01)"
     },
     {
-      "id": "m201-release-gate-any-not-applicable",
       "file": "src/uao/release.py",
-      "original": "                check.get(\"name\") in {\n                    \"simulated_contamination\", \"wrapper_peercred\",\n                    \"human_key_algs\"}:",
-      "mutant": "                check.get(\"name\") not in set():",
+      "id": "m201-release-gate-any-not-applicable",
       "killer_test": "tests.test_audit_fixes_01012.M05VacuousGateTests.test_release_gate_accepts_only_named_not_applicable",
+      "mutant": "                check.get(\"name\") not in set():",
+      "original": "                check.get(\"name\") in {\n                    \"simulated_contamination\", \"wrapper_peercred\",\n                    \"human_key_algs\"}:",
       "why_ar": "قبول not_applicable لأي بند يعيد اخضرار بوابة الإصدار على فراغ (M-05)"
     },
     {
-      "id": "m202-audience-expected-check-disabled",
       "file": "src/uao/service.py",
-      "original": "        if audience not in self.expected_audiences():",
-      "mutant": "        if False and audience not in self.expected_audiences():",
+      "id": "m202-audience-expected-check-disabled",
       "killer_test": "tests.test_audit_fixes_01013.N01AudienceTests.test_cross_service_replay_refused_every_host_variant",
+      "mutant": "        if False and audience not in self.expected_audiences():",
+      "original": "        if audience not in self.expected_audiences():",
       "why_ar": "تعطيل مقارنة audience بالجمهور المهيأ من الخادم يعيد إعادة التشغيل بين الخدمات بترويسة Host من العميل (N-01/X6)"
     },
     {
-      "id": "m203-host-required-disabled",
       "file": "src/uao/service.py",
-      "original": "        if not host:\n            raise _ApiError(\n                401, \"host required\",",
-      "mutant": "        if False and not host:\n            raise _ApiError(\n                401, \"host required\",",
+      "id": "m203-host-required-disabled",
       "killer_test": "tests.test_audit_fixes_01013.N01AudienceTests.test_cross_service_replay_refused_every_host_variant",
+      "mutant": "        if False and not host:\n            raise _ApiError(\n                401, \"host required\",",
+      "original": "        if not host:\n            raise _ApiError(\n                401, \"host required\",",
       "why_ar": "قبول طلب بلا Host يعيد ثغرة حذف الترويسة في إعادة التشغيل بين الخدمات (N-01)"
     },
     {
-      "id": "m204-legacy-migration-consent-skipped",
       "file": "src/uao/storage.py",
-      "original": "        self._verify_migration_consent(\n            SCHEMA_VERSION, SCHEMA_VERSION, manifest)",
-      "mutant": "        pass  # consent skipped",
+      "id": "m204-legacy-migration-consent-skipped",
       "killer_test": "tests.test_audit_fixes_01013.N02MigrationTests.test_pre_01012_state_migrates_with_signed_consent",
+      "mutant": "        pass  # consent skipped",
+      "original": "        self._verify_migration_consent(\n            SCHEMA_VERSION, SCHEMA_VERSION, manifest)",
       "why_ar": "تخطي التحقق من موافقة المدير الموقعة يوقّع صفوفًا قديمة بمفتاح خاطئ ويبيّض عبثًا (N-02)"
     },
     {
-      "id": "m205-siit-site-local-allowed",
       "file": "src/uao/isolation.py",
-      "original": "_REFUSED_NETWORKS = _NAT64_NETWORKS + (\n    ipaddress.ip_network(\"0:0:0:0:ffff::/96\"),\n    ipaddress.ip_network(\"fec0::/10\"),\n)",
-      "mutant": "_REFUSED_NETWORKS = _NAT64_NETWORKS",
+      "id": "m205-siit-site-local-allowed",
       "killer_test": "tests.test_audit_fixes_01013.N03SsrfTests.test_siit_and_site_local_refused_public_still_allowed",
+      "mutant": "_REFUSED_NETWORKS = _NAT64_NETWORKS",
+      "original": "_REFUSED_NETWORKS = _NAT64_NETWORKS + (\n    ipaddress.ip_network(\"0:0:0:0:ffff::/96\"),\n    ipaddress.ip_network(\"fec0::/10\"),\n)",
       "why_ar": "حذف بادئتي SIIT وsite-local من الرفض يعيد تجاوز SSRF إلى loopback/metadata (N-03)"
     },
     {
-      "id": "m206-human-phrase-key-allowed-service",
       "file": "src/uao/service.py",
-      "original": "            or human_phrase_key(key):",
-      "mutant": "            or False and human_phrase_key(key):",
+      "id": "m206-human-phrase-key-allowed-service",
       "killer_test": "tests.test_audit_fixes_01013.N04PhraseKeyTests.test_human_phrase_keys_refused_service_and_cluster",
+      "mutant": "            or False and human_phrase_key(key):",
+      "original": "            or human_phrase_key(key):",
       "why_ar": "تعطيل كاشف العبارة البشرية يعيد قبول مفاتيح أسماء وسنة قابلة للتخمين في الخدمة (N-04)"
     },
     {
-      "id": "m207-human-phrase-key-allowed-cluster",
       "file": "src/uao/cluster.py",
-      "original": "    if weak_key_marker(key) is not None or human_phrase_key(key):",
-      "mutant": "    if weak_key_marker(key) is not None or False and human_phrase_key(key):",
+      "id": "m207-human-phrase-key-allowed-cluster",
       "killer_test": "tests.test_audit_fixes_01013.N04PhraseKeyTests.test_human_phrase_keys_refused_service_and_cluster",
+      "mutant": "    if weak_key_marker(key) is not None or False and human_phrase_key(key):",
+      "original": "    if weak_key_marker(key) is not None or human_phrase_key(key):",
       "why_ar": "تعطيل كاشف العبارة البشرية يعيد قبول مفاتيح عبارة في العنقود (N-04)"
     },
     {
-      "id": "m208-nonce-anchor-absent-alert-disabled",
       "file": "src/uao/ops.py",
-      "original": "    if summary and summary.get(\n            \"signed_nonces_anchor_absent_with_history\"):",
-      "mutant": "    if False and summary and summary.get(\n            \"signed_nonces_anchor_absent_with_history\"):",
+      "id": "m208-nonce-anchor-absent-alert-disabled",
       "killer_test": "tests.test_audit_fixes_01013.N05AnchorAbsentTests.test_deleting_nonces_and_anchor_is_critical",
+      "mutant": "    if False and summary and summary.get(\n            \"signed_nonces_anchor_absent_with_history\"):",
+      "original": "    if summary and summary.get(\n            \"signed_nonces_anchor_absent_with_history\"):",
       "why_ar": "تعطيل تنبيه غياب مرساة الـnonces يعيد اخضرار الصحة بعد حذف السجل مع مرساته (N-05)"
     },
     {
-      "id": "m209-nonce-anchor-digest-disabled",
       "file": "src/uao/storage.py",
-      "original": "                or anchor.get(\"ids_digest\")\n                != digest({\"signed_nonce_ids\": ids})):",
-      "mutant": "                or False and anchor.get(\"ids_digest\")\n                != digest({\"signed_nonce_ids\": ids})):",
+      "id": "m209-nonce-anchor-digest-disabled",
       "killer_test": "tests.test_audit_fixes_01013.N05AnchorAbsentTests.test_nonce_substitution_same_count_detected_x5",
+      "mutant": "                or False and anchor.get(\"ids_digest\")\n                != digest({\"signed_nonce_ids\": ids})):",
+      "original": "                or anchor.get(\"ids_digest\")\n                != digest({\"signed_nonce_ids\": ids})):",
       "why_ar": "تعطيل بصمة معرّفات المرساة يمرر استبدال صفوف nonce بالعدد نفسه (X5)"
     },
     {
-      "id": "m210-enrolled-human-classification-disabled",
       "file": "src/uao/storage.py",
-      "original": "        if enrolled_humans:\n            classification = \"non_simulated\"",
-      "mutant": "        if False and enrolled_humans:\n            classification = \"non_simulated\"",
+      "id": "m210-enrolled-human-classification-disabled",
       "killer_test": "tests.test_audit_fixes_01013.X1ClassificationTests.test_enrolled_human_beats_simulated_markers_and_no_pin",
+      "mutant": "        if False and enrolled_humans:\n            classification = \"non_simulated\"",
+      "original": "        if enrolled_humans:\n            classification = \"non_simulated\"",
       "why_ar": "تعطيل قاعدة الإنسان المسجل يعني غير محاكاة يصنّف حالة إنتاجية بعلامات محاكاة وبلا تثبيت محاكاةً (X1)"
     },
     {
-      "id": "m211-chaos-p99-note-removed",
       "file": "src/uao/chaos.py",
-      "original": "        \"p99_note_ar\": note,\n    }",
-      "mutant": "    }",
+      "id": "m211-chaos-p99-note-removed",
       "killer_test": "tests.test_audit_fixes_01013.N07ChaosP99Tests.test_small_sample_p99_labelled",
+      "mutant": "    }",
+      "original": "        \"p99_note_ar\": note,\n    }",
       "why_ar": "حذف وسم p99 من ملخص زمن chaos يعيد نشر max عينة صغيرة كتقدير ذيل (N-07)"
     },
     {
-      "id": "m212-phrase-dominance-disabled",
       "file": "src/uao/canonical.py",
-      "original": "    if seg_with_wl >= 3 and wl_ok_chars >= 0.7 * wl_chars \\\n            and wl_ok_chars / alpha_chars >= 0.7:",
-      "mutant": "    if False and seg_with_wl >= 3 and wl_ok_chars >= 0.7 * wl_chars \\\n            and wl_ok_chars / alpha_chars >= 0.7:",
+      "id": "m212-phrase-dominance-disabled",
       "killer_test": "tests.test_audit_fixes_01013.N04PhraseKeyTests.test_one_feature_evasions_still_phrases",
+      "mutant": "    if False and seg_with_wl >= 3 and wl_ok_chars >= 0.7 * wl_chars \\\n            and wl_ok_chars / alpha_chars >= 0.7:",
+      "original": "    if seg_with_wl >= 3 and wl_ok_chars >= 0.7 * wl_chars \\\n            and wl_ok_chars / alpha_chars >= 0.7:",
       "why_ar": "تعطيل هيمنة المقاطع في كاشف العبارة يعيد قبول عبارات بشرية بميزة إعفاء واحدة"
     },
     {
-      "id": "m213-ssrf-special-ranges-allowed",
       "file": "src/uao/isolation.py",
-      "original": "    if any(ip in network for network in _SPECIAL_NETWORKS",
-      "mutant": "    if False and any(ip in network for network in _SPECIAL_NETWORKS",
+      "id": "m213-ssrf-special-ranges-allowed",
       "killer_test": "tests.test_audit_fixes_01013.N03SsrfTests.test_siit_and_site_local_refused_public_still_allowed",
+      "mutant": "    if False and any(ip in network for network in _SPECIAL_NETWORKS",
+      "original": "    if any(ip in network for network in _SPECIAL_NETWORKS",
       "why_ar": "تعطيل نطاقات IANA الخاصة يعيد قبول multicast/ORCHID/SRv6/توثيق عبر SSRF"
     },
     {
-      "id": "m214-audience-wildcard-allowed",
       "file": "src/uao/service.py",
-      "original": "                    or not all(ch.isalnum() or ch == \"-\"\n                               for ch in label)",
-      "mutant": "                    or not (label == \"*\" or all(\n                        ch.isalnum() or ch == \"-\" for ch in label))",
+      "id": "m214-audience-wildcard-allowed",
       "killer_test": "tests.test_audit_fixes_01013.N01AudienceTests.test_configured_audience_and_ephemeral_port",
+      "mutant": "                    or not (label == \"*\" or all(\n                        ch.isalnum() or ch == \"-\" for ch in label))",
+      "original": "                    or not all(ch.isalnum() or ch == \"-\"\n                               for ch in label)",
       "why_ar": "قبول جمهور wildcard يفتح التوقيع لأي خدمة"
     },
     {
-      "id": "m215-migration-signer-mac-skipped",
       "file": "src/uao/storage.py",
-      "original": "            self._verify_mac(\"principals\", {\n                \"id\": row[0], \"payload_json\": row[1],\n                \"wrapped_key_json\": row[2]}, row[3])",
-      "mutant": "            pass  # signer row MAC skipped",
+      "id": "m215-migration-signer-mac-skipped",
       "killer_test": "tests.test_audit_fixes_01013.MigrationSshsigTests.test_db_writer_cannot_swap_owner_key_and_launder",
+      "mutant": "            pass  # signer row MAC skipped",
+      "original": "            self._verify_mac(\"principals\", {\n                \"id\": row[0], \"payload_json\": row[1],\n                \"wrapped_key_json\": row[2]}, row[3])",
       "why_ar": "تخطي MAC صف موقّع الترحيل يعيد تبديل كاتب DB لمفتاح المالك وتبييض نفسه مديرًا عبر SSHSIG"
     },
     {
-      "id": "m216-migration-consent-digest-unbound",
       "file": "src/uao/storage.py",
-      "original": "        if payload.get(\"signed_rows_digest\") != \\\n                manifest[\"signed_rows_digest\"] \\\n                or payload.get(\"signed_rows\") != expected_counts:",
-      "mutant": "        if False and payload.get(\"signed_rows_digest\") != \\\n                manifest[\"signed_rows_digest\"]:",
+      "id": "m216-migration-consent-digest-unbound",
       "killer_test": "tests.test_audit_fixes_01013.MigrationSshsigTests.test_consent_digest_binds_exact_row_set",
+      "mutant": "        if False and payload.get(\"signed_rows_digest\") != \\\n                manifest[\"signed_rows_digest\"]:",
+      "original": "        if payload.get(\"signed_rows_digest\") != \\\n                manifest[\"signed_rows_digest\"] \\\n                or payload.get(\"signed_rows\") != expected_counts:",
       "why_ar": "فك ربط موافقة الترحيل ببصمة الصفوف يعيد الموافقة العمياء وزرع صف بعد الموافقة"
     },
     {
-      "id": "m217-audience-loopback-family-merged",
       "file": "src/uao/service.py",
-      "original": "            hosts = {\"[::1]\"}",
-      "mutant": "            hosts = {\"127.0.0.1\", \"localhost\", \"[::1]\"}",
+      "id": "m217-audience-loopback-family-merged",
       "killer_test": "tests.test_audit_fixes_01013.N01AudienceTests.test_loopback_v6_sibling_replay_refused",
+      "mutant": "            hosts = {\"127.0.0.1\", \"localhost\", \"[::1]\"}",
+      "original": "            hosts = {\"[::1]\"}",
       "why_ar": "دمج جمهور loopback v4/v6 يعيد إعادة تشغيل توقيع الخدمة الشقيقة بالمنفذ نفسه"
     },
     {
-      "id": "m218-phrase-underscore-separator-removed",
       "file": "src/uao/canonical.py",
-      "original": "    segments = [seg for seg in re.split(r\"[^\\w]+|_+\", raw,",
-      "mutant": "    segments = [seg for seg in re.split(r\"[^\\w]+\", raw,",
+      "id": "m218-phrase-underscore-separator-removed",
       "killer_test": "tests.test_audit_fixes_01013.N04PhraseKeyTests.test_evening_attack_phrase_forms_refused",
+      "mutant": "    segments = [seg for seg in re.split(r\"[^\\w]+\", raw,",
+      "original": "    segments = [seg for seg in re.split(r\"[^\\w]+|_+\", raw,",
       "why_ar": "إخراج الشرطة السفلية من فواصل العبارة يعيد قبول correct_horse_battery_staple مفتاح هوية"
     },
     {
-      "id": "m219-unsigned-rows-health-alert-disabled",
       "file": "src/uao/ops.py",
-      "original": "    if summary and _unsigned.get(\"total_rows\"):",
-      "mutant": "    if False and summary and _unsigned.get(\"total_rows\"):",
+      "id": "m219-unsigned-rows-health-alert-disabled",
       "killer_test": "tests.test_audit_fixes_01013.N02MigrationTests.test_pre_01012_state_migrates_with_signed_consent",
+      "mutant": "    if False and summary and _unsigned.get(\"total_rows\"):",
+      "original": "    if summary and _unsigned.get(\"total_rows\"):",
       "why_ar": "تعطيل تنبيه الصفوف غير الموقعة يعيد إخفاء ما ستوقّعه موافقة الترحيل عن الصحة"
     },
     {
-      "id": "m220-migration-signer-role-status-skipped",
       "file": "src/uao/storage.py",
-      "original": "        if record.get(\"status\", \"active\") != \"active\" or not (\n                {\"admin\", \"owner\"} & set(record.get(\"roles\") or ())):",
-      "mutant": "        if False and record.get(\"status\", \"active\") != \"active\":",
+      "id": "m220-migration-signer-role-status-skipped",
       "killer_test": "tests.test_audit_fixes_01013.MigrationSshsigTests.test_revoked_or_non_admin_signer_refused",
+      "mutant": "        if False and record.get(\"status\", \"active\") != \"active\":",
+      "original": "        if record.get(\"status\", \"active\") != \"active\" or not (\n                {\"admin\", \"owner\"} & set(record.get(\"roles\") or ())):",
       "why_ar": "تخطي دور/حالة موقّع الترحيل يقبل موافقة ملغى أو غير مدير بصف MAC سليم"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m221-migration-allowlist-removed",
+      "killer_test": "tests.test_audit_fixes_01014.P01TamperedAuthorityRowTests.test_role_escalation_blanked_mac_never_migrates",
+      "mutant": "        return {table: rows for table, rows\n                in self._all_unsigned_mac_rows().items()\n                if True}",
+      "original": "        return {table: rows for table, rows\n                in self._all_unsigned_mac_rows().items()\n                if table in eligible}",
+      "why_ar": "إزالة قائمة سماح جداول الترحيل تعيد غسل صف principals معدّل الأدوار مفرّغ الختم (P-01)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m222-tampered-rows-refusal-removed",
+      "killer_test": "tests.test_audit_fixes_01014.P01ProvenanceTests.test_mixed_legacy_and_tamper_signs_nothing",
+      "mutant": "        if False and tampered:\n            named = \", \".join(",
+      "original": "        if tampered:\n            named = \", \".join(",
+      "why_ar": "تعطيل رفض صفوف العبث يوقّع الصفوف القديمة بجانب صف سلطة مزوّر بدل الرفض الكلي (P-01)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m223-nonce-anchor-refound-allowed",
+      "killer_test": "tests.test_audit_fixes_01014.P01NonceDeletionTests.test_deleted_nonces_anchor_not_refounded_over_zero",
+      "mutant": "        if False and anchor_absent and not nonce_provenanced:",
+      "original": "        if anchor_absent and not nonce_provenanced:",
+      "why_ar": "السماح بإعادة تأسيس مرساة nonces على صفر يغسل حذف سجل منع الإعادة بصحة خضراء (P-01)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m224-expect-digest-consent-removed",
+      "killer_test": "tests.test_audit_fixes_01014.P01ExpectDigestTests.test_envelope_without_expect_digest_refused",
+      "mutant": "        if False and payload.get(\"expect_digest\") != \\\n                manifest[\"signed_rows_digest\"]:",
+      "original": "        if payload.get(\"expect_digest\") != \\\n                manifest[\"signed_rows_digest\"]:",
+      "why_ar": "حذف فحص بصمة المدير الصريحة يعيد الموافقة دون تمرير --expect-digest (P-01)"
+    },
+    {
+      "file": "src/uao/cli.py",
+      "id": "m225-cli-expect-digest-optional",
+      "killer_test": "tests.test_audit_fixes_01014.P01ExpectDigestTests.test_inspection_shows_content_and_signs_nothing",
+      "mutant": "            if False and not args.expect_digest:",
+      "original": "            if not args.expect_digest:",
+      "why_ar": "جعل --expect-digest اختياريًا في CLI يعيد التوقيع في استدعاء العرض نفسه (P-01)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m226-legacy-provenance-fallback-widened",
+      "killer_test": "tests.test_audit_fixes_01014.AdjacentIsolationTests.test_store_fallback_refuses_planted_row_despite_consent",
+      "mutant": "        if True:\n            eligible |= set(_LEGACY_UNSIGNED_MAC_TABLES)",
+      "original": "        if not any_signed and not anchor_present \\\n                and not self._nonce_anchor_absent_with_history():\n            eligible |= set(_LEGACY_UNSIGNED_MAC_TABLES)",
+      "why_ar": "توسيع مصدر القدم لكل حالة يقبل صف credential_refs مزروعًا في حالة حالية (P-01)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m227-schema-downgrade-guard-removed",
+      "killer_test": "tests.test_audit_fixes_01014.P01ProvenanceTests.test_schema_downgrade_refused",
+      "mutant": "                if False and \"mac\" in _cols and self._execute_one(",
+      "original": "                if \"mac\" in _cols and self._execute_one(",
+      "why_ar": "حذف حارس خفض إصدار المخطط يدخل حالة v4 موسومة v3 في ترحيل يوقّع صفوف السلطة جملة (P-01)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m228-foreign-schema-objects-allowed",
+      "killer_test": "tests.test_audit_fixes_01014.AdjacentForeignSchemaTests.test_trigger_deleting_nonce_refused_before_migration",
+      "mutant": "def _refuse_foreign_schema_objects_conn(conn, execute=None):\n    foreign = _foreign_schema_objects_conn(conn, execute)\n    if False and foreign:",
+      "original": "def _refuse_foreign_schema_objects_conn(conn, execute=None):\n    foreign = _foreign_schema_objects_conn(conn, execute)\n    if foreign:",
+      "why_ar": "السماح بكائنات مخطط أجنبية يعيد مشغّل SQLite المزروع الذي يحذف nonce داخل توقيع الترحيل فيُغسل الحذف بصحة خضراء"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m229-planted-row-refounds-nonce-anchor",
+      "killer_test": "tests.test_audit_fixes_01014.AdjacentNonceRefoundTests.test_planted_cred_row_does_not_refound_anchor",
+      "mutant": "    if not any_signed and not anchor_present:",
+      "original": "    if not any_signed and not anchor_present \\\n            and not _nonce_anchor_absent_conn(conn):",
+      "why_ar": "إسقاط شرط غياب مرساة nonces مع تاريخ من احتياط المصدر يجعل صفًا مزروعًا حميد الظاهر يقلب الحكم فتُعاد المرساة على صفر بموافقة المدير"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m230-marker-manifest-digest-ignored",
+      "killer_test": "tests.test_audit_fixes_01014.AdjacentMarkerRecoveryTests.test_row_planted_after_marker_borrows_no_eligibility",
+      "mutant": "        if True:",
+      "original": "        if current == marker.get(\"rows_digest\"):",
+      "why_ar": "تجاهل بصمة مجموعة صفوف علامة المصدر في manifest يجعل صفًا مزروعًا بعد العلامة يستعير أهلية الترحيل في العرض"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m231-principals-anchor-verify-disabled",
+      "killer_test": "tests.test_audit_fixes_01014.AdjacentPrincipalsAnchorTests.test_deleted_operator_detected",
+      "mutant": "        if False and (anchor.get(\"count\") != len(ids)\n                or anchor.get(\"ids_digest\")\n                != digest({\"principal_ids\": ids})):",
+      "original": "        if (anchor.get(\"count\") != len(ids)\n                or anchor.get(\"ids_digest\")\n                != digest({\"principal_ids\": ids})):",
+      "why_ar": "تعطيل تحقق مرساة principals يعيد حذف مشغّل أو كل المديرين بلا كشف عند الفتح الكتابي"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m232-principals-anchor-absent-silent",
+      "killer_test": "tests.test_audit_fixes_01014.AdjacentPrincipalsAnchorTests.test_anchor_absent_established_only_by_consent",
+      "mutant": "            if False and not unsigned and principals_absent:",
+      "original": "            if not unsigned and principals_absent:",
+      "why_ar": "إسكات رفض غياب مرساة principals مع تاريخ يجعل حذف كل المديرين ومرساتهم يمر بفتح كتابي صامت"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m233-store-marker-digest-ignored",
+      "killer_test": "tests.test_audit_fixes_01014.AdjacentIsolationTests.test_store_marker_digest_refuses_row_planted_after",
+      "mutant": "            if True:",
+      "original": "            if marker.get(\"rows_digest\") == current:",
+      "why_ar": "تجاهل بصمة مجموعة صفوف العلامة المتحقق منها في المتجر يجعل صفًا مزروعًا بعد فتح مرفوض يستعير أهلية التوقيع رغم موافقة صريحة على محتواه"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
@@ -1901,7 +2005,7 @@
     "src/uao/ops.py": 11,
     "src/uao/orchestrator.py": 2,
     "src/uao/security.py": 37,
-    "src/uao/storage.py": 110,
+    "src/uao/storage.py": 121,
     "src/uao/vault.py": 55
   },
   "security_raise_exceptions": [],

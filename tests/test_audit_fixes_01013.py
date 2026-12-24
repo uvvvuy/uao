@@ -273,13 +273,15 @@ class N02MigrationTests(unittest.TestCase):
             refused = subprocess.run(
                 [sys.executable, "-m", "uao", "migrate",
                  "--state", state, "--sign-existing", "--by", "vooo",
-                 "--by-key", str(wrong)],
+                 "--by-key", str(wrong),
+                 "--expect-digest", manifest["signed_rows_digest"]],
                 capture_output=True, text=True, env=env, timeout=120)
             self.assertNotEqual(refused.returncode, 0)
             migrated = subprocess.run(
                 [sys.executable, "-m", "uao", "migrate",
                  "--state", state, "--sign-existing", "--by", "vooo",
-                 "--by-key", str(key_file)],
+                 "--by-key", str(key_file),
+                 "--expect-digest", manifest["signed_rows_digest"]],
                 capture_output=True, text=True, env=env, timeout=120)
             self.assertEqual(migrated.returncode, 0, migrated.stderr)
             report = json.loads(migrated.stdout)
@@ -326,7 +328,8 @@ class MigrationSshsigTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-m", "uao", "migrate",
              "--state", state, "--sign-existing", "--by", "vooo",
-             "--by-key", str(key)],
+             "--by-key", str(key), "--expect-digest",
+             migration_signing_manifest(state)["signed_rows_digest"]],
             capture_output=True, text=True, env=env, timeout=120)
 
     def test_db_writer_cannot_swap_owner_key_and_launder(self):
@@ -446,18 +449,6 @@ class MigrationSshsigTests(unittest.TestCase):
             key_file = root / "admin.key"
             key_file.write_bytes(admin_key)
             os.chmod(key_file, 0o600)
-            envelope = human_sign(
-                "migrate_sign_existing",
-                {"from_version": 4, "to_version": 4,
-                 "migration": "legacy_mac_rows",
-                 "signed_rows": {
-                     table: info["count"] for table, info
-                     in manifest["tables"].items()},
-                 "signed_rows_digest":
-                     manifest["signed_rows_digest"]},
-                signer=Identity(id="vooo", kind="human"),
-                key_file=str(key_file),
-                registered_alg="hmac-sha256")
             # A row planted after consent changes the set.
             conn = sqlite3.connect(state)
             try:
@@ -468,6 +459,24 @@ class MigrationSshsigTests(unittest.TestCase):
                 conn.commit()
             finally:
                 conn.close()
+            # Isolation (P-01): expect_digest carries the NEW
+            # set's digest, so only the signed_rows_digest /
+            # counts binding (m216) can refuse this envelope;
+            # the expect-digest check alone cannot mask it.
+            planted = migration_signing_manifest(state)
+            envelope = human_sign(
+                "migrate_sign_existing",
+                {"from_version": 4, "to_version": 4,
+                 "migration": "legacy_mac_rows",
+                 "signed_rows": {
+                     table: info["count"] for table, info
+                     in manifest["tables"].items()},
+                 "signed_rows_digest":
+                     manifest["signed_rows_digest"],
+                 "expect_digest": planted["signed_rows_digest"]},
+                signer=Identity(id="vooo", kind="human"),
+                key_file=str(key_file),
+                registered_alg="hmac-sha256")
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 with self.assertRaises(StorageError) as caught:
