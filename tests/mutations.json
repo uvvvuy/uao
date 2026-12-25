@@ -2020,8 +2020,8 @@
       "file": "src/uao/storage.py",
       "id": "m238-schema-sql-constructs-allowed",
       "killer_test": "tests.test_audit_fixes_01015.Q02SchemaStructureTests.test_rebuilt_table_structure_variants_refused",
-      "mutant": "            if False and any(token in text for token in (",
-      "original": "            if any(token in text for token in (",
+      "mutant": "            if False and any(token in text for token in (\n                    \" CHECK \", \" GENERATED \", \" COLLATE \",",
+      "original": "            if any(token in text for token in (\n                    \" CHECK \", \" GENERATED \", \" COLLATE \",",
       "why_ar": "إلغاء فحص تراكيب SQL التي لا ينشئها المخطط (CHECK/GENERATED/COLLATE/WITHOUT ROWID/STRICT) يمرر جدولًا معاد بناءه بقيود خفية"
     },
     {
@@ -2031,6 +2031,30 @@
       "mutant": "                    if False else {",
       "original": "                    if _current_era_evidence_conn(\n                        self._conn, self._execute) else {",
       "why_ar": "كتابة علامة مصدر لعمود MAC مسقط في حالة حالية تثبّت مصدرًا مصنّعًا بعلامة نواة لترحيل لاحق"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m240-sqlite-prefix-blanket-skip",
+      "killer_test": "tests.test_audit_fixes_01016.R01SqlitePrefixedTriggerTests.test_sqlite_t_trigger_named_foreign_and_open_refused",
+      "mutant": "        if name.startswith(\"sqlite_\"):",
+      "original": "        if (obj_type == \"index\"\n                and name.startswith(\"sqlite_autoindex\")\n                and str(tbl_name) in expected_tables\n                and sql is None):",
+      "why_ar": "إعادة تخطي كل اسم يبدأ sqlite_ تمرر trigger مزروعًا بـwritable_schema يحذف nonces ويعطل منع إعادة التشغيل بصحة خضراء"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m241-on-conflict-construct-allowed",
+      "killer_test": "tests.test_audit_fixes_01016.R02OnConflictIgnoreTests.test_primary_key_on_conflict_ignore_refused",
+      "mutant": "\" ON_CONFLICT_UNUSED \")):",
+      "original": "\" ON CONFLICT \")):",
+      "why_ar": "حذف ON CONFLICT من تراكيب SQL المحظورة يمرر PRIMARY KEY ON CONFLICT IGNORE فيبتلع الإدراج المكرر بصمت"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m242-ddl-normalization-disabled",
+      "killer_test": "tests.test_audit_fixes_01016.R02OnConflictIgnoreTests.test_construct_whitespace_comment_variants_refused",
+      "mutant": "            text = str(sql or \"\").upper()",
+      "original": "            text = _normalize_ddl(sql)",
+      "why_ar": "تعطيل تطبيع DDL قبل مطابقة التراكيب المحظورة يمرر ON<TAB>CONFLICT و,CHECK بلا مسافة بصحة خضراء"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

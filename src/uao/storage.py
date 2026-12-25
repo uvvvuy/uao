@@ -450,6 +450,67 @@ def _structure_matches(table, actual, expected) -> bool:
     return False
 
 
+def _normalize_ddl(sql) -> str:
+    """Canonical form of DDL text for construct matching.
+
+    Literal substring matching on the raw ``sqlite_master.sql``
+    is evaded by any whitespace/comment variant SQLite itself
+    accepts (``ON<TAB>CONFLICT``, ``ON/**/CONFLICT``,
+    ``,CHECK(...)`` with no leading space), so the class fix is
+    to normalize before matching: strip block/line comments,
+    blank string literals and quoted identifiers (their content
+    is data, not syntax), fold case, collapse every whitespace
+    run to one space, and pad punctuation so word boundaries
+    are explicit.
+    """
+    text = str(sql or "")
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = len(text) if end < 0 else end + 2
+            out.append(" ")
+        elif text.startswith("--", i):
+            end = text.find("\n", i + 2)
+            i = len(text) if end < 0 else end
+            out.append(" ")
+        elif text[i] == "'":
+            i += 1
+            while i < len(text):
+                if text[i] == "'":
+                    if text[i + 1:i + 2] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append(" '' ")
+        elif text[i] in ('"', "`"):
+            quote_char = text[i]
+            i += 1
+            while i < len(text):
+                if text[i] == quote_char:
+                    if text[i + 1:i + 2] == quote_char:
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append(" X ")
+        elif text[i] == "[":
+            end = text.find("]", i + 1)
+            i = len(text) if end < 0 else end + 1
+            out.append(" X ")
+        else:
+            out.append(text[i])
+            i += 1
+    folded = " ".join("".join(out).upper().split())
+    for punct in "(),;":
+        folded = folded.replace(punct, f" {punct} ")
+    return f" {' '.join(folded.split())} "
+
+
 def _foreign_schema_objects_conn(conn, execute=None):
     """Schema objects/structure this store never creates.
 
@@ -457,8 +518,11 @@ def _foreign_schema_objects_conn(conn, execute=None):
     and can delete nonce/principal rows before the anchors are
     refreshed, laundering the deletion into green health; a view
     can shadow a table.  Only the tables/indexes the schema
-    itself creates (plus SQLite-internal objects) are expected;
-    every trigger/view and every other table/index is foreign.
+    itself creates are expected; every trigger/view and every
+    other table/index is foreign, whatever its name -- the
+    reserved sqlite_ prefix is no exemption (R-01), only the
+    autoindexes backing _SCHEMA's UNIQUE constraints pass, and
+    their shape is structure-checked below.
 
     Q-02: names alone are not enough.  A table rebuilt under the
     expected name without its PRIMARY KEY or UNIQUE constraint
@@ -485,17 +549,37 @@ def _foreign_schema_objects_conn(conn, execute=None):
             foreign.append({"type": "table", "name": name,
                             "table": str(tbl_name)})
             continue
-        if name.startswith("sqlite_"):
+        # No blanket sqlite_ skip (R-01): the reserved prefix
+        # only blocks CREATE; a DB writer using
+        # PRAGMA writable_schema can plant a trigger named
+        # sqlite_t directly in sqlite_master, and skipping it
+        # let that trigger delete every nonce on insert --
+        # replay protection off, health green, no consent.
+        # The only expected sqlite_-named objects are the
+        # autoindexes backing _SCHEMA's UNIQUE constraints
+        # (sql IS NULL, on an expected table); their exact
+        # shape is verified by the structure comparison below,
+        # so a planted extra autoindex still mismatches.  Any
+        # other sqlite_-named trigger/view/table/index is
+        # foreign like any unexpected object.
+        if (obj_type == "index"
+                and name.startswith("sqlite_autoindex")
+                and str(tbl_name) in expected_tables
+                and sql is None):
             continue
         if obj_type == "table" and name in expected_tables:
             present_tables.add(name)
             # Constructs _SCHEMA never uses and PRAGMA table_info
             # does not surface: CHECK/GENERATED columns, explicit
-            # collations, WITHOUT ROWID / STRICT tables.
-            text = str(sql or "").upper()
+            # collations, WITHOUT ROWID / STRICT tables, and
+            # ON CONFLICT clauses.  Match on normalized DDL so
+            # tab/newline/comment/double-space variants and a
+            # CHECK with no leading space cannot evade the class.
+            text = _normalize_ddl(sql)
             if any(token in text for token in (
-                    " CHECK", "GENERATED", "COLLATE",
-                    "WITHOUT ROWID", "STRICT", "AUTOINCREMENT")):
+                    " CHECK ", " GENERATED ", " COLLATE ",
+                    " WITHOUT ROWID ", " STRICT ",
+                    " AUTOINCREMENT ", " ON CONFLICT ")):
                 foreign.append({"type": "table_structure",
                                 "name": name, "table": name})
             continue
