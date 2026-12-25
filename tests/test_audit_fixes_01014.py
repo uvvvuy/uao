@@ -74,9 +74,14 @@ def _strip_to_pre_01012(state: str) -> None:
             "INSERT INTO credential_refs(id, payload_json) "
             "VALUES('cred-1', ?)",
             (json.dumps({"id": "cred-1", "ref": "vault://cred-1"}),))
+        # Genuine pre-0.10.12 shape: no nonce anchor, no
+        # classification pin (0.10.12+), no principals anchor
+        # (0.10.14+); leaving them would be current-era evidence
+        # contradicting legacy provenance (Q-01).
         conn.execute(
-            "DELETE FROM kernel_config "
-            "WHERE id='signed_nonces_anchor'")
+            "DELETE FROM kernel_config WHERE id IN "
+            "('signed_nonces_anchor', 'principals_anchor', "
+            "'state_classification')")
         conn.commit()
     finally:
         conn.close()
@@ -539,18 +544,10 @@ class AdjacentMarkerRecoveryTests(unittest.TestCase):
     """Refused writable open must not brick CLI migration."""
 
     def _drop_cred_mac(self, state):
-        conn = sqlite3.connect(state)
-        try:
-            conn.execute(
-                "INSERT INTO credential_refs"
-                "(id, payload_json, mac) VALUES('cred-1', ?, 'x')",
-                (json.dumps({"id": "cred-1",
-                             "ref": "vault://cred-1"}),))
-            conn.execute(
-                "ALTER TABLE credential_refs DROP COLUMN mac")
-            conn.commit()
-        finally:
-            conn.close()
+        # Genuine pre-0.10.12 shape (Q-01): every legacy table
+        # unsigned and no current-era anchor/pin evidence; a
+        # lone dropped column in a current state is tamper now.
+        _strip_to_pre_01012(state)
 
     def test_marker_after_refused_open_cli_recovers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -793,17 +790,7 @@ class AdjacentIsolationTests(unittest.TestCase):
             cred_payload = json.dumps(
                 {"id": "cred-1", "ref": "vault://cred-1"})
             evil_payload = json.dumps({"id": "cred-evil"})
-            conn = sqlite3.connect(state)
-            try:
-                conn.execute(
-                    "INSERT INTO credential_refs"
-                    "(id, payload_json, mac) VALUES('cred-1', ?, 'x')",
-                    (cred_payload,))
-                conn.execute(
-                    "ALTER TABLE credential_refs DROP COLUMN mac")
-                conn.commit()
-            finally:
-                conn.close()
+            _strip_to_pre_01012(state)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 with self.assertRaises(StorageError):

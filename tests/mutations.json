@@ -1899,7 +1899,7 @@
     {
       "file": "src/uao/storage.py",
       "id": "m223-nonce-anchor-refound-allowed",
-      "killer_test": "tests.test_audit_fixes_01014.P01NonceDeletionTests.test_deleted_nonces_anchor_not_refounded_over_zero",
+      "killer_test": "tests.test_audit_fixes_01015.AdjacentMaskedMutationIsolationTests.test_anchor_absent_signed_nonces_not_refounded",
       "mutant": "        if False and anchor_absent and not nonce_provenanced:",
       "original": "        if anchor_absent and not nonce_provenanced:",
       "why_ar": "السماح بإعادة تأسيس مرساة nonces على صفر يغسل حذف سجل منع الإعادة بصحة خضراء (P-01)"
@@ -1923,7 +1923,7 @@
     {
       "file": "src/uao/storage.py",
       "id": "m226-legacy-provenance-fallback-widened",
-      "killer_test": "tests.test_audit_fixes_01014.AdjacentIsolationTests.test_store_fallback_refuses_planted_row_despite_consent",
+      "killer_test": "tests.test_audit_fixes_01015.AdjacentMaskedMutationIsolationTests.test_store_fallback_blocked_beside_absent_anchor",
       "mutant": "        if True:\n            eligible |= set(_LEGACY_UNSIGNED_MAC_TABLES)",
       "original": "        if not any_signed and not anchor_present \\\n                and not self._nonce_anchor_absent_with_history():\n            eligible |= set(_LEGACY_UNSIGNED_MAC_TABLES)",
       "why_ar": "توسيع مصدر القدم لكل حالة يقبل صف credential_refs مزروعًا في حالة حالية (P-01)"
@@ -1947,7 +1947,7 @@
     {
       "file": "src/uao/storage.py",
       "id": "m229-planted-row-refounds-nonce-anchor",
-      "killer_test": "tests.test_audit_fixes_01014.AdjacentNonceRefoundTests.test_planted_cred_row_does_not_refound_anchor",
+      "killer_test": "tests.test_audit_fixes_01015.AdjacentMaskedMutationIsolationTests.test_manifest_fallback_blocked_beside_absent_anchor",
       "mutant": "    if not any_signed and not anchor_present:",
       "original": "    if not any_signed and not anchor_present \\\n            and not _nonce_anchor_absent_conn(conn):",
       "why_ar": "إسقاط شرط غياب مرساة nonces مع تاريخ من احتياط المصدر يجعل صفًا مزروعًا حميد الظاهر يقلب الحكم فتُعاد المرساة على صفر بموافقة المدير"
@@ -1983,6 +1983,54 @@
       "mutant": "            if True:",
       "original": "            if marker.get(\"rows_digest\") == current:",
       "why_ar": "تجاهل بصمة مجموعة صفوف العلامة المتحقق منها في المتجر يجعل صفًا مزروعًا بعد فتح مرفوض يستعير أهلية التوقيع رغم موافقة صريحة على محتواه"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m234-current-era-evidence-ignored-manifest",
+      "killer_test": "tests.test_audit_fixes_01015.Q01DroppedMacColumnTests.test_drop_mac_delete_one_anchor_deleted_refused",
+      "mutant": "    if False and _current_era_evidence_conn(conn):\n        return set()",
+      "original": "    if _current_era_evidence_conn(conn):\n        return set()",
+      "why_ar": "تجاهل دليل العصر الحالي في بيان القراءة فقط يعيد تصنيع مصدر قديم بإسقاط عمود MAC وحذف nonce ومرساته"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m235-current-era-evidence-ignored-store",
+      "killer_test": "tests.test_audit_fixes_01015.Q01DroppedMacColumnTests.test_drop_mac_delete_one_anchor_present_refused",
+      "mutant": "        if False and _current_era_evidence_conn(self._conn, self._execute):\n            return set()",
+      "original": "        if _current_era_evidence_conn(self._conn, self._execute):\n            return set()",
+      "why_ar": "تجاهل دليل العصر الحالي في المتجر يجعل موافقة صريحة على الباقي بعد حذف nonce تغسل الحذف وتعيد تأسيس المرساة على العدد المنقوص"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m236-zero-nonce-anchor-refound-allowed",
+      "killer_test": "tests.test_audit_fixes_01015.Q01DroppedMacColumnTests.test_genuine_shape_zero_nonces_not_refounded",
+      "mutant": "        if False and anchor_absent and present_nonces == 0:",
+      "original": "        if anchor_absent and present_nonces == 0:",
+      "why_ar": "إلغاء حارس الصفر يعيد تأسيس مرساة إعادة الاستخدام على صفر بجانب تاريخ بموافقة على مجموعة فارغة"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m237-schema-structure-compare-disabled",
+      "killer_test": "tests.test_audit_fixes_01015.Q02SchemaStructureTests.test_signed_nonces_rebuilt_without_primary_key",
+      "mutant": "        if False and not _structure_matches(table, actual, expected[table]):",
+      "original": "        if not _structure_matches(table, actual, expected[table]):",
+      "why_ar": "تعطيل مقارنة بنية الجداول يعيد Q-02: جدول بلا مفتاح أساسي تحت الاسم المتوقع يبقى أخضر وصف nonce مكرر ينجح"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m238-schema-sql-constructs-allowed",
+      "killer_test": "tests.test_audit_fixes_01015.Q02SchemaStructureTests.test_rebuilt_table_structure_variants_refused",
+      "mutant": "            if False and any(token in text for token in (",
+      "original": "            if any(token in text for token in (",
+      "why_ar": "إلغاء فحص تراكيب SQL التي لا ينشئها المخطط (CHECK/GENERATED/COLLATE/WITHOUT ROWID/STRICT) يمرر جدولًا معاد بناءه بقيود خفية"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m239-manufactured-provenance-marker-written",
+      "killer_test": "tests.test_audit_fixes_01015.Q01DroppedMacColumnTests.test_dropped_mac_current_state_writes_no_marker",
+      "mutant": "                    if False else {",
+      "original": "                    if _current_era_evidence_conn(\n                        self._conn, self._execute) else {",
+      "why_ar": "كتابة علامة مصدر لعمود MAC مسقط في حالة حالية تثبّت مصدرًا مصنّعًا بعلامة نواة لترحيل لاحق"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
@@ -2005,7 +2053,7 @@
     "src/uao/ops.py": 11,
     "src/uao/orchestrator.py": 2,
     "src/uao/security.py": 37,
-    "src/uao/storage.py": 121,
+    "src/uao/storage.py": 122,
     "src/uao/vault.py": 55
   },
   "security_raise_exceptions": [],

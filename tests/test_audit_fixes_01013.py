@@ -80,9 +80,14 @@ def _strip_to_pre_01012(state: str) -> None:
             "INSERT INTO credential_refs(id, payload_json) "
             "VALUES('cred-1', ?)",
             (json.dumps({"id": "cred-1"}),))
+        # Genuine pre-0.10.12 shape: no nonce anchor, no
+        # classification pin (0.10.12+), no principals anchor
+        # (0.10.14+); leaving them would be current-era evidence
+        # contradicting legacy provenance (Q-01).
         conn.execute(
-            "DELETE FROM kernel_config "
-            "WHERE id='signed_nonces_anchor'")
+            "DELETE FROM kernel_config WHERE id IN "
+            "('signed_nonces_anchor', 'principals_anchor', "
+            "'state_classification')")
         conn.commit()
     finally:
         conn.close()

@@ -368,8 +368,90 @@ _MAC_TABLE_SHAPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         "plan_approval_revocations", "attempt_proves")},
 }
 
+# Tables whose MAC column a genuine older v4 state may lack:
+# the pre-0.10.12 unsigned legacy tables and the pre-U3 record
+# tables.  Structure comparison allows exactly that one absent
+# column there and nothing else.
+_MAC_ABSENT_ALLOWED_TABLES = _LEGACY_UNSIGNED_MAC_TABLES | frozenset({
+    "orchestration_plans", "orchestration_tasks", "attempts",
+    "human_tasks"})
+
+_EXPECTED_STRUCTURE: dict[str, Any] | None = None
+
+
+def _schema_rows(conn, execute, sql):
+    # Materialize rows before iterating: on a live store the
+    # caller passes _execute so fetching happens under the
+    # store lock (M-01); a live cursor iterated outside it
+    # corrupts concurrent readers.
+    if execute is not None:
+        return [tuple(row) for row in execute(sql)]
+    return [tuple(row) for row in conn.execute(sql).fetchall()]
+
+
+def _table_structure(conn, execute, table):
+    """Full structure of one table: columns, PK, indexes, FKs."""
+    columns = tuple(
+        (str(name), str(decl_type or "").upper(), int(notnull),
+         None if default is None else str(default), int(pk))
+        for _cid, name, decl_type, notnull, default, pk in
+        _schema_rows(conn, execute, f"PRAGMA table_info({table})"))
+    indexes = []
+    for _seq, name, unique, origin, partial in _schema_rows(
+            conn, execute, f"PRAGMA index_list({table})"):
+        cols = tuple(
+            (None if col_name is None else str(col_name),
+             int(desc), str(coll or "BINARY").upper())
+            for _seqno, _cid, col_name, desc, coll, key in
+            _schema_rows(conn, execute, f"PRAGMA index_xinfo({name})")
+            if key)
+        indexes.append((
+            None if str(name).startswith("sqlite_autoindex")
+            else str(name),
+            int(unique), str(origin), int(partial), cols))
+    foreign_keys = tuple(sorted(
+        tuple(str(part) for part in row[2:8])
+        for row in _schema_rows(
+            conn, execute, f"PRAGMA foreign_key_list({table})")))
+    return {"columns": columns, "indexes": tuple(sorted(
+        indexes, key=repr)), "foreign_keys": foreign_keys}
+
+
+def _expected_schema_structure() -> dict[str, Any]:
+    """Structure _SCHEMA creates, derived from the DDL itself."""
+    global _EXPECTED_STRUCTURE
+    if _EXPECTED_STRUCTURE is None:
+        reference = sqlite3.connect(":memory:")
+        try:
+            reference.executescript(_SCHEMA)
+            _EXPECTED_STRUCTURE = {
+                table: _table_structure(reference, None, table)
+                for table in sorted(_TABLES | _ADDITIVE_TABLES)}
+        finally:
+            reference.close()
+    return _EXPECTED_STRUCTURE
+
+
+def _structure_matches(table, actual, expected) -> bool:
+    if actual["foreign_keys"] != expected["foreign_keys"]:
+        return False
+    if actual["indexes"] != expected["indexes"]:
+        return False
+    if actual["columns"] == expected["columns"]:
+        return True
+    # The one historical allowance: a genuine older v4 table
+    # without its MAC column yet (added by the refused writable
+    # open / migration).  Every other column must match exactly,
+    # in order, with type, NOT NULL, default and PK position.
+    if table in _MAC_ABSENT_ALLOWED_TABLES:
+        without_mac = tuple(
+            col for col in expected["columns"] if col[0] != "mac")
+        return actual["columns"] == without_mac
+    return False
+
+
 def _foreign_schema_objects_conn(conn, execute=None):
-    """Schema objects this store never creates (adjacent attack).
+    """Schema objects/structure this store never creates.
 
     A planted trigger fires inside the migration signing UPDATE
     and can delete nonce/principal rows before the anchors are
@@ -377,30 +459,74 @@ def _foreign_schema_objects_conn(conn, execute=None):
     can shadow a table.  Only the tables/indexes the schema
     itself creates (plus SQLite-internal objects) are expected;
     every trigger/view and every other table/index is foreign.
+
+    Q-02: names alone are not enough.  A table rebuilt under the
+    expected name without its PRIMARY KEY or UNIQUE constraint
+    (``CREATE TABLE signed_nonces AS SELECT ...``) disables a
+    replay defence while health stayed green, so on a v4 state
+    each present expected table's full structure -- columns in
+    order with type/NOT NULL/default/PK, indexes with uniqueness
+    and collation, foreign keys -- must equal what _SCHEMA
+    creates, with the single historical allowance of a missing
+    MAC column on tables that genuinely lacked one.  A v1-v3
+    state keeps the name check only; its shapes are the schema
+    migration's business, guarded by the downgrade checks.
     """
     expected_tables = _TABLES | _ADDITIVE_TABLES
     foreign = []
-    # Materialize rows before iterating: on a live store the
-    # caller passes _execute so fetching happens under the
-    # store lock (M-01); a live cursor iterated outside it
-    # corrupts concurrent readers.
-    _rows = (execute(
-        "SELECT type, name, tbl_name FROM sqlite_master "
-        "ORDER BY type, name") if execute is not None else
-        conn.execute(
-            "SELECT type, name, tbl_name FROM sqlite_master "
-            "ORDER BY type, name").fetchall())
-    for obj_type, name, tbl_name in _rows:
+    _rows = _schema_rows(
+        conn, execute,
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "ORDER BY type, name")
+    present_tables = set()
+    for obj_type, name, tbl_name, sql in _rows:
         name = str(name)
+        if name == "sqlite_sequence":
+            foreign.append({"type": "table", "name": name,
+                            "table": str(tbl_name)})
+            continue
         if name.startswith("sqlite_"):
             continue
         if obj_type == "table" and name in expected_tables:
+            present_tables.add(name)
+            # Constructs _SCHEMA never uses and PRAGMA table_info
+            # does not surface: CHECK/GENERATED columns, explicit
+            # collations, WITHOUT ROWID / STRICT tables.
+            text = str(sql or "").upper()
+            if any(token in text for token in (
+                    " CHECK", "GENERATED", "COLLATE",
+                    "WITHOUT ROWID", "STRICT", "AUTOINCREMENT")):
+                foreign.append({"type": "table_structure",
+                                "name": name, "table": name})
             continue
         if obj_type == "index" and name in _EXPECTED_INDEXES:
             continue
         foreign.append({"type": str(obj_type), "name": name,
                         "table": str(tbl_name)})
-    return foreign
+    version = None
+    if "metadata" in present_tables:
+        meta_columns = {row[1] for row in _schema_rows(
+            conn, execute, "PRAGMA table_info(metadata)")}
+        if {"key", "value"} <= meta_columns:
+            for (value,) in _schema_rows(
+                    conn, execute,
+                    "SELECT value FROM metadata "
+                    "WHERE key='schema_version'"):
+                try:
+                    version = int(value)
+                except (TypeError, ValueError):  # silent-ok: corrupt version judged by initialise; structure stays checked
+                    version = None
+    if version in (1, 2, 3):
+        return list({(item["type"], item["name"]): item
+                     for item in foreign}.values())
+    expected = _expected_schema_structure()
+    for table in sorted(present_tables):
+        actual = _table_structure(conn, execute, table)
+        if not _structure_matches(table, actual, expected[table]):
+            foreign.append({"type": "table_structure",
+                            "name": table, "table": table})
+    return list({(item["type"], item["name"]): item
+                 for item in foreign}.values())
 
 
 def _refuse_foreign_schema_objects_conn(conn, execute=None):
@@ -529,11 +655,110 @@ def _principals_anchor_absent_conn(conn, execute=None):
     return False
 
 
+# kernel_config rows only a release that MAC-signs the legacy
+# tables writes: the nonce anchor (0.10.12+), the classification
+# pin (0.10.12+), the principals anchor (0.10.14+).  Their
+# presence attests the state was opened by such a release, so a
+# legacy table without its MAC column in their company was
+# stripped by a DB writer, not inherited unsigned (Q-01).
+_CURRENT_ERA_CONFIG_IDS = (
+    "signed_nonces_anchor", "principals_anchor",
+    "state_classification")
+
+
+def _current_era_evidence_conn(conn, execute=None) -> set[str]:
+    """Evidence this state was already MAC-signed (Q-01).
+
+    Absent MAC column alone is a shape the attacker controls:
+    dropping ``signed_nonces.mac`` manufactured legacy
+    provenance and migration re-signed the remainder after a
+    deletion the manifest content could not show.  Provenance
+    therefore also requires the absence of contrary evidence:
+    a nonce/principals anchor or classification pin row, or any
+    signed row in any legacy table.  A genuine pre-0.10.12 state
+    carries none of these; the kernel provenance marker is not
+    evidence, since a refused writable open writes it precisely
+    for the genuine shape.
+    """
+    evidence: set[str] = set()
+    tables = {row[0] for row in _schema_rows(
+        conn, execute,
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "kernel_config" in tables:
+        columns = {r[1] for r in _schema_rows(
+            conn, execute, "PRAGMA table_info(kernel_config)")}
+        if "id" in columns:
+            present = {str(row[0]) for row in _schema_rows(
+                conn, execute, "SELECT id FROM kernel_config")}
+            evidence |= present & set(_CURRENT_ERA_CONFIG_IDS)
+    for table in _LEGACY_UNSIGNED_MAC_TABLES:
+        if table not in tables:
+            continue
+        columns = {r[1] for r in _schema_rows(
+            conn, execute, f"PRAGMA table_info({table})")}
+        if "mac" in columns and _schema_rows(
+                conn, execute,
+                f"SELECT 1 FROM {table} WHERE mac != '' "
+                "AND mac IS NOT NULL LIMIT 1"):
+            evidence.add(f"signed_rows:{table}")
+    return evidence
+
+
+def _nonce_anchor_conflict_conn(conn, execute=None):
+    """Anchored vs present nonce set, when they disagree (Q-01).
+
+    The manifest must name the contradiction the old manifest
+    hid: the signed anchor said 39 while 38 rows were shown for
+    signing, and a deletion is invisible in present-row content.
+    Read-only callers cannot verify the anchor MAC, so the count
+    is the anchor row's claim; presence alone already contradicts
+    manufactured legacy provenance.
+    """
+    tables = {row[0] for row in _schema_rows(
+        conn, execute,
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "signed_nonces" not in tables or "kernel_config" not in tables:
+        return None
+    anchor_rows = _schema_rows(
+        conn, execute,
+        "SELECT payload_json FROM kernel_config "
+        "WHERE id='signed_nonces_anchor'")
+    if not anchor_rows:
+        return None
+    anchored_count = None
+    anchored_digest = None
+    try:
+        anchor = json.loads(anchor_rows[0][0])
+        if isinstance(anchor, dict):
+            if isinstance(anchor.get("count"), int):
+                anchored_count = anchor["count"]
+            anchored_digest = anchor.get("ids_digest")
+    except (ValueError, TypeError):  # silent-ok: unparseable anchor is itself the conflict, named below
+        pass
+    ids = [str(row[0]) for row in _schema_rows(
+        conn, execute, "SELECT id FROM signed_nonces ORDER BY id")]
+    columns = {r[1] for r in _schema_rows(
+        conn, execute, "PRAGMA table_info(signed_nonces)")}
+    unsigned = "mac" not in columns or bool(_schema_rows(
+        conn, execute,
+        "SELECT 1 FROM signed_nonces "
+        "WHERE mac = '' OR mac IS NULL LIMIT 1"))
+    if not unsigned and anchored_count == len(ids) \
+            and anchored_digest == digest(
+                {"signed_nonce_ids": ids}):
+        return None
+    return {"anchored_count": anchored_count,
+            "present_count": len(ids),
+            "mac_column_absent": "mac" not in columns,
+            "unsigned_rows_present": unsigned}
+
+
 def _migration_rows_manifest(
         rows_by_table: dict[str, list[tuple[Any, ...]]],
         nonce_anchor_absent_with_history: bool = False,
         principals_anchor_absent_with_history: bool = False,
         principals_anchor_candidate: dict[str, Any] | None = None,
+        nonce_anchor_conflict: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
     """Named manifest of exactly the rows a migration will sign.
 
@@ -573,6 +798,10 @@ def _migration_rows_manifest(
         # replay anchor over whatever rows happen to remain.
         "nonce_anchor_absent_with_history": bool(
             nonce_anchor_absent_with_history),
+        # Q-01: anchored vs present nonce count when they
+        # disagree, bound into consent so a deletion cannot hide
+        # behind the content of the rows that remain.
+        "nonce_anchor_conflict": nonce_anchor_conflict,
         # Adjacent attack: establishing the principals anchor
         # over the present set is part of what consent approves,
         # named with the candidate ids, never silent.
@@ -595,6 +824,12 @@ def _legacy_provenance_tables_conn(conn: Any) -> set[str]:
     columns an earlier refused writable open already added).
     A planted empty-MAC row in a current state -- signed rows
     and an anchor present -- qualifies under neither.
+
+    Q-01: absent column is a shape a DB writer manufactures by
+    dropping it, so neither it nor a marker naming the table
+    qualifies beside current-era evidence (nonce/principals
+    anchor, classification pin, signed legacy rows) attesting
+    the table was already MAC-signed in this state.
     """
     tables = {row[0] for row in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -618,6 +853,8 @@ def _legacy_provenance_tables_conn(conn: Any) -> set[str]:
             "SELECT 1 FROM kernel_config "
             "WHERE id='signed_nonces_anchor' LIMIT 1"
         ).fetchone() is not None
+    if _current_era_evidence_conn(conn):
+        return set()
     eligible = absent | _marker_tables_conn(conn)
     # Adjacent attack: deleting every signed legacy row and the
     # nonce anchor must not manufacture legacy provenance for a
@@ -720,7 +957,8 @@ def migration_signing_manifest(
             return _migration_rows_manifest(
                 {}, nonce_anchor_absent_with_history=anchor_absent,
                 principals_anchor_absent_with_history=principals_absent,
-                principals_anchor_candidate=principals_candidate)
+                principals_anchor_candidate=principals_candidate,
+                nonce_anchor_conflict=_nonce_anchor_conflict_conn(conn))
         for table, (fields, _pk) in wanted:
             if table not in tables:
                 continue
@@ -738,7 +976,8 @@ def migration_signing_manifest(
             rows_by_table,
             nonce_anchor_absent_with_history=anchor_absent,
             principals_anchor_absent_with_history=principals_absent,
-            principals_anchor_candidate=principals_candidate)
+            principals_anchor_candidate=principals_candidate,
+            nonce_anchor_conflict=_nonce_anchor_conflict_conn(conn))
     finally:
         conn.close()
 
@@ -1064,7 +1303,13 @@ class SQLiteStore:
                 _existing = {row[0] for row in self._execute(
                     "SELECT name FROM sqlite_master "
                     "WHERE type='table'")}
-                self._legacy_mac_absent_at_open = {
+                # Q-01: beside current-era evidence a missing MAC
+                # column was dropped, not inherited, so it earns
+                # no provenance and no kernel marker is written
+                # for it; the rows are tamper evidence below.
+                self._legacy_mac_absent_at_open = set() \
+                    if _current_era_evidence_conn(
+                        self._conn, self._execute) else {
                     _t for _t in _LEGACY_UNSIGNED_MAC_TABLES
                     if _t in _existing and "mac" not in {
                         r[1] for r in self._execute(
@@ -1124,7 +1369,11 @@ class SQLiteStore:
                 # N-05: establish the nonce anchor on first
                 # writable open of a state with no envelope
                 # history, so its later absence is unambiguous.
-                if self._signed_nonces_anchor_row() is None:
+                # Q-01: never beside history -- that absence is
+                # deletion or a pre-anchor state migration must
+                # name, not a silent re-founding over zero.
+                if self._signed_nonces_anchor_row() is None \
+                        and not self._nonce_anchor_absent_with_history():
                     with self.transaction():
                         self._refresh_signed_nonces_anchor()
                 # Refuses the open when an existing anchor's prefix is
@@ -2351,7 +2600,9 @@ class SQLiteStore:
                 principals_anchor_absent_with_history=_p_absent,
                 principals_anchor_candidate=(
                     _principals_anchor_candidate_conn(self._conn, self._execute)
-                    if _p_absent else None))
+                    if _p_absent else None),
+                nonce_anchor_conflict=_nonce_anchor_conflict_conn(
+                    self._conn, self._execute))
         rows_by_table: dict[str, list[tuple[Any, ...]]] = {}
         tables = {row[0] for row in self._execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -2372,7 +2623,9 @@ class SQLiteStore:
             principals_anchor_absent_with_history=_p_absent,
             principals_anchor_candidate=(
                 _principals_anchor_candidate_conn(self._conn, self._execute)
-                if _p_absent else None))
+                if _p_absent else None),
+            nonce_anchor_conflict=_nonce_anchor_conflict_conn(
+                self._conn, self._execute))
 
     def _verified_marker_tables(self) -> set[str]:
         tables = {row[0] for row in self._execute(
@@ -2408,7 +2661,16 @@ class SQLiteStore:
         return set()
 
     def _legacy_eligible_tables(self) -> set[str]:
-        """Legacy tables whose unsigned rows migration may sign."""
+        """Legacy tables whose unsigned rows migration may sign.
+
+        Q-01: no table qualifies beside current-era evidence
+        (anchor/pin rows, signed legacy rows) -- a dropped MAC
+        column there is manufactured provenance, and a marker
+        written for such a shape by an earlier release does not
+        revive it.
+        """
+        if _current_era_evidence_conn(self._conn, self._execute):
+            return set()
         tables = {row[0] for row in self._execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         eligible = set(self._legacy_mac_absent_at_open)
@@ -2546,7 +2808,14 @@ class SQLiteStore:
         # nonces and anchor were deleted proves nothing.
         nonce_provenanced = (
             "signed_nonces" in self._legacy_mac_absent_at_open
-            or "signed_nonces" in self._verified_marker_tables())
+            or "signed_nonces" in self._verified_marker_tables()) \
+            and not _current_era_evidence_conn(
+                self._conn, self._execute)
+        present_nonces = int(self._execute_one(
+            "SELECT COUNT(*) FROM signed_nonces")[0]) \
+            if "signed_nonces" in {row[0] for row in self._execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type='table'")} else 0
         if tampered:
             named = ", ".join(
                 f"{table} x{len(rows)}"
@@ -2571,6 +2840,20 @@ class SQLiteStore:
                     "DELETE FROM kernel_config WHERE "
                     "id='legacy_mac_migration_pending'")
             return
+        if anchor_absent and present_nonces == 0:
+            # Q-01: approving an empty set must never re-found
+            # the replay anchor over zero beside history, even
+            # with manufactured or genuine legacy provenance --
+            # deleted-all and never-any are indistinguishable,
+            # and the manifest flag already names the absence.
+            raise StorageError(
+                "signed_nonces anchor is absent beside envelope "
+                "history and no nonce rows remain: refusing to "
+                "re-found the replay anchor over zero, which "
+                "would launder deleted signed_nonces into green "
+                "health.  Restore the state (or its nonce "
+                "anchor) from a verified backup; migration "
+                "cannot sign this away")
         if anchor_absent and not nonce_provenanced:
             raise StorageError(
                 "signed_nonces anchor is absent beside envelope "
@@ -4283,6 +4566,8 @@ class SQLiteStore:
             _principals_anchor_mismatch = True
         _foreign_objects = _foreign_schema_objects_conn(
             self._conn, self._execute)
+        _p_absent_summary = _principals_anchor_absent_conn(
+            self._conn, self._execute)
         from .human_signer import HMAC_ONLY_PURPOSES
         from .kernel.authority_table import (
             AUTHORITY_FIELDS_UNATTACKED)
@@ -4402,10 +4687,15 @@ class SQLiteStore:
             "principals_anchor_mismatch":
                 _principals_anchor_mismatch,
             "principals_anchor_absent_with_history":
-                _principals_anchor_absent_conn(
-                    self._conn, self._execute),
+                _p_absent_summary,
             "foreign_schema_objects": _foreign_objects,
             "signed_nonces_anchor_mismatch": _nonce_anchor_mismatch,
+            # Q-01: anchored vs present nonce count when they
+            # disagree, so health names the deletion instead of
+            # presenting the remainder as a legacy set.
+            "signed_nonces_anchor_conflict":
+                _nonce_anchor_conflict_conn(
+                    self._conn, self._execute),
             # N-05: anchor absent beside envelope history is
             # deletion (or pre-anchor legacy), never green.
             "signed_nonces_anchor_absent_with_history": bool(
@@ -4423,7 +4713,15 @@ class SQLiteStore:
                     not _nonce_anchor_present
                     and _classification["classification"]
                     == "non_simulated"
-                    and count("audit_events") > 0)),
+                    and count("audit_events") > 0),
+                principals_anchor_absent_with_history=
+                    _p_absent_summary,
+                principals_anchor_candidate=(
+                    _principals_anchor_candidate_conn(
+                        self._conn, self._execute)
+                    if _p_absent_summary else None),
+                nonce_anchor_conflict=_nonce_anchor_conflict_conn(
+                    self._conn, self._execute)),
             # P-01: empty-MAC rows migration must never sign,
             # named separately so health never calls them
             # legacy or directs the admin to migrate them.
