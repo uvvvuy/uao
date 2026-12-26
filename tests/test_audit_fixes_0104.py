@@ -1070,12 +1070,20 @@ class SbomTests(unittest.TestCase):
 
 class LowFixesTests(unittest.TestCase):
     def test_universal_system_close_leaves_no_temp_data_db(self):
+        # W-04: globbing shared /tmp raced parallel suites
+        # creating their own uao-acceptance-* files.  Point
+        # tempfile at a private directory for this test only.
         from uao.scenarios import build_universal_system
-        before = set(glob.glob("/tmp/uao-acceptance-*"))
-        system = build_universal_system()
-        system.close()
-        after = set(glob.glob("/tmp/uao-acceptance-*"))
-        self.assertEqual(after - before, set())
+        with tempfile.TemporaryDirectory() as tmp:
+            old_tempdir = tempfile.tempdir
+            tempfile.tempdir = tmp
+            try:
+                system = build_universal_system()
+                system.close()
+            finally:
+                tempfile.tempdir = old_tempdir
+            self.assertEqual(
+                glob.glob(os.path.join(tmp, "uao-acceptance-*")), [])
 
     def test_serve_on_demo_state_fails_early_with_guidance(self):
         from uao.errors import ValidationError

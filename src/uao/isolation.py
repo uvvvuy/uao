@@ -14,6 +14,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import resource
 import selectors
 import signal
@@ -411,6 +412,8 @@ class SafeHttpClient:
             f"{name}: {value}\r\n" for name, value in request_headers.items()
         )
         request_bytes = (request_line + header_blob + "\r\n").encode("utf-8") + payload
+        if len(request_bytes) > self.policy.max_request_bytes + 65536:
+            raise IsolationError("HTTP request exceeded cap")
         last_error: Exception | None = None
         for address in addresses:
             raw_sock: socket.socket | None = None
@@ -444,22 +447,41 @@ class SafeHttpClient:
                     if not recv_more():
                         raise IsolationError("HTTP response truncated")
                 head, _, rest = bytes(buffer).partition(b"\r\n\r\n")
+                # W-02: the pre-recv check alone let a head that
+                # arrived in one piece exceed the 64K header cap
+                # (a 100,000-byte header was accepted).  The cap
+                # binds the head itself, however it arrived.
+                if len(head) > 65536:
+                    raise IsolationError("HTTP response headers too large")
                 buffer = bytearray(rest)
                 lines = head.decode("iso-8859-1").split("\r\n")
-                status_parts = lines[0].split(" ", 2)
-                if len(status_parts) < 2 or not status_parts[0].startswith("HTTP/"):
+                if len(lines) > 201:
+                    raise IsolationError("HTTP response headers too large")
+                status_match = re.fullmatch(
+                    r"HTTP/1\.[01] ([0-9]{3})(?: .*)?", lines[0])
+                if status_match is None:
                     raise IsolationError("invalid HTTP response")
-                status = int(status_parts[1])
+                status = int(status_match.group(1))
+                if status < 200 or status > 599:
+                    raise IsolationError("invalid HTTP response status")
                 response_headers: dict[str, str] = {}
                 lengths: list[str] = []
+                transfers: list[str] = []
                 for line in lines[1:]:
-                    if ":" not in line:
+                    if ":" not in line or line[:1] in (" ", "\t"):
                         raise IsolationError("invalid HTTP response header")
                     name, value = line.split(":", 1)
                     name, value = name.strip().lower(), value.strip()
+                    if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9a-z]+", name):
+                        raise IsolationError("invalid HTTP response header")
                     if name == "content-length":
                         lengths.append(value)
+                    if name == "transfer-encoding":
+                        transfers.append(value)
                     response_headers[name] = value
+                if len(transfers) > 1 or (transfers and lengths):
+                    raise IsolationError(
+                        "conflicting HTTP transfer encoding")
                 if 300 <= status < 400:
                     raise IsolationError(
                         f"HTTP redirect refused ({status} to {response_headers.get('location', '')})"
@@ -475,10 +497,10 @@ class SafeHttpClient:
                                 raise IsolationError("HTTP chunked response truncated")
                         line, _, rest = bytes(buffer).partition(b"\r\n")
                         buffer = bytearray(rest)
-                        try:
-                            size = int(line.split(b";", 1)[0].strip(), 16)
-                        except ValueError as exc:
-                            raise IsolationError("invalid HTTP chunk size") from exc
+                        size_text = line.split(b";", 1)[0].strip()
+                        if not re.fullmatch(rb"[0-9a-fA-F]+", size_text):
+                            raise IsolationError("invalid HTTP chunk size")
+                        size = int(size_text, 16)
                         if size == 0:
                             break
                         if len(body_bytes_out) + size > self.policy.max_response_bytes:
@@ -493,11 +515,10 @@ class SafeHttpClient:
                 elif lengths:
                     if len(set(lengths)) != 1:
                         raise IsolationError("conflicting HTTP content lengths")
-                    try:
-                        length = int(lengths[0])
-                    except ValueError as exc:
-                        raise IsolationError("invalid HTTP content length") from exc
-                    if length < 0 or length > self.policy.max_response_bytes:
+                    if not re.fullmatch(r"[0-9]+", lengths[0]):
+                        raise IsolationError("invalid HTTP content length")
+                    length = int(lengths[0])
+                    if length > self.policy.max_response_bytes:
                         raise IsolationError("HTTP response exceeded cap")
                     while len(buffer) < length:
                         if not recv_more():

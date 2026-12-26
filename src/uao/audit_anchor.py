@@ -41,6 +41,7 @@ from urllib.parse import quote
 
 from .canonical import canonical_json, digest
 from .errors import UAOError
+from .storage import _foreign_schema_objects_conn
 
 ANCHOR_KIND = "uao-audit-anchor"
 ANCHOR_VERSION = 1
@@ -228,6 +229,24 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
             raise _DatabaseProblem(
                 "database_not_sqlite", "الملف ليس قاعدة SQLite سليمة", str(exc)
             ) from exc
+        # X-01 (round 4): one reader for "sound state".  The
+        # anchor used to compare metadata column NAMES only and
+        # never looked at sqlite_master, so it signed six
+        # schema-tamper shapes the kernel refuses to open, and
+        # verify stayed ok=True after trigger/index/view
+        # planting.  Reuse the kernel's own foreign-schema
+        # check (full structure comparison, forbidden
+        # constructs, every trigger/view/index) and pin the
+        # whole schema definition into the security digest
+        # below, so post-anchor schema tamper both invalidates
+        # the chain reading and changes the fingerprint.
+        schema_objects = [
+            [str(row[0]), str(row[1]), str(row[2]),
+             None if row[3] is None else str(row[3])]
+            for row in conn.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name, tbl_name")]
+        foreign_schema = _foreign_schema_objects_conn(conn)
         if "audit_events" not in tables:
             raise _DatabaseProblem(
                 "audit_table_missing",
@@ -239,6 +258,12 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
         metadata_problems: list[str] = []
         metadata_rows: list[list[Any]] = []
         schema_version_rows = 0
+        if foreign_schema:
+            metadata_problems.append(
+                "foreign SQLite schema objects: "
+                + ", ".join(
+                    f"{item['type']}:{item['name']}"
+                    for item in foreign_schema))
         if "metadata" not in tables:
             # 0.10.20: absence is tamper, not an empty dict.  The
             # kernel refuses to open a state store with no schema
@@ -357,6 +382,11 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
         # as a mere file-change warning.
         security_state["metadata_rows"] = sorted(
             metadata_rows, key=lambda row: json.dumps(row, default=str))
+        # X-01: pin every schema definition (type/name/table/SQL)
+        # so planting a trigger/index/view or rebuilding a table
+        # after anchoring changes the fingerprint even where the
+        # row content is untouched.
+        security_state["schema_objects"] = schema_objects
         security_digest = digest(security_state)
     finally:
         conn.close()
