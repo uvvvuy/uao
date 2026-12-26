@@ -236,16 +236,78 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
             )
         metadata: dict[str, str] = {}
         duplicate_metadata_keys: list[str] = []
-        if "metadata" in tables:
+        metadata_problems: list[str] = []
+        metadata_rows: list[list[Any]] = []
+        schema_version_rows = 0
+        if "metadata" not in tables:
+            # 0.10.20: absence is tamper, not an empty dict.  The
+            # kernel refuses to open a state store with no schema
+            # version, so an anchor must never sign one as valid.
+            metadata_problems.append(
+                "metadata table missing: no schema_version authority")
+        else:
+            columns = [
+                row[1]
+                for row in conn.execute("PRAGMA table_xinfo(metadata)")
+            ]
+            if columns != ["key", "value"]:
+                metadata_problems.append(
+                    "metadata table structure is not (key, value): "
+                    + ",".join(columns))
             try:
-                for k, v in conn.execute(
-                        "SELECT key, value FROM metadata"):
-                    key = str(k)
-                    if key in metadata:
-                        duplicate_metadata_keys.append(key)
-                    metadata[key] = str(v)
-            except sqlite3.Error:
-                metadata = {}
+                raw_rows = conn.execute(
+                    "SELECT key, typeof(key), value, typeof(value) "
+                    "FROM metadata").fetchall()
+            except sqlite3.Error as exc:
+                raise _DatabaseProblem(
+                    "database_unreadable",
+                    "تعذّرت قراءة جدول metadata", str(exc),
+                ) from exc
+            seen_normalised: set[str] = set()
+            for raw_key, key_type, raw_value, value_type in raw_rows:
+                # demo_note_counter is the one legitimately
+                # volatile, non-authority row (first demo write
+                # creates it): excluded from the pin in its exact
+                # canonical TEXT form only, so benign demo writes
+                # stay a file-change warning.  Shadow forms of it
+                # still fail the type/canonical checks below, and
+                # every other row is pinned exactly.
+                if not (
+                    raw_key == "demo_note_counter"
+                    and key_type == "text" and value_type == "text"
+                ):
+                    metadata_rows.append([
+                        key_type,
+                        raw_key.hex() if isinstance(raw_key, bytes)
+                        else raw_key,
+                        value_type,
+                        raw_value.hex()
+                        if isinstance(raw_value, bytes) else raw_value,
+                    ])
+                if key_type != "text" or not isinstance(raw_key, str):
+                    metadata_problems.append(
+                        f"metadata key is not TEXT ({key_type}): "
+                        f"{raw_key!r}")
+                    continue
+                if not re.fullmatch(r"[a-z][a-z0-9_]*", raw_key):
+                    # Case/space/fullwidth/zero-width variants of a
+                    # real key are a second, shadow authority the
+                    # kernel reader ignores; refuse the form, not
+                    # just the exact duplicate.
+                    metadata_problems.append(
+                        f"metadata key is not canonical: {raw_key!r}")
+                if value_type != "text" or not isinstance(raw_value, str):
+                    metadata_problems.append(
+                        f"metadata value is not TEXT ({value_type}) "
+                        f"for key {raw_key!r}")
+                    continue
+                normalised = raw_key.strip().casefold()
+                if normalised in seen_normalised:
+                    duplicate_metadata_keys.append(raw_key)
+                seen_normalised.add(normalised)
+                metadata[raw_key] = raw_value
+                if raw_key == "schema_version":
+                    schema_version_rows += 1
         try:
             rows = conn.execute(
                 "SELECT sequence, event_digest, payload_json "
@@ -289,6 +351,12 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
             key: metadata.get(key)
             for key in ("schema_version", "tenant_id", "deployment_id")
         }
+        # Pin every metadata row with its storage types: adding a
+        # shadow key (BLOB/case/space variant or a new canonical
+        # key) after anchoring must change the digest, not pass
+        # as a mere file-change warning.
+        security_state["metadata_rows"] = sorted(
+            metadata_rows, key=lambda row: json.dumps(row, default=str))
         security_digest = digest(security_state)
     finally:
         conn.close()
@@ -342,6 +410,7 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
         previous = event_digest
         head = event_digest
 
+    chain_errors.extend(metadata_problems)
     if duplicate_metadata_keys:
         # T-01: a duplicated metadata key (schema_version above
         # all) is ambiguous authority; the dict above would
@@ -349,12 +418,22 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
         chain_errors.append(
             "duplicate metadata keys: "
             + ",".join(sorted(set(duplicate_metadata_keys))))
+    if "metadata" in tables and schema_version_rows != 1:
+        chain_errors.append(
+            f"metadata schema_version row count is "
+            f"{schema_version_rows}, expected exactly 1")
     schema_raw = metadata.get("schema_version")
-    try:
-        schema_version: int | None = int(schema_raw) if schema_raw is not None else None
-    except ValueError:
+    if schema_raw is not None and not re.fullmatch(r"[0-9]+", schema_raw):
         schema_version = None
-        chain_errors.append("metadata schema_version is not an integer")
+        chain_errors.append(
+            "metadata schema_version is not a canonical integer: "
+            f"{schema_raw!r}")
+    else:
+        schema_version = int(schema_raw) if schema_raw is not None else None
+    if schema_version is not None and user_version != schema_version:
+        chain_errors.append(
+            f"metadata schema_version {schema_version} does not match "
+            f"PRAGMA user_version {user_version}")
 
     return {
         "path": str(db_path),

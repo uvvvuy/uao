@@ -2167,6 +2167,78 @@
       "mutant": "    if False:",
       "original": "    if duplicate_metadata_keys:",
       "why_ar": "حذف فحص مفاتيح metadata المكررة يوقّع مرساة على قاعدة معبوث بها (V-02 Y7)"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m257-anchor-metadata-table-missing-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataFormTests.test_metadata_table_dropped_refused",
+      "mutant": "        if False:",
+      "original": "        if \"metadata\" not in tables:",
+      "why_ar": "حذف فحص غياب جدول metadata يوقّع مرساة على قاعدة ترفضها النواة"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m258-anchor-metadata-key-type-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataFormTests.test_blob_duplicate_key_refused",
+      "mutant": "                if False:",
+      "original": "                if key_type != \"text\" or not isinstance(raw_key, str):",
+      "why_ar": "حذف فحص نوع مفتاح metadata يوقّع مفتاح BLOB ظلّيًا"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m259-anchor-metadata-key-canonical-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataFormTests.test_trailing_space_key_refused",
+      "mutant": "                if False:",
+      "original": "                if not re.fullmatch(r\"[a-z][a-z0-9_]*\", raw_key):",
+      "why_ar": "حذف فحص صيغة مفتاح metadata القانونية يوقّع صيغ الحالة/المسافة الظلّية"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m260-anchor-metadata-value-type-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataFormTests.test_blob_value_refused",
+      "mutant": "                if False:",
+      "original": "                if value_type != \"text\" or not isinstance(raw_value, str):",
+      "why_ar": "حذف فحص نوع قيمة metadata يوقّع قيمة BLOB"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m261-anchor-schema-row-count-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataFormTests.test_schema_row_deleted_refused",
+      "mutant": "    if False:",
+      "original": "    if \"metadata\" in tables and schema_version_rows != 1:",
+      "why_ar": "حذف شرط صف schema_version واحد بالضبط يوقّع قاعدة بلا إصدار"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m262-anchor-metadata-structure-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataFormTests.test_metadata_extra_column_refused",
+      "mutant": "            if False:",
+      "original": "            if columns != [\"key\", \"value\"]:",
+      "why_ar": "حذف فحص بنية جدول metadata يوقّع جدولًا معاد بناءه"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m263-anchor-schema-value-canonical-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataFormTests.test_noncanonical_schema_value_refused",
+      "mutant": "    if False:",
+      "original": "    if schema_raw is not None and not re.fullmatch(r\"[0-9]+\", schema_raw):",
+      "why_ar": "حذف فحص صيغة قيمة schema_version يوقّع قيمة بمسافات"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m264-anchor-user-version-match-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataFormTests.test_user_version_mismatch_refused",
+      "mutant": "    if False:",
+      "original": "    if schema_version is not None and user_version != schema_version:",
+      "why_ar": "حذف مطابقة user_version يوقّع إصدارين متعارضين"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m265-anchor-metadata-rows-pin-off",
+      "killer_test": "tests.test_audit_fixes_01020.AnchorMetadataPinTests.test_canonical_extra_key_after_anchor_fails",
+      "mutant": "        security_state[\"metadata_rows\"] = []",
+      "original": "        security_state[\"metadata_rows\"] = sorted(\n            metadata_rows, key=lambda row: json.dumps(row, default=str))",
+      "why_ar": "حذف تثبيت صفوف metadata كلها يمرّر مفتاحًا مضافًا بعد المرساة"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
