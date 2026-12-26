@@ -235,12 +235,15 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
                 ",".join(sorted(tables)[:20]),
             )
         metadata: dict[str, str] = {}
+        duplicate_metadata_keys: list[str] = []
         if "metadata" in tables:
             try:
-                metadata = {
-                    str(k): str(v)
-                    for k, v in conn.execute("SELECT key, value FROM metadata")
-                }
+                for k, v in conn.execute(
+                        "SELECT key, value FROM metadata"):
+                    key = str(k)
+                    if key in metadata:
+                        duplicate_metadata_keys.append(key)
+                    metadata[key] = str(v)
             except sqlite3.Error:
                 metadata = {}
         try:
@@ -339,6 +342,13 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
         previous = event_digest
         head = event_digest
 
+    if duplicate_metadata_keys:
+        # T-01: a duplicated metadata key (schema_version above
+        # all) is ambiguous authority; the dict above would
+        # silently keep the last row.
+        chain_errors.append(
+            "duplicate metadata keys: "
+            + ",".join(sorted(set(duplicate_metadata_keys))))
     schema_raw = metadata.get("schema_version")
     try:
         schema_version: int | None = int(schema_raw) if schema_raw is not None else None

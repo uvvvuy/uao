@@ -519,6 +519,33 @@ def _normalize_ddl(sql) -> str:
     return f" {' '.join(folded.split())} "
 
 
+def _schema_version_values_conn(conn, execute=None):
+    """Every ``schema_version`` value in metadata, in row order.
+
+    T-01: this is the ONE reader every caller uses.  The foreign
+    schema check used to take the last row (a planted legacy label
+    switched off structure comparison) while initialise took the
+    first (the real v4 label), so a duplicate row made the two
+    disagree and a rebuilt table passed with green health.  A
+    version is only a version when exactly one row carries it;
+    zero or several rows is ambiguity/tamper, never first/last.
+    """
+    return [row[0] for row in _schema_rows(
+        conn, execute,
+        "SELECT value FROM metadata WHERE key='schema_version'")]
+
+
+def _unique_schema_version_conn(conn, execute=None):
+    """The schema version iff exactly one row states it, else None."""
+    values = _schema_version_values_conn(conn, execute)
+    if len(values) != 1:
+        return None
+    try:
+        return int(values[0])
+    except (TypeError, ValueError):  # silent-ok: corrupt version judged by initialise; structure stays checked
+        return None
+
+
 def _foreign_schema_objects_conn(conn, execute=None):
     """Schema objects/structure this store never creates.
 
@@ -604,12 +631,17 @@ def _foreign_schema_objects_conn(conn, execute=None):
         meta_columns = {row[1] for row in _schema_rows(
             conn, execute, "PRAGMA table_info(metadata)")}
         if {"key", "value"} <= meta_columns:
-            for (value,) in _schema_rows(
-                    conn, execute,
-                    "SELECT value FROM metadata "
-                    "WHERE key='schema_version'"):
+            values = _schema_version_values_conn(conn, execute)
+            if len(values) > 1:
+                # T-01: duplicate schema_version rows are tamper
+                # evidence in themselves and never earn the
+                # legacy names-only exemption below.
+                foreign.append({"type": "table_structure",
+                                "name": "metadata",
+                                "table": "metadata"})
+            elif len(values) == 1:
                 try:
-                    version = int(value)
+                    version = int(values[0])
                 except (TypeError, ValueError):  # silent-ok: corrupt version judged by initialise; structure stays checked
                     version = None
     if version in (1, 2, 3):
@@ -1024,14 +1056,10 @@ def migration_signing_manifest(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         version = None
         if "metadata" in tables:
-            row = conn.execute(
-                "SELECT value FROM metadata "
-                "WHERE key='schema_version'").fetchone()
-            if row is not None:
-                try:
-                    version = int(row[0])
-                except (TypeError, ValueError):  # silent-ok: corrupt version reads as unknown; manifest stays empty
-                    version = None
+            # T-01: exactly one schema_version row or none is
+            # trusted; duplicates read as unknown and the foreign
+            # check below refuses them by name.
+            version = _unique_schema_version_conn(conn)
         _refuse_foreign_schema_objects_conn(conn)
         rows_by_table: dict[str, list[tuple[Any, ...]]] = {}
         anchor_absent = _nonce_anchor_absent_conn(conn)
@@ -1096,14 +1124,10 @@ def migration_signing_rows(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         version = None
         if "metadata" in tables:
-            row = conn.execute(
-                "SELECT value FROM metadata "
-                "WHERE key='schema_version'").fetchone()
-            if row is not None:
-                try:
-                    version = int(row[0])
-                except (TypeError, ValueError):  # silent-ok: corrupt version reads as unknown; no rows shown
-                    version = None
+            # T-01: exactly one schema_version row or none is
+            # trusted; duplicates read as unknown and the foreign
+            # check below refuses them by name.
+            version = _unique_schema_version_conn(conn)
         _refuse_foreign_schema_objects_conn(conn)
         if version == SCHEMA_VERSION:
             eligible = _legacy_provenance_tables_conn(conn)
@@ -2435,15 +2459,19 @@ class SQLiteStore:
             return
 
         try:
-            row = self._execute_one(
-                "SELECT value FROM metadata WHERE key='schema_version'"
-            )
+            version_values = _schema_version_values_conn(
+                self._conn, self._execute)
         except (sqlite3.Error, StorageError) as exc:
             raise StorageError(f"state store metadata is corrupt: {exc}") from exc
-        if row is None:
+        if not version_values:
             raise StorageError("state store has no schema version; refusing to guess")
+        if len(version_values) > 1:
+            raise StorageError(
+                "state store has duplicate schema_version rows "
+                f"({len(version_values)}); refusing ambiguous "
+                "schema authority (tamper evidence)")
         try:
-            version = int(row[0])
+            version = int(version_values[0])
         except (TypeError, ValueError) as exc:
             raise StorageError("state store schema version is corrupt") from exc
         if version in (1, 2, 3) and user_version == version:

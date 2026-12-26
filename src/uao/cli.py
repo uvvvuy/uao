@@ -1936,12 +1936,15 @@ def main(argv: list[str] | None = None) -> int:
                 _conn = _sqlite3.connect(
                     f"file:{args.state}?mode=ro", uri=True)
                 try:
-                    _row = _conn.execute(
+                    _rows = _conn.execute(
                         "SELECT value FROM metadata "
-                        "WHERE key='schema_version'").fetchone()
+                        "WHERE key='schema_version'").fetchall()
                 finally:
                     _conn.close()
-                actual_version = int(_row[0]) if _row else None
+                # T-01: duplicate schema_version rows are
+                # ambiguous authority, never first/last.
+                actual_version = (
+                    int(_rows[0][0]) if len(_rows) == 1 else None)
             except Exception:  # silent-ok: unreadable version is reported below as an explicit error, never guessed
                 actual_version = None
             from_version = (
@@ -2725,6 +2728,10 @@ def main(argv: list[str] | None = None) -> int:
             broker = SecretBroker(
                 load_key_material(password_env=args.password_env, key_file=args.key_file),
                 path=args.vault,
+                # T-06: only put creates; list/rotate/revoke/grant
+                # on a missing path error instead of minting an
+                # empty vault at a mistyped path.
+                create=args.vault_command == "put",
             )
             if args.vault_command == "list":
                 _print({"secrets": broker.list_refs(),

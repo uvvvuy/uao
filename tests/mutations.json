@@ -2079,6 +2079,70 @@
       "mutant": "                            if True",
       "original": "                            if \"record already exists\" in str(exc)",
       "why_ar": "تسمية كل فشل إدراج nonce إعادة تشغيل تخفي عطل/عبث التخزين خلف رسالة مضللة كما في S-01"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m246-duplicate-schema-version-first-row",
+      "killer_test": "tests.test_audit_fixes_01018.T01DuplicateSchemaVersionTests.test_duplicate_legacy_first_row_refused",
+      "original": "            if len(values) > 1:\n                # T-01: duplicate schema_version rows are tamper\n                # evidence in themselves and never earn the\n                # legacy names-only exemption below.\n                foreign.append({\"type\": \"table_structure\",\n                                \"name\": \"metadata\",\n                                \"table\": \"metadata\"})\n            elif len(values) == 1:",
+      "mutant": "            if values:",
+      "why_ar": "أخذ أول صف schema_version عند التعدد يعيد تجاوز T-01: وسم قديم أولًا يكسب إعفاء فحص الأسماء فيمر جدول بلا مفتاح أساسي بصحة خضراء"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m247-metadata-structure-ignored",
+      "killer_test": "tests.test_audit_fixes_01018.T01DuplicateSchemaVersionTests.test_metadata_without_pk_refused",
+      "original": "    for table in sorted(present_tables):",
+      "mutant": "    for table in sorted(present_tables - {\"metadata\"}):",
+      "why_ar": "تجاهل بنية metadata في المقارنة يمرر إعادة بناء جدول الإصدار بلا مفتاح أساسي (X9) وهو مفتاح تجاوز T-01"
+    },
+    {
+      "file": "src/uao/service.py",
+      "id": "m248-api-time-window-off",
+      "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_api_signature_time_window_refused",
+      "original": "        if abs(time.time() - ts) > SIGNATURE_WINDOW_SECONDS:",
+      "mutant": "        if False:",
+      "why_ar": "حذف نافذة زمن توقيع API يقبل طلبًا موقّعًا عمره ساعة ويجعل تقليم nonces بعد TTL باب إعادة تشغيل (X2)"
+    },
+    {
+      "file": "src/uao/vault.py",
+      "id": "m249-inmemory-nonce-check-off",
+      "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_inmemory_nonce_replay_refused",
+      "original": "                if nonce_id in self._seen_nonces:",
+      "mutant": "                if False:",
+      "why_ar": "حذف فحص nonce في الذاكرة يقبل إعادة تشغيل مغلّف عند keyring بلا مخزن (X3)"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m250-all-integrity-is-duplicate",
+      "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_storage_integrity_error_not_named_duplicate",
+      "original": "                duplicate = \"UNIQUE constraint failed\" in str(exc)",
+      "mutant": "                duplicate = True",
+      "why_ar": "تسمية كل خطأ سلامة تكرارًا في المخزن الحقيقي تعيد رسالة replay المضللة التي أخفى بها S-01 تعطيل إبطال فاعل (X4)"
+    },
+    {
+      "file": "src/uao/isolation.py",
+      "id": "m251-dotdot-path-allowed",
+      "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_http_path_traversal_refused_by_name_no_network",
+      "original": "    if any(segment in {\".\", \"..\"} for segment in segments):",
+      "mutant": "    if False:",
+      "why_ar": "حذف منع .. في مسار HTTP يرسل طلب اجتياز فعليًا؛ الاختبار القديم مرّ عبر 404 شبكي لسبب خاطئ (X5)"
+    },
+    {
+      "file": "src/uao/isolation.py",
+      "id": "m252-chunked-response-cap-off",
+      "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_chunked_response_cap_refused",
+      "original": "                        if len(body_bytes_out) + size > self.policy.max_response_bytes:",
+      "mutant": "                        if False:",
+      "why_ar": "حذف سقف جسم الاستجابة المجزّأة يقبل جسمًا فوق السقف بلا حد ذاكرة (X8)"
+    },
+    {
+      "file": "src/uao/vault.py",
+      "id": "m253-vault-read-creates",
+      "killer_test": "tests.test_audit_fixes_01018.LowFixTests.test_vault_list_missing_path_creates_nothing",
+      "original": "            if not create and not self.path.is_file():",
+      "mutant": "            if False:",
+      "why_ar": "حذف حارس عدم الإنشاء يجعل vault list على مسار خاطئ يصنع خزنة فارغة صامتة (T-06)"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
@@ -2101,8 +2165,8 @@
     "src/uao/ops.py": 11,
     "src/uao/orchestrator.py": 2,
     "src/uao/security.py": 37,
-    "src/uao/storage.py": 122,
-    "src/uao/vault.py": 55
+    "src/uao/storage.py": 123,
+    "src/uao/vault.py": 56
   },
   "security_raise_exceptions": [],
   "security_raise_rule_ar": "أي موقع رفع جديد من الأنواع المعدودة (PolicyDenied/ApprovalError/IdentityError/StorageError/SecretError/AuthorizationError/IsolationError/SignatureError) فوق خط الأساس الدقيق لكل ملف يفشل release-check حتى تُضاف طفرة تحرسه ويُرفع خط الأساس في التغيير نفسه، أو استثناء مبرر في security_raise_exceptions؛ خط أساس قديم أعلى من العدد الفعلي يفشل أيضًا. حدّ صريح: يعدّ مواقع الرفع من الأنواع المسماة فقط ولا يثبت أن كل فحص أمني له طفرة."

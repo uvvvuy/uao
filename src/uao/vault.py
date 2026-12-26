@@ -275,6 +275,7 @@ class SecretBroker:
         *,
         path: str | Path | None = None,
         audit: Callable[[str, dict[str, Any]], None] | None = None,
+        create: bool = True,
     ) -> None:
         if len(password) < 8:
             raise SecretError("vault password/key must be at least 8 bytes")
@@ -286,12 +287,19 @@ class SecretBroker:
         self._secrets: dict[str, dict[str, Any]] = {}
         self._grants: dict[str, SecretGrant] = {}
         if self.path is not None:
+            if not create and not self.path.is_file():
+                # T-06: a read command on a mistyped path must
+                # not silently mint an empty vault.
+                raise SecretError(
+                    f"vault file does not exist: {self.path} "
+                    "(read commands never create a vault; "
+                    "use vault put to create one)")
             with self._transaction():
                 if self.path.is_file():
                     migrated = self._load()
                     if migrated:
                         self._save()
-                else:
+                elif create:
                     self._save()
 
     def __repr__(self) -> str:

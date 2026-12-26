@@ -436,14 +436,26 @@ class IsolationTests(unittest.TestCase):
         client = SafeHttpClient(NetworkPolicy(
             allowed_origins=frozenset({"https://example.com"}),
             allowed_path_prefixes=("/tasks",)))
-        for url in (
-            "https://example.com/tasks/%2e%2e/admin",
-            "https://example.com/tasks/%252e%252e/admin",
-            "https://example.com/tasks-evil",
-            "https://example.com/tasks%2fadmin",
+        # T-02/X5: assert the refusal *reason*, not just the
+        # type -- the old assertRaises passed on the mutant
+        # because the request really went to example.com and
+        # its 404 raised a different IsolationError.  Every
+        # refusal below happens before any connection.
+        for url, reason in (
+            ("https://example.com/tasks/%2e%2e/admin",
+             "path traversal refused"),
+            ("https://example.com/tasks/%252e%252e/admin",
+             "path traversal refused"),
+            ("https://example.com/tasks/../admin",
+             "path traversal refused"),
+            ("https://example.com/tasks-evil",
+             "path not allowed"),
+            ("https://example.com/tasks%2fadmin",
+             "encoded separators"),
         ):
-            with self.assertRaises(IsolationError):
+            with self.assertRaises(IsolationError) as caught:
                 client.request_json("GET", url)
+            self.assertIn(reason, str(caught.exception), url)
 
 
 class ContainerTests(unittest.TestCase):

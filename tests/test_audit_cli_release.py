@@ -157,6 +157,17 @@ class ReleaseGateTests(unittest.TestCase):
         ), mock.patch(
             "uao.scenarios.run_acceptance",
             return_value={"final_status": "succeeded"},
+        ), mock.patch.object(
+            # The hardening stage runs the whole mutation gate;
+            # a unit test must not re-run it inside the suite
+            # (it added ~20 minutes and pushed the test stage
+            # against its hour cap).  The gate itself runs as
+            # its own release stage.
+            release_module, "_hardening_gates",
+            return_value={"ok": True, "problems": [],
+                          "mutation_gate_ok": True,
+                          "mutations": 1, "mutations_survived": 0,
+                          "mutation_survivors": []},
         ):
             report = run_release_check(run_tests=False)
         self.assertFalse(report["ok"])
