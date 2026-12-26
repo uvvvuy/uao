@@ -2,7 +2,15 @@
 
 **Universal Adaptive Orchestrator**
 
-الإصدار الحالي 0.10.18 (محلي، مضيف واحد ضمن النطاق المختبر). ما يلي في هذه الفقرة سرد تاريخي لنشأة المشروع لا وصف للإصدار الحالي: هذه نواة UAO التنفيذية المحلية بدأت Walking Skeleton كبر إلى محولات شاملة ومنسق DAG وخزنة أسرار محلية وهوية موقعة وعزل تنفيذ وموصلات قالبية ومخطط أهداف وتشغيل/نسخ احتياطي وإثبات حجم محلي (1000 وكيل + 1000 أداة مسجلة ومعتمدة ومفعّلة في عملية واحدة)، ثم خدمة API محلية موقعة وواجهة ويب عربية وعمال متعددو العمليات على مضيف واحد واكتشاف ثابت للمشاريع المجهولة وتقييم جودة ذهبي/عدائي، ثم إصدار محلي مصلّب 0.2.0: TLS وRBAC أدق ومرساة تدقيق خارجية وسلسلة إمداد SBOM/تراخيص/ثغرات وفوضى/حمل وحزمة إصدار، ثم 0.3.0: بروتوكول توزيع متعدد العقد (عقد موقعة وعمال بعيدون وتجزئة وحصص مزود ومحول حاوية اختياري) مختبر بعمليات ومنافذ منفصلة على مضيف واحد. ليست إنتاجًا موزعًا، ولا تدّعي أن أي نظام خارجي يعمل قبل ربطه واعتماده ومنحه صلاحية.
+الإصدار الحالي 0.10.19 (محلي، مضيف واحد ضمن النطاق المختبر). ما يلي في هذه الفقرة سرد تاريخي لنشأة المشروع لا وصف للإصدار الحالي: هذه نواة UAO التنفيذية المحلية بدأت Walking Skeleton كبر إلى محولات شاملة ومنسق DAG وخزنة أسرار محلية وهوية موقعة وعزل تنفيذ وموصلات قالبية ومخطط أهداف وتشغيل/نسخ احتياطي وإثبات حجم محلي (1000 وكيل + 1000 أداة مسجلة ومعتمدة ومفعّلة في عملية واحدة)، ثم خدمة API محلية موقعة وواجهة ويب عربية وعمال متعددو العمليات على مضيف واحد واكتشاف ثابت للمشاريع المجهولة وتقييم جودة ذهبي/عدائي، ثم إصدار محلي مصلّب 0.2.0: TLS وRBAC أدق ومرساة تدقيق خارجية وسلسلة إمداد SBOM/تراخيص/ثغرات وفوضى/حمل وحزمة إصدار، ثم 0.3.0: بروتوكول توزيع متعدد العقد (عقد موقعة وعمال بعيدون وتجزئة وحصص مزود ومحول حاوية اختياري) مختبر بعمليات ومنافذ منفصلة على مضيف واحد. ليست إنتاجًا موزعًا، ولا تدّعي أن أي نظام خارجي يعمل قبل ربطه واعتماده ومنحه صلاحية.
+
+## إصدار 0.10.19 — إصلاح تدقيق الجولة الثانية على 0.10.18 (V-01..V-03) (محلي، مضيف واحد)
+
+- جولة ثانية على `40d8092`: لا CRITICAL/HIGH/MEDIUM، و3 LOW و3 INFO؛ الأرقام مطابقة (930 اختبارًا و268 طفرة وrelease-check أخضر بتشغيل واحد عند المدقق)، وT-01 مغلق بخمسة متغيرات، ودرجة طفرات المدقق المستقلة ارتفعت 25% إلى 62.5%.
+- **V-01**: استجابة HTTP بلا Content-Length ولا chunked تصل في أكثر من قطعة كانت تكرر بادئتها فتُرفض «not JSON» (fail-closed)؛ الآن تُستهلك البادئة وتُفرَّغ قبل الاستقبال التالي، واختبار جسم مقسّم على ثلاث قطع.
+- **V-02**: صنف T-02 أُغلق كقائمة لا كصنف — ثلاث طفرات شقيقة نجت: سقف Content-Length، وسقف الجسم المحدد بالإغلاق، وفحص مفاتيح `metadata` المكررة في مدقق المرساة (كود جديد بلا حارس). لكل فرع الآن اختبار يثبت سبب الرفض وطفرة m254–m256؛ فروع سقف الاستجابة الثلاثة (chunked/Content-Length/إغلاق) محروسة كلها.
+- **V-03**: الخطوة 4 من خطة غير التقني (`run-local.sh`) كانت تفشل لأن `runtime:service` غير مسجل واختبارها نصي؛ التسلسل الموثق يسجّله الآن بمفتاحه في مجلد مفاتيح الغلاف، واختبار التسلسل الحرفي يشغّل الخدمة فعليًا بعدها ويتحقق من `/api/health`.
+- حدود صريحة: محلي مضيف واحد ضمن النطاق المختبر؛ لا إنتاج موزع ولا شبكة/أجهزة حقيقية ولا KMS/HSM/IdP ولا إغلاق S0-013، و`admin_join` على HMAC معلن، وبوابة الإصدار على حالة محاكاة. ABI 28 كما هو. الترخيص قرار مالك لم يُحسم ولم يُخترع `LICENSE`.
 
 ## إصدار 0.10.18 — إصلاح تدقيق 0.10.17 (T-01/T-02) (محلي، مضيف واحد)
 
@@ -360,15 +368,18 @@ mkdir -p "$UAO_DEMO_DIR/state" "$UAO_DEMO_DIR/keys" "$UAO_DEMO_DIR/wrapper-keys"
 export UAO_KERNEL_KEY_FILE="$UAO_DEMO_DIR/kernel.key"
 export UAO_WRAPPER_KEY_DIR="$UAO_DEMO_DIR/wrapper-keys"
 umask 077
-for n in admin cli inspector tester approver operator; do
+for n in admin cli inspector tester approver operator runtime; do
   python3 -c 'import secrets,sys; open(sys.argv[1],"wb").write(secrets.token_hex(32).encode())' "$UAO_DEMO_DIR/keys/$n.key"
   chmod 600 "$UAO_DEMO_DIR/keys/$n.key"
 done
 cp "$UAO_DEMO_DIR/keys/cli.key" "$UAO_WRAPPER_KEY_DIR/state-state.cli-local.key"
 chmod 600 "$UAO_WRAPPER_KEY_DIR/state-state.cli-local.key"
+cp "$UAO_DEMO_DIR/keys/runtime.key" "$UAO_WRAPPER_KEY_DIR/state-state.runtime-service.key"
+chmod 600 "$UAO_WRAPPER_KEY_DIR/state-state.runtime-service.key"
 S="$UAO_DEMO_DIR/state/state.db"
 PYTHONPATH=src python3 -m uao init --state "$S" --admin admin-1 --controller admin-1 --key-file "$UAO_DEMO_DIR/keys/admin.key" --kernel-key-file "$UAO_KERNEL_KEY_FILE" --single-operator
 PYTHONPATH=src python3 -m uao principal enroll --state "$S" --id cli:local --kind system --controller wrapper --key-file "$UAO_DEMO_DIR/keys/cli.key" --roles admin --by admin-1 --by-key "$UAO_DEMO_DIR/keys/admin.key" --os-uid "$(id -u)"
+PYTHONPATH=src python3 -m uao principal enroll --state "$S" --id runtime:service --kind system --controller wrapper --key-file "$UAO_DEMO_DIR/keys/runtime.key" --roles runtime --by admin-1 --by-key "$UAO_DEMO_DIR/keys/admin.key" --os-uid "$(id -u)"
 for pair in "inspector-1 inspector" "tester-1 tester" "approver-1 approver" "operator-1 operator"; do
   set -- $pair
   PYTHONPATH=src python3 -m uao principal enroll --state "$S" --id "$1" --kind human --controller "$1" --key-file "$UAO_DEMO_DIR/keys/${2}.key" --roles "$2" --by admin-1 --by-key "$UAO_DEMO_DIR/keys/admin.key"
@@ -447,7 +458,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 1. ثبّت Python 3.11+ وانسخ المشروع؛ شغّل `scripts/release-check.sh` وتأكد أنه أخضر قبل أي استخدام.
 2. أنشئ `~/.uao/identities.json` بصلاحيات 0600 ومفاتيح عشوائية طويلة مختلفة لكل دور (operator/approver/human/company)؛ لا مفاتيح في سطر الأوامر.
 3. هيّئ الحالة وسجّل البشر قبل أي خدمة — النواة لا تخترع مالكًا وترفض البدء بـ`NoOwnerEnrolled` بدونه: أنشئ مفاتيحك (0600، 32 بايت فأكثر) ثم `uao init --state <state.db> --admin <أنت> --controller <أنت> --key-file <مفتاحك> --kernel-key-file <خارج مجلد الحالة>`، وسجّل معتمِدًا ومشغّلًا بـ`uao principal enroll` لكلٍّ بمفتاحه، ووقّع bootstrap كلٌّ بمفتاحه (`uao bootstrap sign --owner ... --approver ... --out <state.db>.bootstrap.json`). التسلسل الحرفي القابل للتنفيذ من الصفر في قسم «خط اعتماد قدرة من inbox» أعلاه، ويشغّله اختبار آلي.
-4. شغّل الخدمة محليًا على الحالة المهيأة نفسها (`UAO_STATE=<state.db> UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh`) وافتح `http://127.0.0.1:8765/ui`؛ لا تعرّضها للإنترنت.
+4. شغّل الخدمة محليًا على الحالة المهيأة نفسها من الصدفة نفسها التي صدّرت `UAO_KERNEL_KEY_FILE` و`UAO_WRAPPER_KEY_DIR` في الخطوة 3 (التسلسل يسجّل أيضًا `runtime:service` الذي تحتاجه الخدمة): `UAO_STATE=<state.db> UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh` وافتح `http://127.0.0.1:8765/ui`؛ لا تعرّضها للإنترنت.
 5. شغّل عاملًا أو أكثر على الجهاز نفسه (`scripts/worker.sh`).
 6. اربط قدرة واحدة في كل مرة: ضع manifest في `capabilities/inbox/` أو اكتشف مشروعًا بـ`discover --quarantine`، ثم فحص واختبار واعتماد من شخص مختلف وتفعيل منفصل. ابدأ بأداة قراءة فقط.
 7. ضع مفاتيح المزودين في الخزنة فقط كمراجع `secret://` بمنح مقيدة، وجرّب بحصة صغيرة وميزانية خطة قبل أي أثر مالي.

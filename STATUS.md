@@ -119,11 +119,11 @@ SQLite المشترك الذي جعل أخضر 0.10.3 غير حتمي)
 <!-- GENERATED:BEGIN -->
 ## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)
 
-- إصدار الحزمة: 0.10.18
+- إصدار الحزمة: 0.10.19
 - نتيجة release-check: pass (ok=true)
-- توليد التقرير: 2026-12-26T07:15:17.009590+00:00
-- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 930
-- بوابة الطفرات: mutations=268, survived=0
+- توليد التقرير: 2026-12-26T11:19:03.228967+00:00
+- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 934
+- بوابة الطفرات: mutations=271, survived=0
 - نطاق الفحص: local-single-host
 - trust_model: kernel_fully_trusted_hmac
 - approval_independence: simulated
@@ -136,5 +136,5 @@ SQLite المشترك الذي جعل أخضر 0.10.3 غير حتمي)
 - authority_fields_unattacked: 0
 - gate_state_classification: simulated — بوابة release-check على حالة محاكاة موسومة؛ لا تثبت مسار الموافقات البشرية الحقيقي
 - human_path_proven: false
-- tree_fingerprint: sha256:98dcfa05d0896b7f6f5fa7d27dfddc42edc981234d9b152a7c32941854e0dcfb (239 ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)
+- tree_fingerprint: sha256:d8d8e2a8118bf83acc705bac912c511e9f229baa7c6eb85bb85219eaa8e66f51 (240 ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)
 <!-- GENERATED:END -->

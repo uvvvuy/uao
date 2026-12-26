@@ -15,6 +15,10 @@ import io
 import json
 import os
 import re
+import secrets
+import socket
+import time
+import urllib.request
 import sqlite3
 import subprocess
 import sys
@@ -59,6 +63,59 @@ class DocumentedCommandsTests(unittest.TestCase):
                 proc.stdout[-3000:] + proc.stderr[-3000:])
             self.assertIn('"state": "ENABLED"', proc.stdout)
             self.assertIn("قدرات UAO المرتبطة محليًا", proc.stdout)
+            # V-03: step 4 of the non-technical path must actually
+            # serve on this state (runtime:service enrolled by the
+            # sequence), not merely be named in the README.
+            demo = Path(tmp) / "demo"
+            identities = Path(tmp) / "identities.json"
+            identities.write_text(json.dumps({
+                "operator-1": {
+                    "key": secrets.token_hex(32),
+                    "roles": ["operator"]}}), encoding="utf-8")
+            identities.chmod(0o600)
+            probe = socket.socket()
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+            probe.close()
+            serve_env = dict(env)
+            serve_env.update({
+                "UAO_STATE": str(demo / "state" / "state.db"),
+                "UAO_QUEUE": str(Path(tmp) / "queue.db"),
+                "UAO_API_IDENTITIES_FILE": str(identities),
+                "UAO_KERNEL_KEY_FILE": str(demo / "kernel.key"),
+                "UAO_WRAPPER_KEY_DIR": str(demo / "wrapper-keys"),
+                "UAO_PORT": str(port),
+            })
+            server = subprocess.Popen(
+                ["sh", "scripts/run-local.sh"], cwd=ROOT,
+                env=serve_env, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True)
+            try:
+                deadline = time.time() + 60
+                health = None
+                while time.time() < deadline:
+                    if server.poll() is not None:
+                        break
+                    try:
+                        with urllib.request.urlopen(
+                                f"http://127.0.0.1:{port}/api/health",
+                                timeout=2) as response:
+                            health = json.loads(response.read())
+                        break
+                    except OSError:
+                        time.sleep(0.5)
+                self.assertIsNotNone(
+                    health,
+                    "run-local.sh did not serve; output: "
+                    + (server.stdout.read()[-3000:]
+                       if server.poll() is not None else "still running"))
+                self.assertTrue(health.get("ok"), health)
+            finally:
+                server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
 
     def test_no_developer_path_in_user_docs(self):
         for rel in ("README.md", "docs/USER_GUIDE_AR.md"):

@@ -8,7 +8,7 @@
       "id": "no-effect-outside-gateway",
       "source_anchor": "القاعدة الأمنية الحاكمة: **لا أثر خارج البوابة**",
       "source_file": "README.md",
-      "source_line": 243,
+      "source_line": 251,
       "text_ar": "لا أثر خارج البوابة؛ البوابة تتحقق من الهوية والتفويض والسياسة والموافقة ومنع التكرار ثم تنفذ وتسجل"
     },
     {
@@ -18,7 +18,7 @@
       "id": "approval-digest-one-time",
       "source_anchor": "موافقة بشرية مرتبطة ببصمة الطلب الدقيقة",
       "source_file": "README.md",
-      "source_line": 253,
+      "source_line": 261,
       "text_ar": "موافقة بشرية مرتبطة ببصمة الطلب الدقيقة، تُستهلك مرة واحدة، وتمنع الموافقة الذاتية وموافقة الوكيل"
     },
     {
@@ -28,7 +28,7 @@
       "id": "audit-hash-chain-redacted",
       "source_anchor": "سجل تدقيق بسلسلة بصمات Hash Chain",
       "source_file": "README.md",
-      "source_line": 254,
+      "source_line": 262,
       "text_ar": "سجل تدقيق بسلسلة بصمات Hash Chain مع حجب الأسرار وكشف العبث"
     },
     {
@@ -38,7 +38,7 @@
       "id": "child-grant-never-widens",
       "source_anchor": "التفويض الفرعي لا يوسّع العمليات",
       "source_file": "README.md",
-      "source_line": 251,
+      "source_line": 259,
       "text_ar": "التفويض الفرعي لا يوسّع العمليات أو الموارد أو الصلاحيات أو العمر أو الميزانية أو العمق"
     },
     {
@@ -48,7 +48,7 @@
       "id": "counting-component-level",
       "source_anchor": "تُعدّ عند مستوى المكوّن وإصداره فقط",
       "source_file": "README.md",
-      "source_line": 249,
+      "source_line": 257,
       "text_ar": "الوكلاء والأدوات تُعدّ عند مستوى المكوّن وإصداره فقط ولا تضخّمها النسخ أو العمليات"
     },
     {
@@ -60,7 +60,7 @@
       "id": "thirteen-contracts-fail-closed",
       "source_anchor": "مدقق JSON Schema محلي",
       "source_file": "README.md",
-      "source_line": 260,
+      "source_line": 268,
       "text_ar": "مدقق JSON Schema للعقود الثلاثة عشر يرفض fail-closed أي كلمة مفتاحية غير مدعومة أو مرجعًا خارجيًا"
     },
     {
@@ -70,7 +70,7 @@
       "id": "inbox-no-skip-no-self-approve",
       "source_anchor": "خط اعتماد inbox كامل ومتسلسل",
       "source_file": "README.md",
-      "source_line": 262,
+      "source_line": 270,
       "text_ar": "خط اعتماد inbox متسلسل دون قفز مراحل والاعتماد من شخص مختلف عن المقدّم"
     },
     {
@@ -80,7 +80,7 @@
       "id": "durable-resume-no-duplicate",
       "source_anchor": "استئناف آمن بعد الإغلاق أو قتل العملية",
       "source_file": "README.md",
-      "source_line": 256,
+      "source_line": 264,
       "text_ar": "استئناف آمن بعد الإغلاق: الأثر المكتمل يُعاد من النتيجة المسجلة دون تنفيذ جديد"
     },
     {
@@ -91,7 +91,7 @@
       "id": "benchmark-honest-limits",
       "source_anchor": "قياس مرجعي محلي أولي (`benchmark`)",
       "source_file": "README.md",
-      "source_line": 263,
+      "source_line": 271,
       "text_ar": "القياس المرجعي محلي أولي لا يثبت حجمًا ولا يغلق S0-013 ولا يقيس تكلفة مالية"
     },
     {
@@ -105,7 +105,7 @@
       "id": "signed-service-nonce-csp",
       "source_anchor": "**خدمة API محلية موقعة**",
       "source_file": "README.md",
-      "source_line": 277,
+      "source_line": 285,
       "text_ar": "خدمة API موقعة HMAC بـnonce أحادي دائم وواجهة بـCSP nonce دون unsafe-inline"
     },
     {
@@ -115,7 +115,7 @@
       "id": "workers-kill-recovery",
       "source_anchor": "**عمال متعددو العمليات على مضيف واحد**",
       "source_file": "README.md",
-      "source_line": 279,
+      "source_line": 287,
       "text_ar": "عمال متعددو العمليات بـlease/fencing واسترداد بعد قتل عامل دون أثر مكرر"
     },
     {
@@ -125,7 +125,7 @@
       "id": "vault-encrypted-grants",
       "source_anchor": "**Secret Broker محلي**",
       "source_file": "README.md",
-      "source_line": 271,
+      "source_line": 279,
       "text_ar": "خزنة أسرار محلية مشفرة بمنح مقيدة وتدوير/إبطال وحجب القيم"
     },
     {
@@ -135,7 +135,7 @@
       "id": "ssrf-guard",
       "source_anchor": "HTTP بـSSRF guard",
       "source_file": "README.md",
-      "source_line": 267,
+      "source_line": 275,
       "text_ar": "HTTP محمي من SSRF بما فيه العناوين غير العامة وCGNAT ورفض redirects"
     },
     {
@@ -145,7 +145,7 @@
       "id": "orchestrator-dag",
       "source_anchor": "**منسق DAG**",
       "source_file": "README.md",
-      "source_line": 268,
+      "source_line": 276,
       "text_ar": "منسق DAG باعتماديات وتوازٍ محدود وretry وتعويض واستئناف دون أثر مكرر"
     },
     {
@@ -155,7 +155,7 @@
       "id": "evaluation-hallucination",
       "source_anchor": "الهلوسة التشغيلية (ادعاء نجاح بلا دليل)",
       "source_file": "README.md",
-      "source_line": 281,
+      "source_line": 289,
       "text_ar": "تقييم جودة يكشف ادعاء النجاح بلا دليل (هلوسة تشغيلية)"
     },
     {
@@ -165,7 +165,7 @@
       "id": "sbom-cyclonedx",
       "source_anchor": "SBOM بصيغتي CycloneDX 1.5",
       "source_file": "README.md",
-      "source_line": 284,
+      "source_line": 292,
       "text_ar": "SBOM بصيغة CycloneDX ضمن سلسلة إمداد محلية fail-closed"
     },
     {
@@ -175,7 +175,7 @@
       "id": "cluster-dead-node",
       "source_anchor": "**عنقود متعدد العقد**",
       "source_file": "README.md",
-      "source_line": 287,
+      "source_line": 295,
       "text_ar": "عنقود: عقدة ميتة تُعاد جدولة مهامها مع رفع epoch دون أثر مكرر"
     },
     {
@@ -186,7 +186,7 @@
       "id": "mutation-gate-guards-security-checks",
       "source_anchor": "بوابة طفرات (`scripts/mutation-gate.py`) تحرس فحوصًا أمنية مسمّاة",
       "source_file": "README.md",
-      "source_line": 225,
+      "source_line": 233,
       "text_ar": "بوابة طفرات تحرس فحوصًا أمنية مسمّاة كلٌّ ضد اختباره القاتل، وقاعدة خط أساس مواقع الرفع من ثمانية أنواع أمنية معدودة ترفض موقع رفع جديدًا بلا طفرة أو استثناء مبرر؛ حدّها الصريح أنها تعدّ مواقع رفع الأنواع المسماة ولا تثبت أن كل فحص أمني له طفرة"
     },
     {
@@ -197,7 +197,7 @@
       "id": "linear-pattern-matcher",
       "source_anchor": "مطابق Thompson NFA",
       "source_file": "README.md",
-      "source_line": 226,
+      "source_line": 234,
       "text_ar": "أنماط مخططات JSON تُطابَق بمطابق Thompson NFA خطي، والأنماط الكارثية مرفوضة fail-closed"
     },
     {
@@ -220,7 +220,7 @@
       "id": "cluster-kill-stages-exactly-once",
       "source_anchor": "قتل في ثلاث مراحل مع أثر فريد واحد",
       "source_file": "README.md",
-      "source_line": 227,
+      "source_line": 235,
       "text_ar": "قتل عامل العنقود في ثلاث مراحل يبقي الأثر الفريد=1، ووكيل TCP يقطع العقدة شبكيًا، والعامل يصل النواة عبر KernelClient"
     },
     {
@@ -232,7 +232,7 @@
       "id": "generated-domains-kernel-unchanged",
       "source_anchor": "20 حزمة مولّدة تنفذ خطة دون تغيير النواة",
       "source_file": "README.md",
-      "source_line": 227,
+      "source_line": 235,
       "text_ar": "20 حزمة مجال مولّدة تمر inbox موقعة وتنفذ خطة دون تغيير النواة، وsafety_envelope لا يُتجاوز بالموافقة أو النص أو الحذف"
     },
     {
@@ -244,7 +244,7 @@
       "id": "kernel-key-outside-state-dir-peercred",
       "source_anchor": "حارسة مفتاح النواة (T7)",
       "source_file": "README.md",
-      "source_line": 215,
+      "source_line": 223,
       "text_ar": "في غير المحاكى مفتاح النواة خارج مجلد الحالة والافتراضي مرفوض، وSO_PEERCRED يقارن uid بالمبدأ المسجل على Linux مع إعلان غيابه في status، ونموذج الثقة محسوب من البشر الفعّالين لا ثابتًا: kernel_trusted_for_execution_humans_ed25519 فقط إن كانوا كلهم Ed25519، وkernel_fully_trusted_hmac أصفر إن كانوا HMAC أو صفرًا كما في حالة release-check المحاكاة (gate_state_classification=simulated، human_path_proven=false)"
     },
     {
@@ -256,7 +256,7 @@
       "id": "dispatch-tables-per-profile",
       "source_anchor": "جداول إرسال لكل ملف (T9)",
       "source_file": "README.md",
-      "source_line": 217,
+      "source_line": 225,
       "text_ar": "جداول إرسال لكل ملف بحقول دقيقة؛ فرع approver القاموسي غائب في غير المحاكى وحقول زائدة مرفوضة، وبناء إنتاجي داخل عملية العميل مرفوض وin_process dev موسوم"
     },
     {
@@ -267,7 +267,7 @@
       "id": "resource-template-every-operation",
       "source_anchor": "مورد لكل عملية (T10)",
       "source_file": "README.md",
-      "source_line": 218,
+      "source_line": 226,
       "text_ar": "resource_template لكل عملية بما فيها القراءة أو none صريح ورفض resource مرسل حينها، وvalidate-manifest يرفض غيابه، وSTATUS مولّد بـtrust_model وapproval_independence"
     },
     {
@@ -281,7 +281,7 @@
       "id": "approval-document-exact-binding-external-rows",
       "source_anchor": "وثيقة بعينها لا أحدث وثيقة",
       "source_file": "README.md",
-      "source_line": 196,
+      "source_line": 204,
       "text_ar": "التنفيذ على وثيقة اعتماد الجلسة/المنحة بعينها لا أحدث وثيقة، وانتهاؤها يقتل الجلسة والتنفيذ، والمتحقق الخارجي لا يثق بصف/علم غير موقّع وإصدار الفرعية حدث في السلسلة"
     },
     {
@@ -293,7 +293,7 @@
       "id": "single-use-authority-counted",
       "source_anchor": "السلطة أحادية الاستعمال تُعدّ",
       "source_file": "README.md",
-      "source_line": 191,
+      "source_line": 199,
       "text_ar": "المحقق الخارجي يعدّ السلطة أحادية الاستعمال: موافقة واحدة لنية واحدة، واتجاه انحدار الجلسة يطابق النواة، وبصمة الإجراء يعاد حسابها من التصدير"
     }
   ],

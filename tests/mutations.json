@@ -2084,65 +2084,89 @@
       "file": "src/uao/storage.py",
       "id": "m246-duplicate-schema-version-first-row",
       "killer_test": "tests.test_audit_fixes_01018.T01DuplicateSchemaVersionTests.test_duplicate_legacy_first_row_refused",
-      "original": "            if len(values) > 1:\n                # T-01: duplicate schema_version rows are tamper\n                # evidence in themselves and never earn the\n                # legacy names-only exemption below.\n                foreign.append({\"type\": \"table_structure\",\n                                \"name\": \"metadata\",\n                                \"table\": \"metadata\"})\n            elif len(values) == 1:",
       "mutant": "            if values:",
+      "original": "            if len(values) > 1:\n                # T-01: duplicate schema_version rows are tamper\n                # evidence in themselves and never earn the\n                # legacy names-only exemption below.\n                foreign.append({\"type\": \"table_structure\",\n                                \"name\": \"metadata\",\n                                \"table\": \"metadata\"})\n            elif len(values) == 1:",
       "why_ar": "أخذ أول صف schema_version عند التعدد يعيد تجاوز T-01: وسم قديم أولًا يكسب إعفاء فحص الأسماء فيمر جدول بلا مفتاح أساسي بصحة خضراء"
     },
     {
       "file": "src/uao/storage.py",
       "id": "m247-metadata-structure-ignored",
       "killer_test": "tests.test_audit_fixes_01018.T01DuplicateSchemaVersionTests.test_metadata_without_pk_refused",
-      "original": "    for table in sorted(present_tables):",
       "mutant": "    for table in sorted(present_tables - {\"metadata\"}):",
+      "original": "    for table in sorted(present_tables):",
       "why_ar": "تجاهل بنية metadata في المقارنة يمرر إعادة بناء جدول الإصدار بلا مفتاح أساسي (X9) وهو مفتاح تجاوز T-01"
     },
     {
       "file": "src/uao/service.py",
       "id": "m248-api-time-window-off",
       "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_api_signature_time_window_refused",
-      "original": "        if abs(time.time() - ts) > SIGNATURE_WINDOW_SECONDS:",
       "mutant": "        if False:",
+      "original": "        if abs(time.time() - ts) > SIGNATURE_WINDOW_SECONDS:",
       "why_ar": "حذف نافذة زمن توقيع API يقبل طلبًا موقّعًا عمره ساعة ويجعل تقليم nonces بعد TTL باب إعادة تشغيل (X2)"
     },
     {
       "file": "src/uao/vault.py",
       "id": "m249-inmemory-nonce-check-off",
       "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_inmemory_nonce_replay_refused",
-      "original": "                if nonce_id in self._seen_nonces:",
       "mutant": "                if False:",
+      "original": "                if nonce_id in self._seen_nonces:",
       "why_ar": "حذف فحص nonce في الذاكرة يقبل إعادة تشغيل مغلّف عند keyring بلا مخزن (X3)"
     },
     {
       "file": "src/uao/storage.py",
       "id": "m250-all-integrity-is-duplicate",
       "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_storage_integrity_error_not_named_duplicate",
-      "original": "                duplicate = \"UNIQUE constraint failed\" in str(exc)",
       "mutant": "                duplicate = True",
+      "original": "                duplicate = \"UNIQUE constraint failed\" in str(exc)",
       "why_ar": "تسمية كل خطأ سلامة تكرارًا في المخزن الحقيقي تعيد رسالة replay المضللة التي أخفى بها S-01 تعطيل إبطال فاعل (X4)"
     },
     {
       "file": "src/uao/isolation.py",
       "id": "m251-dotdot-path-allowed",
       "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_http_path_traversal_refused_by_name_no_network",
-      "original": "    if any(segment in {\".\", \"..\"} for segment in segments):",
       "mutant": "    if False:",
+      "original": "    if any(segment in {\".\", \"..\"} for segment in segments):",
       "why_ar": "حذف منع .. في مسار HTTP يرسل طلب اجتياز فعليًا؛ الاختبار القديم مرّ عبر 404 شبكي لسبب خاطئ (X5)"
     },
     {
       "file": "src/uao/isolation.py",
       "id": "m252-chunked-response-cap-off",
       "killer_test": "tests.test_audit_fixes_01018.T02AuditorMutationTests.test_chunked_response_cap_refused",
-      "original": "                        if len(body_bytes_out) + size > self.policy.max_response_bytes:",
       "mutant": "                        if False:",
+      "original": "                        if len(body_bytes_out) + size > self.policy.max_response_bytes:",
       "why_ar": "حذف سقف جسم الاستجابة المجزّأة يقبل جسمًا فوق السقف بلا حد ذاكرة (X8)"
     },
     {
       "file": "src/uao/vault.py",
       "id": "m253-vault-read-creates",
       "killer_test": "tests.test_audit_fixes_01018.LowFixTests.test_vault_list_missing_path_creates_nothing",
-      "original": "            if not create and not self.path.is_file():",
       "mutant": "            if False:",
+      "original": "            if not create and not self.path.is_file():",
       "why_ar": "حذف حارس عدم الإنشاء يجعل vault list على مسار خاطئ يصنع خزنة فارغة صامتة (T-06)"
+    },
+    {
+      "file": "src/uao/isolation.py",
+      "id": "m254-content-length-cap-off",
+      "killer_test": "tests.test_audit_fixes_01019.CloseDelimitedTests.test_content_length_cap_refused",
+      "mutant": "                    if length < 0:",
+      "original": "                    if length < 0 or length > self.policy.max_response_bytes:",
+      "why_ar": "حذف سقف Content-Length يقبل جسمًا فوق السقف (V-02 Y4)"
+    },
+    {
+      "file": "src/uao/isolation.py",
+      "id": "m255-close-delimited-cap-off",
+      "killer_test": "tests.test_audit_fixes_01019.CloseDelimitedTests.test_close_delimited_cap_refused",
+      "mutant": "                    while recv_more():\n                        body_bytes_out.extend(buffer)\n                        buffer.clear()\n                        if False:",
+      "original": "                    while recv_more():\n                        body_bytes_out.extend(buffer)\n                        buffer.clear()\n                        if len(body_bytes_out) > self.policy.max_response_bytes:",
+      "why_ar": "حذف سقف الجسم المحدد بإغلاق الاتصال يقرأ جسمًا بلا حد (V-02 Y5)"
+    },
+    {
+      "file": "src/uao/audit_anchor.py",
+      "id": "m256-anchor-duplicate-keys-off",
+      "killer_test": "tests.test_audit_fixes_01019.AnchorDuplicateKeysTests.test_anchor_refuses_duplicate_metadata_keys",
+      "mutant": "    if False:",
+      "original": "    if duplicate_metadata_keys:",
+      "why_ar": "حذف فحص مفاتيح metadata المكررة يوقّع مرساة على قاعدة معبوث بها (V-02 Y7)"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
@@ -2152,7 +2176,7 @@
     "src/uao/ed25519_verify.py": 21,
     "src/uao/gateway.py": 17,
     "src/uao/human_signer.py": 3,
-    "src/uao/isolation.py": 66,
+    "src/uao/isolation.py": 67,
     "src/uao/kernel/actor_bindings.py": 27,
     "src/uao/kernel/bootstrap.py": 17,
     "src/uao/kernel/client.py": 18,

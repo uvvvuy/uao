@@ -504,7 +504,14 @@ class SafeHttpClient:
                             raise IsolationError("HTTP response truncated")
                     body_bytes_out.extend(buffer[:length])
                 else:
+                    # Close-delimited body (V-01): buffer holds the
+                    # bytes that arrived with the headers; consume
+                    # and clear it before recv_more appends, or the
+                    # prefix is duplicated into the body.
                     body_bytes_out.extend(buffer)
+                    buffer.clear()
+                    if len(body_bytes_out) > self.policy.max_response_bytes:
+                        raise IsolationError("HTTP response exceeded cap")
                     while recv_more():
                         body_bytes_out.extend(buffer)
                         buffer.clear()
