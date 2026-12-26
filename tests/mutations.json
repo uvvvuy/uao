@@ -2020,8 +2020,8 @@
       "file": "src/uao/storage.py",
       "id": "m238-schema-sql-constructs-allowed",
       "killer_test": "tests.test_audit_fixes_01015.Q02SchemaStructureTests.test_rebuilt_table_structure_variants_refused",
-      "mutant": "            if False and any(token in text for token in (\n                    \" CHECK \", \" GENERATED \", \" COLLATE \",",
-      "original": "            if any(token in text for token in (\n                    \" CHECK \", \" GENERATED \", \" COLLATE \",",
+      "mutant": "            if False and any(token in text for token in (\n                    \" CHECK \", \" GENERATED \", \" AS ( \",",
+      "original": "            if any(token in text for token in (\n                    \" CHECK \", \" GENERATED \", \" AS ( \",",
       "why_ar": "إلغاء فحص تراكيب SQL التي لا ينشئها المخطط (CHECK/GENERATED/COLLATE/WITHOUT ROWID/STRICT) يمرر جدولًا معاد بناءه بقيود خفية"
     },
     {
@@ -2055,6 +2055,30 @@
       "mutant": "            text = str(sql or \"\").upper()",
       "original": "            text = _normalize_ddl(sql)",
       "why_ar": "تعطيل تطبيع DDL قبل مطابقة التراكيب المحظورة يمرر ON<TAB>CONFLICT و,CHECK بلا مسافة بصحة خضراء"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m243-generated-short-form-allowed",
+      "killer_test": "tests.test_audit_fixes_01017.S01GeneratedColumnTests.test_as_construct_isolated_on_legacy_version",
+      "mutant": "\" CHECK \", \" GENERATED \", \" AS_UNUSED ( \",",
+      "original": "\" CHECK \", \" GENERATED \", \" AS ( \",",
+      "why_ar": "حذف AS ( من التراكيب المحظورة يمرر عمودًا مولدًا بالصيغة المختصرة بلا GENERATED على حالة v1-v3 حيث لا مقارنة بنية"
+    },
+    {
+      "file": "src/uao/storage.py",
+      "id": "m244-table-info-hides-generated",
+      "killer_test": "tests.test_audit_fixes_01017.S01GeneratedColumnTests.test_table_xinfo_surfaces_generated_column",
+      "mutant": "        for _cid, name, decl_type, notnull, default, pk, hidden in\n        _schema_rows(conn, execute, f\"PRAGMA table_info({table})\")\n        for hidden in (0,))",
+      "original": "        for _cid, name, decl_type, notnull, default, pk, hidden in\n        _schema_rows(conn, execute, f\"PRAGMA table_xinfo({table})\"))",
+      "why_ar": "العودة إلى table_info تخفي الأعمدة المولدة من مقارنة البنية فيمر عمود STORED شرطي يعطل إبطال فاعل بصحة خضراء"
+    },
+    {
+      "file": "src/uao/vault.py",
+      "id": "m245-nonce-fault-named-replay",
+      "killer_test": "tests.test_audit_fixes_01017.S01NonceErrorMessageTests.test_storage_fault_not_named_replay",
+      "mutant": "                            if True",
+      "original": "                            if \"record already exists\" in str(exc)",
+      "why_ar": "تسمية كل فشل إدراج nonce إعادة تشغيل تخفي عطل/عبث التخزين خلف رسالة مضللة كما في S-01"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

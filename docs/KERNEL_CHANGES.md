@@ -729,3 +729,15 @@ the fix, in 0.10.1.
   derived loopback audience stays inside one address family
   ([::1] does not accept 127.0.0.1/localhost signatures).
   The bump is the lock's rule for any frozen-file change.
+
+## ABI 28 (2026-12-26, local; round-6 audit fix on 0.10.16, release 0.10.17)
+
+- Locked files changed: `kernel/principals.py` (a nonce-insert
+  failure that is not a duplicate row is named a storage
+  fault/tamper, not "signed envelope replay detected" -- S-01's
+  misleading message).  Declared contract changes outside the
+  lock: generated columns in the short `AS (expr)` form are
+  refused foreign schema, structure comparison uses
+  `table_xinfo` with the hidden flag, and the vault path names
+  nonce storage faults the same way.  No message shape changes;
+  the bump is the lock's rule for any frozen-file change.

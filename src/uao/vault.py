@@ -903,9 +903,18 @@ class IdentityKeyring:
                         else:
                             self.store.save_record("signed_nonces", record)
                     except Exception as exc:
+                        # Only a duplicate nonce row is a replay.
+                        # Any other insert failure (planted
+                        # generated column / CHECK, disk fault)
+                        # is a storage fault: naming it replay
+                        # hid S-01's selective DoS behind a
+                        # misleading message with green health.
                         raise IdentityError(
                             "signed envelope replay detected"
-                        ) from exc
+                            if "record already exists" in str(exc)
+                            else "signed envelope nonce could not "
+                            "be recorded (storage fault or tamper): "
+                            f"{exc}") from exc
                 self._seen_nonces.add(nonce_id)
         return dict(envelope["payload"])
 

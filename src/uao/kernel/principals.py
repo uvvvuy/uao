@@ -1115,8 +1115,16 @@ class PrincipalRegistry:
                             "expires_at": envelope["expires_at"],
                             "consumed_at": now.isoformat()})
                     except Exception as exc:
+                        # Only a duplicate nonce row is a replay;
+                        # any other insert failure (planted
+                        # generated column / CHECK, disk fault)
+                        # is a storage fault, not a replay (S-01).
                         raise IdentityError(
-                            "signed envelope replay detected") from exc
+                            "signed envelope replay detected"
+                            if "record already exists" in str(exc)
+                            else "signed envelope nonce could not "
+                            "be recorded (storage fault or tamper): "
+                            f"{exc}") from exc
                 self.keyring._seen_nonces.add(nonce_id)
         return dict(payload)
 

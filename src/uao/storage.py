@@ -391,11 +391,19 @@ def _schema_rows(conn, execute, sql):
 
 def _table_structure(conn, execute, table):
     """Full structure of one table: columns, PK, indexes, FKs."""
+    # table_xinfo, not table_info (S-01): table_info hides
+    # generated columns entirely, so a rebuilt table carrying a
+    # conditional STORED generated column compared equal while
+    # it selectively failed nonce inserts.  xinfo surfaces them
+    # with hidden=2 (virtual) / 3 (stored); the flag is part of
+    # the compared tuple so even a generated column shadowing
+    # an expected name mismatches.
     columns = tuple(
         (str(name), str(decl_type or "").upper(), int(notnull),
-         None if default is None else str(default), int(pk))
-        for _cid, name, decl_type, notnull, default, pk in
-        _schema_rows(conn, execute, f"PRAGMA table_info({table})"))
+         None if default is None else str(default), int(pk),
+         int(hidden))
+        for _cid, name, decl_type, notnull, default, pk, hidden in
+        _schema_rows(conn, execute, f"PRAGMA table_xinfo({table})"))
     indexes = []
     for _seq, name, unique, origin, partial in _schema_rows(
             conn, execute, f"PRAGMA index_list({table})"):
@@ -569,16 +577,20 @@ def _foreign_schema_objects_conn(conn, execute=None):
             continue
         if obj_type == "table" and name in expected_tables:
             present_tables.add(name)
-            # Constructs _SCHEMA never uses and PRAGMA table_info
-            # does not surface: CHECK/GENERATED columns, explicit
-            # collations, WITHOUT ROWID / STRICT tables, and
-            # ON CONFLICT clauses.  Match on normalized DDL so
-            # tab/newline/comment/double-space variants and a
-            # CHECK with no leading space cannot evade the class.
+            # Constructs _SCHEMA never uses: CHECK/GENERATED
+            # columns, explicit collations, WITHOUT ROWID /
+            # STRICT tables, and ON CONFLICT clauses.  GENERATED
+            # ALWAYS is optional in SQLite -- the short form
+            # ``name TYPE AS (expr) [STORED|VIRTUAL]`` is the
+            # same generated column (S-01) -- so " AS ( " is
+            # forbidden too; _SCHEMA contains no AS clause.
+            # Match on normalized DDL so tab/newline/comment/
+            # double-space variants and a CHECK with no leading
+            # space cannot evade the class.
             text = _normalize_ddl(sql)
             if any(token in text for token in (
-                    " CHECK ", " GENERATED ", " COLLATE ",
-                    " WITHOUT ROWID ", " STRICT ",
+                    " CHECK ", " GENERATED ", " AS ( ",
+                    " COLLATE ", " WITHOUT ROWID ", " STRICT ",
                     " AUTOINCREMENT ", " ON CONFLICT ")):
                 foreign.append({"type": "table_structure",
                                 "name": name, "table": name})
@@ -4305,7 +4317,16 @@ class SQLiteStore:
                     values,
                 )
             except sqlite3.IntegrityError as exc:
-                raise StorageError(f"{table} record already exists: {record['id']}") from exc
+                # Only a uniqueness violation is a duplicate.
+                # Any other integrity failure (a planted CHECK /
+                # generated column, S-01) is a storage fault and
+                # must not be reported upstream as a replay.
+                duplicate = "UNIQUE constraint failed" in str(exc)
+                raise StorageError(
+                    f"{table} record already exists: {record['id']}"
+                    if duplicate else
+                    f"{table} record insert failed (integrity): "
+                    f"{exc}") from exc
             if table == "signed_nonces":
                 self._refresh_signed_nonces_anchor()
 
