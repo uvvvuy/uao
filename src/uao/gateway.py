@@ -1,4 +1,14 @@
-"""The tool gateway: the only path from an agent to a tool effect."""
+"""The tool gateway: the only path from an agent to a tool effect.
+
+Scope, stated plainly (audit M-01 on 0.10.21): the guarantee is a
+process boundary in separate-kernel mode, where handlers live in
+the kernel process and no caller process holds them.  In-process
+(dev/simulated) the registered handler is wrapped so a direct call
+outside gateway dispatch is refused and audited, but that is
+detection/refusal against accidental or naive direct invocation,
+not a security boundary against arbitrary code running in the
+same process (which can introspect closures and tokens).
+"""
 
 from __future__ import annotations
 
@@ -8,7 +18,7 @@ import math
 import threading
 import uuid
 from contextvars import ContextVar
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -35,6 +45,20 @@ Handler = Callable[[dict[str, Any]], dict[str, Any]]
 
 _CURRENT_ACTOR: ContextVar[Identity | None] = ContextVar(
     "uao_gateway_actor", default=None
+)
+
+# M-01 (0.10.22): (gateway token, operation_key) pairs whose
+# handler dispatch is currently on this context's stack.  A
+# registered handler wrapper runs only while its own pair is
+# present -- per operation, so a handler running under dispatch
+# cannot directly invoke a sibling operation's handler either;
+# the gateway sets the pair around dispatch (execute and the
+# reconciliation probe paths) and nowhere else.  In-process
+# this refuses and audits a direct call reached through the
+# mangled handler table; it is not a boundary against
+# same-process code.
+_DISPATCH_TOKENS: ContextVar[frozenset] = ContextVar(
+    "uao_gateway_dispatch_tokens", default=frozenset()
 )
 
 
@@ -185,8 +209,12 @@ class ToolGateway:
         # a MappingProxyType view.  Every register/replace/remove goes
         # through the closure functions, writes an audit event, and
         # updates the table fingerprint checked before each execute.
-        # In-process this is detection, not a boundary -- the boundary
-        # is the kernel process (kernel/server.py).
+        # Registered handlers are wrapped (M-01): a direct call
+        # outside this gateway's dispatch scope is refused and
+        # audited.  In-process this is detection/refusal, not a
+        # boundary against same-process code -- the boundary is the
+        # kernel process (kernel/server.py).
+        self.__dispatch_token = object()
         _handler_table: dict[str, Handler] = {}
         _fingerprint = {"value": self._handlers_fingerprint(_handler_table)}
 
@@ -310,6 +338,89 @@ class ToolGateway:
                 "handler table changed without an audited registration; "
                 "refusing to execute")
 
+    @contextmanager
+    def _dispatch_scope(self, operation_key: str) -> Any:
+        """Mark one operation as dispatching on this context.
+
+        Set around handler invocation only (execute dispatch and
+        the reconciliation probe paths); the wrapper installed at
+        registration refuses any call made without its own
+        (gateway, operation) pair present.
+        """
+        reset = _DISPATCH_TOKENS.set(
+            _DISPATCH_TOKENS.get()
+            | {(self.__dispatch_token, operation_key)})
+        try:
+            yield
+        finally:
+            _DISPATCH_TOKENS.reset(reset)
+
+    def _wrap_handler(self, operation_key: str,
+                      handler: Handler) -> Handler:
+        """Wrap a handler so only gateway dispatch can invoke it.
+
+        Reaching the wrapper through the name-mangled handler
+        table and calling it directly (audit M-01) is refused
+        before any effect and recorded in the audit chain when
+        the audit log is writable; a failing audit write is
+        counted as a suppressed error, never a reason to let
+        the direct call through.
+        """
+        token = self.__dispatch_token
+        try:
+            parameters = inspect.signature(handler).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        accepts_resource = "resource" in parameters or any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values())
+
+        def guarded(arguments: dict[str, Any], *,
+                    resource: str | None = None) -> dict[str, Any]:
+            if (token, operation_key) not in _DISPATCH_TOKENS.get():
+                try:
+                    arguments_digest = (
+                        digest(arguments)
+                        if isinstance(arguments, dict) else None)
+                except Exception:  # silent-ok: digest is audit detail only
+                    arguments_digest = None
+                try:
+                    self.audit.append(
+                        "tool_call.direct_handler_call_refused",
+                        actor="system", subject=operation_key,
+                        payload={
+                            "operation_key": operation_key,
+                            "arguments_digest": arguments_digest,
+                            "reason": "handler invoked outside "
+                                      "gateway dispatch",
+                        })
+                except Exception as suppressed:
+                    # L-07: refusal stands; the failed audit
+                    # write is counted and named, not swallowed.
+                    self.suppressed_error_count += 1
+                    self.last_suppressed_error = (
+                        "direct-handler refusal audit failed: "
+                        f"{type(suppressed).__name__}: {suppressed}")
+                raise PolicyDenied(
+                    f"direct handler call refused for "
+                    f"{operation_key}: handlers run only inside "
+                    "gateway dispatch (no effect outside the "
+                    "gateway)")
+            if accepts_resource:
+                return handler(arguments, resource=resource)
+            return handler(arguments)
+
+        # Preserve the handler identity bound into action digests
+        # and the table fingerprint; deliberately no __wrapped__
+        # (functools.wraps would hand back the raw handler).
+        guarded.__module__ = getattr(
+            handler, "__module__", type(handler).__module__)
+        guarded.__qualname__ = getattr(
+            handler, "__qualname__", type(handler).__qualname__)
+        guarded.__name__ = getattr(
+            handler, "__name__", type(handler).__name__)
+        return guarded
+
     def register_handler(self, operation_key: str, handler: Handler) -> None:
         """Register trusted local code. Inbox manifests never reach this method.
 
@@ -329,7 +440,9 @@ class ToolGateway:
                 f"{component_id} is {component.state.value}"
             )
         with self._prepare_lock:
-            replaced = self.__set_handler(operation_key, handler)
+            replaced = self.__set_handler(
+                operation_key,
+                self._wrap_handler(operation_key, handler))
             self.audit.append(
                 "tool_call.handler_replaced" if replaced
                 else "tool_call.handler_registered",
@@ -1044,7 +1157,9 @@ class ToolGateway:
         token = _CURRENT_ACTOR.set(actor)
         try:
             try:
-                result = _call_handler(handler, dict(arguments), resource=resource)
+                with self._dispatch_scope(operation_key):
+                    result = _call_handler(
+                        handler, dict(arguments), resource=resource)
             except UnknownOutcomeError as exc:
                 case = ReconciliationCase(
                     id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
@@ -1287,11 +1402,12 @@ class ToolGateway:
                     "no outcome_probe declared/registered; probe evidence "
                     "cannot be verified by the kernel"
                 )
-            probe_result = _call_handler(probe_handler, {
-                "idempotency_key": attempt.idempotency_key,
-                "attempt_id": attempt.id,
-                "receipt": evidence.ref,
-            }, resource=attempt.resource)
+            with self._dispatch_scope(f"{component_id}:{probe_id}"):
+                probe_result = _call_handler(probe_handler, {
+                    "idempotency_key": attempt.idempotency_key,
+                    "attempt_id": attempt.id,
+                    "receipt": evidence.ref,
+                }, resource=attempt.resource)
             if not isinstance(probe_result, dict) or "happened" not in probe_result:
                 raise ValidationError("outcome_probe must return {'happened': bool, ...}")
             happened = bool(probe_result["happened"])
@@ -1400,10 +1516,12 @@ class ToolGateway:
             if probe_handler is None:
                 continue
             try:
-                probe_result = _call_handler(probe_handler, {
-                    "idempotency_key": attempt.idempotency_key,
-                    "attempt_id": attempt.id, "receipt": "",
-                }, resource=attempt.resource)
+                with self._dispatch_scope(
+                        f"{component_id}:{operation.outcome_probe}"):
+                    probe_result = _call_handler(probe_handler, {
+                        "idempotency_key": attempt.idempotency_key,
+                        "attempt_id": attempt.id, "receipt": "",
+                    }, resource=attempt.resource)
             except Exception:  # silent-ok: named best-effort path; failure is judged elsewhere
                 continue
             if not isinstance(probe_result, dict) or "happened" not in probe_result:

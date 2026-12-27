@@ -2303,6 +2303,38 @@
    "mutant": "        if False:",
    "original": "        if len(request_bytes) > self.policy.max_request_bytes + 65536:",
    "why_ar": "حذف سقف الطلب الكلي يقبل ترويسة طلب ضخمة"
+  },
+  {
+   "file": "src/uao/gateway.py",
+   "id": "m274-direct-handler-guard-off",
+   "killer_test": "tests.adversarial.test_h2_direct_handler.H2.test_direct_handler_call_via_mangled_name_refused_and_audited",
+   "mutant": "            if False:",
+   "original": "            if (token, operation_key) not in _DISPATCH_TOKENS.get():",
+   "why_ar": "حذف فحص رمز الإرسال يعيد استدعاء المعالج مباشرة بالاسم المشوّه بلا رفض ولا حدث تدقيق (M-01)"
+  },
+  {
+   "file": "src/uao/isolation.py",
+   "id": "m275-ssrf-isatap-branch-off",
+   "killer_test": "tests.test_audit_fixes_01022.SsrfEmbeddedIpv4Tests.test_isatap_private_refused_at_resolver_entry",
+   "mutant": "    if False:",
+   "original": "    if (int(ip) >> 32) & 0xFFFFFFFF == 0x00005EFE:",
+   "why_ar": "حذف فرع ISATAP يقبل 2600::5efe:7f00:1 و2600::5efe:a9fe:a9fe رغم IPv4 مضمّن خاص (M-02؛ نجت من الحزمة في 0.10.21)"
+  },
+  {
+   "file": "src/uao/isolation.py",
+   "id": "m276-ssrf-embedded-ipv4-check-off",
+   "killer_test": "tests.test_audit_fixes_01022.SsrfEmbeddedIpv4Tests.test_isatap_private_refused_at_resolver_entry",
+   "mutant": "    if False:",
+   "original": "    if any(not embedded.is_global for embedded in _embedded_ipv4s(ip)):",
+   "why_ar": "حذف فحص IPv4 المضمّن كله يقبل صيغًا مضمّنة خاصة بغلاف عام كـISATAP (M-02؛ نجت من الحزمة في 0.10.21)"
+  },
+  {
+   "file": "src/uao/security.py",
+   "id": "m277-approval-requester-consume-off",
+   "killer_test": "tests.test_audit_fixes_01022.ConsumeSelfApprovalTests.test_consume_refuses_requester_among_approvers",
+   "mutant": "            if len(approvers) < needed:",
+   "original": "            if len(approvers) < needed or approval.requested_by in approvers:",
+   "why_ar": "حذف شق requested_by in approvers عند الاستهلاك يقبل موافقة طالبها بين معتمديها إذا تجاوزت الدفاعات السابقة (L-01؛ كان يحرسه تجزئة kernel.lock فقط)"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
@@ -2310,7 +2342,7 @@
  "security_raise_baseline": {
   "src/uao/connectors.py": 4,
   "src/uao/ed25519_verify.py": 21,
-  "src/uao/gateway.py": 17,
+  "src/uao/gateway.py": 18,
   "src/uao/human_signer.py": 3,
   "src/uao/isolation.py": 73,
   "src/uao/kernel/actor_bindings.py": 27,

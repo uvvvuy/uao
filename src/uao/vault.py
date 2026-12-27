@@ -51,7 +51,19 @@ def key_file_bytes(raw: bytes) -> bytes:
     stripped = raw.rstrip(b"\r\n")
     return stripped if len(stripped) >= 32 else raw
 
-_PBKDF2_ITERATIONS = 240_000
+# L-02 (0.10.22): new writes use the current OWASP Password
+# Storage Cheat Sheet recommendation for PBKDF2-HMAC-SHA256
+# (600,000).  The previous value (240,000) is accepted at
+# decryption time only, via this explicit allowlist, so vaults
+# written before 0.10.22 still open; it is never written again.
+# Any other iteration count is refused as tampered metadata --
+# the count is not attacker-negotiable.  A legacy state blob is
+# re-encrypted at 600,000 on the next save; a legacy per-secret
+# blob stays at 240,000 until that secret is rotated/re-put.
+_PBKDF2_ITERATIONS = 600_000
+_PBKDF2_LEGACY_ITERATIONS = 240_000
+_PBKDF2_ACCEPTED_ITERATIONS = frozenset(
+    {_PBKDF2_ITERATIONS, _PBKDF2_LEGACY_ITERATIONS})
 _REF_PREFIX = "secret://"
 
 
@@ -63,9 +75,10 @@ def _unb64(data: str) -> bytes:
     return base64.urlsafe_b64decode(data.encode("ascii"))
 
 
-def _derive_keys(password: bytes, salt: bytes) -> tuple[bytes, bytes]:
+def _derive_keys(password: bytes, salt: bytes,
+                 iterations: int) -> tuple[bytes, bytes]:
     material = hashlib.pbkdf2_hmac(
-        "sha256", password, salt, _PBKDF2_ITERATIONS, dklen=64
+        "sha256", password, salt, iterations, dklen=64
     )
     return material[:32], material[32:]
 
@@ -86,7 +99,8 @@ def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
 def encrypt_blob(password: bytes, plaintext: bytes, *, aad: bytes = b"") -> dict[str, str]:
     salt = _secrets.token_bytes(16)
     nonce = _secrets.token_bytes(16)
-    enc_key, mac_key = _derive_keys(password, salt)
+    enc_key, mac_key = _derive_keys(
+        password, salt, _PBKDF2_ITERATIONS)
     stream = _keystream(enc_key, nonce, len(plaintext))
     ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
     tag = hmac.new(
@@ -104,13 +118,22 @@ def encrypt_blob(password: bytes, plaintext: bytes, *, aad: bytes = b"") -> dict
 
 
 def decrypt_blob(password: bytes, blob: dict[str, Any], *, aad: bytes = b"") -> bytes:
+    # Explicit allowlist (L-02): the current count and the one
+    # legacy count, in their exact canonical string forms only.
+    # Anything else -- a downgrade to 1, an invented count, a
+    # non-canonical spelling -- is tampered metadata, refused
+    # before any key derivation.  Relabelling a legacy blob as
+    # current (or the reverse) derives different keys and fails
+    # the MAC below.
+    accepted = {str(count) for count in _PBKDF2_ACCEPTED_ITERATIONS}
     if (
         not isinstance(blob, dict)
         or blob.get("v") != "1"
         or blob.get("kdf") != "pbkdf2-hmac-sha256"
-        or blob.get("iterations") != str(_PBKDF2_ITERATIONS)
+        or blob.get("iterations") not in accepted
     ):
         raise SecretError("vault blob metadata is unsupported or tampered")
+    iterations = int(blob["iterations"])
     try:
         salt = _unb64(str(blob["salt"]))
         nonce = _unb64(str(blob["nonce"]))
@@ -118,7 +141,7 @@ def decrypt_blob(password: bytes, blob: dict[str, Any], *, aad: bytes = b"") -> 
         tag = _unb64(str(blob["tag"]))
     except Exception as exc:
         raise SecretError("vault blob is malformed") from exc
-    enc_key, mac_key = _derive_keys(password, salt)
+    enc_key, mac_key = _derive_keys(password, salt, iterations)
     expected = hmac.new(
         mac_key, aad + salt + nonce + ciphertext, hashlib.sha256
     ).digest()

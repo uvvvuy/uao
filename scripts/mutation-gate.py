@@ -4,10 +4,16 @@
 For each entry in tests/mutations.json this copies the tree to a temporary
 directory, applies the mutation (``original`` must occur exactly once,
 verbatim), and runs only that entry's killer test.  Running the full suite
-per mutation would be stronger but takes ~85s x N; the killer-only mode is
+per mutation would be stronger but the suite is measured in tens of
+minutes, not seconds (L-03: the old "~85s" here was wrong -- 973 tests
+took 1249.020s on the auditor's 2-vCPU host and the unit_tests stage
+took 1624.6s in the 0.10.21 release-check on the development host, so
+full-suite-per-mutation would be that x N); the killer-only mode is
 the documented trade-off and still proves the named test detects the
-removed safeguard.  A mutation whose killer test passes has SURVIVED and
-the gate exits non-zero.
+removed safeguard.  Scope (M-02): survived=0 means every mutation on
+this selected list was killed by its one named killer test; it does
+not measure the suite against mutations nobody listed.  A mutation
+whose killer test passes has SURVIVED and the gate exits non-zero.
 
 Unless --skip-clean-check is given, each distinct killer test is first run
 once against the unmutated tree, so a killer that was already red cannot

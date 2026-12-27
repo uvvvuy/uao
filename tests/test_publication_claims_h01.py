@@ -148,6 +148,10 @@ class PublicationClaimTests(unittest.TestCase):
                             "mutations_survived": 0}},
             ],
         }
+        # L-04: stamp the self-digest as release-check does.
+        from uao.release import release_report_digest
+
+        report["digest"] = release_report_digest(report)
         path = Path(tmp) / "release.json"
         path.write_text(json.dumps(report), encoding="utf-8")
         return path

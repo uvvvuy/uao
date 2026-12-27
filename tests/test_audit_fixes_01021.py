@@ -230,6 +230,35 @@ def _serve(raw: bytes, pieces: bool = False) -> int:
     return port
 
 
+def _serve_split(raw: bytes, split: int) -> int:
+    """Serve raw in two pieces split at ``split`` bytes.
+
+    The pause after the first piece guarantees the client
+    receives it alone: bytes not yet sent cannot coalesce
+    into the first recv, so chunk boundaries are exact.
+    """
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+
+    def handle() -> None:
+        conn, _ = server.accept()
+        try:
+            conn.recv(65536)
+            conn.sendall(raw[:split])
+            time.sleep(0.5)
+            conn.sendall(raw[split:])
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            server.close()
+
+    threading.Thread(target=handle, daemon=True).start()
+    return port
+
+
 def _client(port: int, cap: int = 1000) -> SafeHttpClient:
     return SafeHttpClient(NetworkPolicy(
         allowed_origins=frozenset({f"http://127.0.0.1:{port}"}),
@@ -247,11 +276,22 @@ HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
 
 class HttpCapAndFormTests(unittest.TestCase):
     def test_header_over_64k_refused_one_piece(self):
-        # W-02: 100,000-byte header in a single piece.
+        # W-02: 100,000-byte header whose head arrives whole.
+        # Split at exactly 65536 bytes: the first recv fills
+        # the buffer to the cap without the terminator (the
+        # pre-recv loop check is len > 65536, so it does not
+        # fire), then the rest arrives with the terminator.
+        # Only the head-itself check can refuse -- with plain
+        # sendall the refusal depended on TCP segmentation and
+        # mutation m268 survived intermittently (0.10.22
+        # release-check), because a small second segment let
+        # the loop check fire instead.
         raw = (HEAD + b"X-A: " + b"a" * 100000
                + b"\r\nContent-Length: 2\r\n\r\n{}")
+        port = _serve_split(raw, 65536)
         with self.assertRaises(IsolationError) as caught:
-            _get(raw, cap=1_000_000)
+            _client(port, cap=1_000_000).request_json(
+                "GET", f"http://127.0.0.1:{port}/x")
         self.assertIn("headers too large", str(caught.exception))
 
     def test_cumulative_chunked_cap_refused(self):

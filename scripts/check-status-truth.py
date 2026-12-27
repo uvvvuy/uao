@@ -33,6 +33,13 @@ test count, mutation counts, scope, ``trust_model`` and
 ``src/uao/__init__.py``.  Any disagreement -- a hand-edited number,
 a stale report, a missing trust line -- exits 1 with the mismatch.
 
+L-04 (0.10.22): release.json carries a self-digest (``digest``:
+sha256 over the canonical report content excluding ``digest``
+and ``generated_at``, stamped by uao.release).  This checker and
+gen-status recompute it, so a hand edit to release.json fails by
+name instead of silently generating STATUS from edited numbers.
+It is tamper evidence, not a signature.
+
     python3 scripts/check-status-truth.py [--status PATH]
                                           [--release PATH]
                                           [--root PATH]
@@ -43,6 +50,7 @@ Standard library only.  Reads only; writes nothing.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -138,6 +146,38 @@ def scan_publication_claims(root: Path) -> list[str]:
     return problems
 
 
+def release_report_digest(report: dict) -> str:
+    """Same algorithm as uao.release.release_report_digest (L-04)."""
+    content = {
+        key: value for key, value in report.items()
+        if key not in {"digest", "generated_at"}
+    }
+    canonical = json.dumps(
+        content, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(
+        canonical.encode("utf-8")).hexdigest()
+
+
+def release_report_digest_problem(report) -> str | None:
+    """Named problem if the self-digest is missing/wrong (L-04)."""
+    if not isinstance(report, dict):
+        return "release.json is not an object; no digest to verify"
+    stored = report.get("digest")
+    if not isinstance(stored, str) or not stored:
+        return ("release.json has no self-digest (digest field); "
+                "rerun release-check")
+    computed = release_report_digest(report)
+    if stored != computed:
+        return (
+            "release.json digest mismatch: stored "
+            f"{stored} != computed {computed} over the canonical "
+            "report content (excluding digest and generated_at); "
+            "the report was hand-edited or is stale, rerun "
+            "release-check")
+    return None
+
+
 def _field(block: str, label: str) -> str | None:
     match = re.search(
         r"^- " + re.escape(label) + r":\s*(.+)$", block, re.MULTILINE)
@@ -192,6 +232,11 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
     if not isinstance(report, dict) \
             or report.get("kind") != "uao_release_check":
         return ["release.json is not a uao_release_check report"]
+    # L-04: the self-digest is verified before any field is
+    # trusted; a hand edit fails here by name.
+    digest_problem = release_report_digest_problem(report)
+    if digest_problem:
+        return [digest_problem]
     text = status_path.read_text(encoding="utf-8")
     match = re.search(
         re.escape(BEGIN) + r"(.*?)" + re.escape(END), text, re.DOTALL)
@@ -238,7 +283,13 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
     mutations = hardening.get("mutations")
     survived = hardening.get("mutations_survived")
     status_mutations = _field(block, "بوابة الطفرات")
-    expected_mutations = f"mutations={mutations}, survived={survived}"
+    # M-02: the generated wording states what survived=0
+    # measures -- a selected list, one named killer per
+    # mutation -- never suite strength against unlisted mutants.
+    expected_mutations = (
+        f"mutations={mutations}, survived={survived} "
+        "(قائمة طفرات مختارة؛ كل طفرة ضد اختبارها القاتل "
+        "المسمّى فقط، لا الحزمة كاملة ولا طفرات خارج القائمة)")
     if not isinstance(mutations, int) \
             or status_mutations != expected_mutations:
         problems.append(
@@ -321,6 +372,14 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
                 "STATUS tree_fingerprint "
                 f"{status_fingerprint!r} != release.json "
                 f"{fingerprint.get('sha256')!r}")
+    # L-04: STATUS carries the verified self-digest, so the
+    # generated block names the exact report it came from.
+    status_digest = _field(block, "release_digest") or ""
+    if not status_digest.startswith(str(report.get("digest"))):
+        problems.append(
+            "STATUS release_digest "
+            f"{status_digest!r} != release.json digest "
+            f"{report.get('digest')!r}")
     for field_name in ("gate_state_classification", "human_path_proven"):
         if report.get(field_name) is None:
             problems.append(

@@ -741,3 +741,18 @@ the fix, in 0.10.1.
   `table_xinfo` with the hidden flag, and the vault path names
   nonce storage faults the same way.  No message shape changes;
   the bump is the lock's rule for any frozen-file change.
+
+## ABI 29 (2026-12-27, local; independent audit fix on 0.10.21, release 0.10.22)
+
+- Locked files changed: `gateway.py` (registered handlers are
+  wrapped at registration; a direct call outside gateway
+  dispatch -- including through the name-mangled handler
+  table -- is refused before any effect and audited as
+  `tool_call.direct_handler_call_refused`, with a per-
+  operation context token set around dispatch only, probe
+  paths included --
+  M-01).  Declared scope: the guarantee is a process boundary
+  in separate-kernel mode; in-process the wrapper is
+  refusal/detection, not a boundary against same-process
+  code.  No message shape changes; the bump is the lock's
+  rule for any frozen-file change.

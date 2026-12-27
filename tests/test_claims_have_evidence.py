@@ -130,6 +130,12 @@ class GenStatusTests(unittest.TestCase):
             ],
         }
         report.update(overrides)
+        # L-04: stamp the self-digest exactly as release-check
+        # does, so gen-status's digest verification passes and
+        # each override fails for its own named reason.
+        from uao.release import release_report_digest
+
+        report["digest"] = release_report_digest(report)
         path = Path(tmp) / "release.json"
         path.write_text(json.dumps(report), encoding="utf-8")
         return path

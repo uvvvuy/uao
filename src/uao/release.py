@@ -10,6 +10,7 @@ the whole check (exit non-zero via the CLI/script wrapper).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -252,6 +253,52 @@ def _stage(name: str, fn: Any, **expected: Any) -> dict[str, Any]:
         }
 
 
+def release_report_digest(report: dict[str, Any]) -> str:
+    """Self-digest of a release report (L-04, 0.10.22).
+
+    sha256 over the canonical JSON of the whole report except
+    the ``digest`` field itself and ``generated_at`` (the one
+    field that legitimately differs between two runs of the
+    same check on the same tree).  release.json sits outside
+    the tree fingerprint by construction, so before this a
+    hand edit to any number in it was undetectable; now
+    gen-status and check-status-truth recompute this digest
+    and refuse a mismatch by name.  It is a tamper-evidence
+    checksum, not a signature: whoever can rewrite the file
+    can recompute it, which is why the tree fingerprint and
+    the numbers are still cross-checked against the tree.
+    """
+    content = {
+        key: value for key, value in report.items()
+        if key not in {"digest", "generated_at"}
+    }
+    canonical = json.dumps(
+        content, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(
+        canonical.encode("utf-8")).hexdigest()
+
+
+def release_report_digest_problem(
+        report: Any) -> str | None:
+    """Named problem if the self-digest is missing/wrong."""
+    if not isinstance(report, dict):
+        return "release.json is not an object; no digest to verify"
+    stored = report.get("digest")
+    if not isinstance(stored, str) or not stored:
+        return ("release.json has no self-digest (digest field); "
+                "rerun release-check")
+    computed = release_report_digest(report)
+    if stored != computed:
+        return (
+            "release.json digest mismatch: stored "
+            f"{stored} != computed {computed} over the canonical "
+            "report content (excluding digest and generated_at); "
+            "the report was hand-edited or is stale, rerun "
+            "release-check")
+    return None
+
+
 def _version() -> str:
     # Single source of truth: uao.__version__ (pyproject is dynamic).
     from . import __version__
@@ -439,7 +486,7 @@ def run_release_check(
         gate_state.get("human_key_algs") or {})
     from datetime import datetime, timezone
 
-    return {
+    report = {
         "kind": "uao_release_check",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "version": __version__,
@@ -495,6 +542,10 @@ def run_release_check(
         "tree_fingerprint": tree_fingerprint(),
         "stages": stages,
     }
+    # L-04: stamp the self-digest last, over everything above
+    # except generated_at (see release_report_digest).
+    report["digest"] = release_report_digest(report)
+    return report
 
 
 def _hardening_gates() -> dict[str, Any]:
@@ -687,6 +738,13 @@ def format_release_ar(report: dict[str, Any]) -> str:
                 f" ({rep.get('load_completed')}/{rep.get('load_tasks')} مهمة، "
                 f"p95={rep.get('latency_ms', {}).get('p95')}ms)"
             )
+        elif stage["name"] == "hardening_gates":
+            detail = (
+                f" (mutations={rep.get('mutations')}, "
+                f"survived={rep.get('mutations_survived')} — على "
+                "قائمة طفرات مختارة، كل طفرة ضد اختبارها القاتل "
+                "المسمّى فقط؛ لا يقيس طفرات خارج القائمة)"
+            )
         elif stage["name"] == "chaos_load":
             detail = (
                 f" ({rep.get('passed')}/{rep.get('total')} سيناريو)"
@@ -746,6 +804,12 @@ def format_release_ar(report: dict[str, Any]) -> str:
     lines.append(
         "- authority_fields_unattacked: "
         + str(report.get("authority_fields_unattacked")))
+    if report.get("digest"):
+        lines.append(
+            "- release_digest: " + str(report["digest"])
+            + " (بصمة ذاتية على محتوى التقرير القانوني باستثناء "
+              "digest وgenerated_at؛ عبث يدوي بـrelease.json "
+              "يفشل التحقق بالاسم، وليست توقيعًا)")
     sod = report.get("sod_independence") or {}
     if sod.get("status") == "warn":
         lines.append(

@@ -15,6 +15,13 @@ is pushed.  Generation also refuses (writes nothing) if the
 resulting STATUS.md, manual section included, carries such a
 claim, using the same scanner as check-status-truth.py.
 
+L-04 (0.10.22): the report's self-digest (``digest`` over the
+canonical content excluding ``digest``/``generated_at``) is
+verified before anything is generated; a hand-edited
+release.json fails by name and writes nothing.  The generated
+mutations line also states its scope (M-02): a selected list,
+one named killer test per mutation.
+
     python3 scripts/gen-status.py --write [--status PATH] [--release PATH]
     python3 scripts/gen-status.py --check [--status PATH] [--release PATH]
 
@@ -33,6 +40,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BEGIN = "<!-- GENERATED:BEGIN -->"
 END = "<!-- GENERATED:END -->"
+
+
+def _checker_module():
+    """check-status-truth.py as a module (shared L-04/H-01 code)."""
+    spec = importlib.util.spec_from_file_location(
+        "check_status_truth",
+        Path(__file__).with_name("check-status-truth.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def package_version(root: Path) -> str:
@@ -61,6 +78,13 @@ def load_release(release_path: Path, root: Path) -> dict:
         raise SystemExit(
             "gen-status: release.json is not a uao_release_check "
             "report; nothing written.")
+    # L-04: verify the self-digest before trusting any field;
+    # a hand edit fails by name and nothing is written.
+    digest_problem = _checker_module(
+    ).release_report_digest_problem(data)
+    if digest_problem:
+        raise SystemExit(
+            f"gen-status: {digest_problem}. Nothing written.")
     if data.get("ok") is not True or data.get("verdict") != "pass":
         raise SystemExit(
             "gen-status: release-check did not pass; STATUS is not "
@@ -123,7 +147,9 @@ def generated_block(root: Path, release_path: Path) -> str:
         + (str(tests_run) if isinstance(tests_run, int)
            else "غير مسجل في release.json"),
         "- بوابة الطفرات: "
-        + (f"mutations={mutations}, survived={survived}"
+        + (f"mutations={mutations}, survived={survived} "
+           "(قائمة طفرات مختارة؛ كل طفرة ضد اختبارها القاتل "
+           "المسمّى فقط، لا الحزمة كاملة ولا طفرات خارج القائمة)"
            if isinstance(mutations, int) and isinstance(survived, int)
            else "غير مسجلة في release.json"),
         f"- نطاق الفحص: {report.get('scope', 'غير مسجل')}",
@@ -163,6 +189,12 @@ def generated_block(root: Path, release_path: Path) -> str:
         + str((report["tree_fingerprint"] or {}).get("sha256"))
         + f" ({(report['tree_fingerprint'] or {}).get('files')} "
           "ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)",
+        "- release_digest: "
+        + str(report["digest"])
+        + " (بصمة ذاتية على محتوى release.json القانوني "
+          "باستثناء digest وgenerated_at؛ يتحقق منها "
+          "gen-status وcheck-status-truth، والعبث اليدوي "
+          "يفشل بالاسم؛ ليست توقيعًا)",
     ]
     lines.append(END)
     return "\n".join(lines)
@@ -170,12 +202,8 @@ def generated_block(root: Path, release_path: Path) -> str:
 
 def _publication_claims(text: str) -> list[str]:
     """H-01 scanner shared with check-status-truth.py."""
-    spec = importlib.util.spec_from_file_location(
-        "check_status_truth",
-        Path(__file__).with_name("check-status-truth.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.scan_publication_claims_text(text, "STATUS.md")
+    return _checker_module().scan_publication_claims_text(
+        text, "STATUS.md")
 
 
 def splice(text: str, block: str) -> str:

@@ -162,6 +162,9 @@ NON_AUTHORITY_EVENT_TYPES = frozenset({
     "state.migrated_sign_existing",
     "tool_call.approval_required",
     "tool_call.denied",
+    # M-01 (0.10.22): a refused direct handler call exercises
+    # no authority; it is a refusal record, like tool_call.denied.
+    "tool_call.direct_handler_call_refused",
     "tool_call.failed",
     "tool_call.handler_registered",
     "tool_call.handler_removed",
