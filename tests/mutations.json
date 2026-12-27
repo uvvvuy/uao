@@ -2391,6 +2391,14 @@
       "original": "    \"2620:4f:8000::/48\",  # Direct Delegation AS112 (RFC 7534)\n",
       "mutant": "",
       "why_ar": "حذف سطر AS112 المباشر 2620:4f:8000::/48 يقبل anycast AS112 خلاف نظيره IPv4 وشقيقه المرفوضين (هجوم استباقي قبل دفع 0.10.24)"
+    },
+    {
+      "file": "tests/test_audit_fixes_01024.py",
+      "id": "m287-network-pinning-textual-again",
+      "killer_test": "tests.test_audit_fixes_01025.NetworkComparisonNotTextualTests.test_no_test_compares_networks_by_text",
+      "original": "            self.assertEqual(\n                tuple(networks),",
+      "mutant": "            self.assertEqual(\n                tuple(str(n) for n in networks),",
+      "why_ar": "إعادة تثبيت القوائم بمقارنة نص الشبكة يعيد احمرار release-check على CPython الحالي بعد gh-87799 (F-01)"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

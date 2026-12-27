@@ -86,8 +86,14 @@ class ExplicitListCompletenessTests(unittest.TestCase):
             (isolation._SPECIAL_V6_NETWORKS,
              self.EXPECTED_SPECIAL_V6),
         ):
+            # Compare network objects, never str(): CPython
+            # changed the mapped-network text form in gh-87799
+            # (::ffff:0:0/96 -> ::ffff:0.0.0.0/96, 3.12.11+),
+            # which turned release-check red on every current
+            # interpreter while the policy itself held (F-01).
             self.assertEqual(
-                tuple(str(n) for n in networks), expected)
+                tuple(networks),
+                tuple(ipaddress.ip_network(e) for e in expected))
             for network in networks:
                 # A sample inside the range (network+1 where the
                 # range has room) must be refused by the guard.

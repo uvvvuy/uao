@@ -354,7 +354,14 @@ def normalize_audience(value: str) -> str:
         if address.is_unspecified:
             raise ValidationError(
                 f"audience {value!r} is a wildcard, not a service")
-        host = f"[{address.compressed}]"
+        # Canonicalise by value, not compressed text: CPython
+        # gh-87799 changed mapped-address text across patch
+        # releases, which would split one audience in two.
+        if address.ipv4_mapped is not None:
+            v = int(address)
+            host = f"[::ffff:{(v >> 16) & 0xFFFF:x}:{v & 0xFFFF:x}]"
+        else:
+            host = f"[{address.compressed}]"
     else:
         host, sep, port_text = text.rpartition(":")
         if not sep or not host or ":" in host:
