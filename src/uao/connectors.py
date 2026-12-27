@@ -363,7 +363,7 @@ class WebhookReceiver:
             raise ValidationError("webhook limits out of range")
         self.max_body_bytes = max_body_bytes
         self.secret_provider = secret_provider
-        self.store = store
+        self._store = store
         self.max_age_seconds = max_age_seconds
         self.on_event = on_event
         self._lock = threading.RLock()
@@ -412,9 +412,9 @@ class WebhookReceiver:
             if event_id in self._pending:
                 return {"status": "pending", "event_id": event_id, "handled": False}
             self._pending.add(event_id)
-            if self.store is not None:
+            if self._store is not None:
                 try:
-                    self.store.save_record(
+                    self._store.save_record(
                         "webhook_events", {**record, "status": "pending"}
                     )
                 except BaseException:
@@ -430,8 +430,8 @@ class WebhookReceiver:
                 self._pending.discard(event_id)
             raise
         with self._lock:
-            if self.store is not None:
-                self.store.save_record(
+            if self._store is not None:
+                self._store.save_record(
                     "webhook_events", {**record, "status": "completed"}
                 )
             self._pending.discard(event_id)

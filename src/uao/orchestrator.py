@@ -504,7 +504,7 @@ class Orchestrator:
         self.actor = actor
         self.approver = approver
         self.approval_provider = approval_provider
-        self.store = store
+        self._store = store
         # T4: root grants are issued by a human owner envelope via
         # this callable (owner transport), never by the runtime
         # wrapper asserting an issuer.  Simulated systems pass a
@@ -614,12 +614,12 @@ class Orchestrator:
                 if self.kernel is None:
                     return
                 record = plan.to_record()
-                if self.store is not None:
-                    self.store.save_plan(record)
+                if self._store is not None:
+                    self._store.save_plan(record)
                 else:
                     self.kernel.call("plan_save", {"record": record})
-            elif self.store is not None:
-                self.store.save_record("orchestration_plans", plan.to_record())
+            elif self._store is not None:
+                self._store.save_record("orchestration_plans", plan.to_record())
 
     def _transition_payload(self, state: TaskState) -> dict[str, Any]:
         # U3 contract fields; for compensated the attempt evidence
@@ -672,8 +672,8 @@ class Orchestrator:
                 if self.kernel is None:
                     return
                 payload = self._transition_payload(state)
-                if self.store is not None:
-                    record = self.store.save_task_transition(payload)
+                if self._store is not None:
+                    record = self._store.save_task_transition(payload)
                 else:
                     record = self.kernel.call(
                         "task_transition", payload)["task"]
@@ -695,8 +695,8 @@ class Orchestrator:
                 state.compensation_result_digest = \
                     saved.compensation_result_digest or \
                     state.compensation_result_digest
-            elif self.store is not None:
-                self.store.save_record("orchestration_tasks", state.to_record())
+            elif self._store is not None:
+                self._store.save_record("orchestration_tasks", state.to_record())
 
     def _state(self, plan: Plan, task: PlanTask) -> TaskState:
         key = f"{plan.id}:{task.id}"

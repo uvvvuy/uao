@@ -207,7 +207,7 @@ def ensure_bootstrap(kernel: Any, *,
         candidates = []
         if os.environ.get("UAO_BOOTSTRAP_FILE"):
             candidates.append(Path(os.environ["UAO_BOOTSTRAP_FILE"]))
-        store = getattr(kernel, "store", None)
+        store = getattr(kernel, "_store", None)
         if store is not None and getattr(store, "path", None) is not None:
             candidates.append(Path(str(store.path) + ".bootstrap.json"))
         doc = load_bootstrap_document(

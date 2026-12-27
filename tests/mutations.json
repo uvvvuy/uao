@@ -452,8 +452,8 @@
       "file": "src/uao/kernel_host.py",
       "id": "attempt-reuse-allowed",
       "killer_test": "tests.adversarial.test_round5.Round5Tests.test_e2_attempt_proves_one_task_only",
-      "mutant": "    \"\"\"Kernel attempt_proves index row (MAC'd in store).\"\"\"\n    return None\n    if host.store is not None:",
-      "original": "    \"\"\"Kernel attempt_proves index row (MAC'd in store).\"\"\"\n    if host.store is not None:",
+      "mutant": "    \"\"\"Kernel attempt_proves index row (MAC'd in store).\"\"\"\n    return None\n    if host._store is not None:",
+      "original": "    \"\"\"Kernel attempt_proves index row (MAC'd in store).\"\"\"\n    if host._store is not None:",
       "why_ar": "تعطيل فهرس attempt_proves يسمح لمحاولة بإثبات مهمتين"
     },
     {
@@ -2301,7 +2301,7 @@
       "id": "m275-ssrf-isatap-branch-off",
       "killer_test": "tests.test_audit_fixes_01022.SsrfEmbeddedIpv4Tests.test_isatap_private_refused_at_resolver_entry",
       "mutant": "    if False:",
-      "original": "    if (int(ip) >> 32) & 0xFFFFFFFF == 0x00005EFE:",
+      "original": "    if (int(ip) >> 32) & 0xFFFFFFFF in (0x00005EFE, 0x02005EFE):",
       "why_ar": "حذف فرع ISATAP يقبل 2600::5efe:7f00:1 و2600::5efe:a9fe:a9fe رغم IPv4 مضمّن خاص (M-02؛ نجت من الحزمة في 0.10.21)"
     },
     {
@@ -2359,6 +2359,38 @@
       "original": "    if re.fullmatch(r\"[0-9a-fA-FxX.]+\", text) and any(",
       "mutant": "    if False and re.fullmatch(r\"[0-9a-fA-FxX.]+\", text) and any(",
       "why_ar": "تعطيل تحليل صيغ inet_aton المرنة يقبل 2852039166 (ميتاداتا) و2130706433 (loopback) عند بناء HttpAdapter (شقيق N-01؛ هجوم استباقي قبل دفع 0.10.23)"
+    },
+    {
+      "file": "src/uao/isolation.py",
+      "id": "m283-isatap-0200-form-off",
+      "killer_test": "tests.test_audit_fixes_01024.IsatapBothFormsTests.test_both_iid_forms_judged_by_embedded_endpoint",
+      "original": "    if (int(ip) >> 32) & 0xFFFFFFFF in (0x00005EFE, 0x02005EFE):",
+      "mutant": "    if (int(ip) >> 32) & 0xFFFFFFFF in (0x00005EFE,):",
+      "why_ar": "حذف صيغة ISATAP 0200:5efe (RFC 5214) يقبل loopback وmetadata بغلاف عام (P-01)"
+    },
+    {
+      "file": "src/uao/isolation.py",
+      "id": "m284-non-global-192-0-0-line-deleted",
+      "killer_test": "tests.test_audit_fixes_01024.ExplicitListCompletenessTests.test_lists_exact_and_every_entry_refuses_a_sample",
+      "original": "    \"192.0.0.0/24\",       # IETF protocol assignments\n",
+      "mutant": "",
+      "why_ar": "حذف سطر 192.0.0.0/24 من قائمة الرفض الصريحة يقبل نطاق التعيينات البروتوكولية بلا فشل اختبار (P-03)"
+    },
+    {
+      "file": "src/uao/gateway.py",
+      "id": "m285-gateway-store-public-again",
+      "killer_test": "tests.test_audit_fixes_01024.NoPublicStoreReferenceTests.test_no_sqlite_store_reachable_via_public_attributes",
+      "original": "        self._store = store\n",
+      "mutant": "        self._store = store\n        self.store = store\n",
+      "why_ar": "إعادة مخزن SQLite خاصية علنية على البوابة يعيد s.gateway.store كتابة بلا حدث تدقيق (P-02)"
+    },
+    {
+      "file": "src/uao/isolation.py",
+      "id": "m286-as112-direct-delegation-line-deleted",
+      "killer_test": "tests.test_audit_fixes_01024.ExplicitListCompletenessTests.test_as112_direct_delegation_refused_by_name",
+      "original": "    \"2620:4f:8000::/48\",  # Direct Delegation AS112 (RFC 7534)\n",
+      "mutant": "",
+      "why_ar": "حذف سطر AS112 المباشر 2620:4f:8000::/48 يقبل anycast AS112 خلاف نظيره IPv4 وشقيقه المرفوضين (هجوم استباقي قبل دفع 0.10.24)"
     }
   ],
   "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

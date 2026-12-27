@@ -139,7 +139,7 @@ class ActorBindingRegistry:
     def __init__(self, store: Any | None = None,
                  principals: Any | None = None,
                  identities: IdentityIndex | None = None) -> None:
-        self.store = store
+        self._store = store
         self.principals = principals
         # U2: share the kernel's identity index when handed one (or
         # the principal registry's); otherwise build one over the
@@ -249,8 +249,8 @@ class ActorBindingRegistry:
 
     def _record(self, binding: ActorBinding) -> ActorBinding:
         with self._lock:
-            if self.store is not None:
-                self.store.save_actor_binding(binding.to_record())
+            if self._store is not None:
+                self._store.save_actor_binding(binding.to_record())
             self.bindings[binding.id] = binding
             return binding
 
@@ -371,8 +371,8 @@ class ActorBindingRegistry:
     # -- revocation -------------------------------------------------------
     def _delete(self, binding: ActorBinding) -> None:
         with self._lock:
-            if self.store is not None:
-                self.store.delete_actor_binding(binding.id)
+            if self._store is not None:
+                self._store.delete_actor_binding(binding.id)
             self.bindings.pop(binding.id, None)
 
     def revoke(

@@ -40,7 +40,7 @@ class IdentityIndex:
     """id -> fixed kind, durable (MAC rows) when store-backed."""
 
     def __init__(self, store: Any | None = None) -> None:
-        self.store = store
+        self._store = store
         self._lock = threading.RLock()
         self.records: dict[str, dict[str, Any]] = {}
         if store is not None:
@@ -68,21 +68,21 @@ class IdentityIndex:
         (the index row is never deleted), so a revoked name cannot
         be re-enrolled under a different kind.
         """
-        assert self.store is not None
-        for data, _key in self.store.load_principals():
+        assert self._store is not None
+        for data, _key in self._store.load_principals():
             if str(data.get("status", "active")) == "active":
                 self.observe(
                     str(data["id"]), str(data["kind"]),
                     source="principal")
-        for data in self.store.load_actor_bindings():
+        for data in self._store.load_actor_bindings():
             self.observe(
                 str(data["actor_id"]), str(data["kind"]),
                 source="actor_binding")
 
     def _persist(self, record: dict[str, Any]) -> None:
-        if self.store is not None \
-                and not getattr(self.store, "read_only", False):
-            self.store.save_identity(record)
+        if self._store is not None \
+                and not getattr(self._store, "read_only", False):
+            self._store.save_identity(record)
 
     # -- queries ---------------------------------------------------------
     def get(self, identity_id: str) -> dict[str, Any] | None:

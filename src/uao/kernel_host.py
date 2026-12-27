@@ -401,7 +401,7 @@ class HostedSystem:
     profile: str
     kernel: Kernel
     system: Any = None  # DemoSystem | UniversalSystem | None (bare)
-    store: SQLiteStore | None = None
+    _store: SQLiteStore | None = None
     bootstrap_mode: str = "not_required"
     # T7: set by kernel/server.py (SO_PEERCRED on Linux); None
     # means no socket transport (in-process dev) -- status says so
@@ -436,8 +436,8 @@ class HostedSystem:
     def close(self) -> None:
         if self.system is not None:
             self.system.close()
-        elif self.store is not None:
-            self.store.close()
+        elif self._store is not None:
+            self._store.close()
 
 
 def build_hosted_system(state_path: str | Path | None, *,
@@ -641,7 +641,7 @@ def _actor_bindings(host: HostedSystem) -> Any:
     if bindings is None:
         from .kernel.actor_bindings import ActorBindingRegistry
         bindings = ActorBindingRegistry(
-            getattr(host.kernel, "store", None),
+            getattr(host.kernel, "_store", None),
             principals=host.kernel.principals)
         host.kernel.actor_bindings = bindings
     return bindings
@@ -652,7 +652,7 @@ def _contexts(host: HostedSystem) -> Any:
     if contexts is None:
         from .kernel.contexts import ContextRegistry
         contexts = ContextRegistry(
-            getattr(host.kernel, "store", None),
+            getattr(host.kernel, "_store", None),
             principals=host.kernel.principals)
         host.kernel.contexts = contexts
     return contexts
@@ -791,8 +791,8 @@ def _approval_memory(host: HostedSystem) -> dict[str, dict[str, Any]]:
 
 
 def _approval_records(host: HostedSystem) -> list[dict[str, Any]]:
-    if host.store is not None:
-        return host.store.load_records("plan_approvals")
+    if host._store is not None:
+        return host._store.load_records("plan_approvals")
     # Memory fallback shares the dict with attempt_proves rows
     # (keyed "attempt_proves:<id>"); only approval documents are
     # approvals, never attempt index rows.
@@ -803,15 +803,15 @@ def _approval_records(host: HostedSystem) -> list[dict[str, Any]]:
 
 def _approval_get(host: HostedSystem,
                   approval_id: str) -> dict[str, Any] | None:
-    if host.store is not None:
-        return host.store.load_record("plan_approvals", approval_id)
+    if host._store is not None:
+        return host._store.load_record("plan_approvals", approval_id)
     record = _approval_memory(host).get(approval_id)
     return copy.deepcopy(record) if record is not None else None
 
 
 def _approval_put(host: HostedSystem, record: dict[str, Any]) -> None:
-    if host.store is not None:
-        host.store.save_record("plan_approvals", record)
+    if host._store is not None:
+        host._store.save_record("plan_approvals", record)
         return
     _approval_memory(host)[str(record["id"])] = copy.deepcopy(record)
 
@@ -1068,8 +1068,8 @@ def _enforce_approval_lifetime(
 
 def _revocation_records(
         host: HostedSystem) -> list[dict[str, Any]]:
-    if host.store is not None:
-        return host.store.load_records(
+    if host._store is not None:
+        return host._store.load_records(
             "plan_approval_revocations")
     memory = getattr(
         host.kernel, "_plan_approval_revocations_memory", None)
@@ -1180,8 +1180,8 @@ def _handle_plan_approval_revoke(
         "revoked_at": now,
         "transport_principal": signer_id,
     }
-    if host.store is not None:
-        host.store.save_record(
+    if host._store is not None:
+        host._store.save_record(
             "plan_approval_revocations", revocation_record)
     else:
         memory = getattr(
@@ -1191,8 +1191,8 @@ def _handle_plan_approval_revoke(
             memory = {}
             host.kernel._plan_approval_revocations_memory = memory
         memory[envelope_digest] = revocation_record
-    if host.store is not None:
-        host.store.save_authority_artifact(
+    if host._store is not None:
+        host._store.save_authority_artifact(
             kind="plan_approval_revoke",
             subject_id=approval_id, envelope=envelope)
     host.kernel.audit.append(
@@ -1990,8 +1990,8 @@ def _handle_actor_session_open(
                 else proof_type),
             "transport_principal": signer_id})
     if proof_type in {"human_envelope", "owner_plan_envelope"} \
-            and isinstance(envelope, dict) and host.store is not None:
-        host.store.save_authority_artifact(
+            and isinstance(envelope, dict) and host._store is not None:
+        host._store.save_authority_artifact(
             kind="actor_session", subject_id=session_id,
             envelope=envelope)
     return {
@@ -2157,7 +2157,7 @@ def _check_dispatch_table(host: HostedSystem, message: str,
 
 
 def _kernel_key_location(host: HostedSystem) -> str:
-    store = host.store or getattr(host.kernel, "store", None)
+    store = host._store or getattr(host.kernel, "_store", None)
     if store is None:
         return "in_memory"
     key_file = getattr(store, "kernel_key_file", None)
@@ -2254,10 +2254,10 @@ _ORCHESTRATION_TABLES = {
 
 def _orchestration_list(host: HostedSystem,
                         kind: str) -> list[dict[str, Any]]:
-    if host.store is not None:
+    if host._store is not None:
         # MAC-verified load; tampering fails closed (StorageError
         # naming the MAC) before any record is trusted.
-        return host.store.load_records(_ORCHESTRATION_TABLES[kind])
+        return host._store.load_records(_ORCHESTRATION_TABLES[kind])
     with host._lock:
         return [copy.deepcopy(record) for record in sorted(
             host._orchestration_memory[kind].values(),
@@ -2266,8 +2266,8 @@ def _orchestration_list(host: HostedSystem,
 
 def _orchestration_get(host: HostedSystem, kind: str,
                        record_id: str) -> dict[str, Any] | None:
-    if host.store is not None:
-        return host.store.load_record(
+    if host._store is not None:
+        return host._store.load_record(
             _ORCHESTRATION_TABLES[kind], record_id)
     with host._lock:
         record = host._orchestration_memory[kind].get(record_id)
@@ -2276,8 +2276,8 @@ def _orchestration_get(host: HostedSystem, kind: str,
 
 def _orchestration_put(host: HostedSystem, kind: str,
                        record: dict[str, Any]) -> None:
-    if host.store is not None:
-        host.store.save_record(_ORCHESTRATION_TABLES[kind], record)
+    if host._store is not None:
+        host._store.save_record(_ORCHESTRATION_TABLES[kind], record)
         return
     with host._lock:
         host._orchestration_memory[kind][str(record["id"])] = \
@@ -2287,8 +2287,8 @@ def _orchestration_put(host: HostedSystem, kind: str,
 def _attempt_proves_record(host: HostedSystem,
                            attempt_id: str) -> dict[str, Any] | None:
     """Kernel attempt_proves index row (MAC'd in store)."""
-    if host.store is not None:
-        return host.store.load_record("attempt_proves", attempt_id)
+    if host._store is not None:
+        return host._store.load_record("attempt_proves", attempt_id)
     return _approval_memory(host).get(f"attempt_proves:{attempt_id}")
 
 
@@ -2376,9 +2376,9 @@ def _human_task_exists(host: HostedSystem, human_task_id: str) -> bool:
     tasks = getattr(service, "tasks", None)
     if isinstance(tasks, dict) and human_task_id in tasks:
         return True
-    if host.store is not None:
+    if host._store is not None:
         # MAC-verified record load; a forged row fails closed.
-        return host.store.load_record(
+        return host._store.load_record(
             "human_tasks", human_task_id) is not None
     return False
 
@@ -3185,8 +3185,8 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
             "task_id": task_id, "actor_id": actor_id,
             "status": status,
             "proved_at": utcnow().isoformat()}
-        if host.store is not None:
-            host.store.save_record("attempt_proves", proves_record)
+        if host._store is not None:
+            host._store.save_record("attempt_proves", proves_record)
         else:
             _approval_memory(host)[
                 f"attempt_proves:{attempt.id}"] = proves_record
@@ -3659,8 +3659,8 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
                          "simulated" if simulated_issuer
                          else _issued_via(host)),
                      "transport_principal": principal_id})
-        if envelope is not None and host.store is not None:
-            host.store.save_authority_artifact(
+        if envelope is not None and host._store is not None:
+            host._store.save_authority_artifact(
                 kind="grant_issue_root", subject_id=grant.id,
                 envelope=envelope)
         if wildcard:
@@ -3862,11 +3862,11 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
         table = str(payload.get("table", ""))
         if table not in _RECORD_TABLES:
             raise ValidationError(f"record table not exposed: {table}")
-        if host.store is None:
+        if host._store is None:
             return {"records": []} if message == "records_load" else {"saved": False}
         if message == "records_load":
-            return {"records": host.store.load_records(table)}
-        host.store.save_record(table, dict(payload["record"]))
+            return {"records": host._store.load_records(table)}
+        host._store.save_record(table, dict(payload["record"]))
         return {"saved": True}
     if message == "demo_info":
         system = host.system
@@ -3890,7 +3890,7 @@ def dispatch(host: HostedSystem, principal_id: str, message: str,
             "shells": [system.read_shell.name, system.write_shell.name],
             "demo_notes": len(system.store.notes),
             "persistent_state": (
-                host.store.summary() if host.store is not None else None),
+                host._store.summary() if host._store is not None else None),
         }
     if message == "universal_info":
         system = host.system
@@ -4151,7 +4151,7 @@ class InProcessKernelClient:
                     ) -> "InProcessKernelClient":
         host = HostedSystem(
             profile, system.kernel, system,
-            getattr(system, "store", None) or getattr(system, "state_store", None),
+            getattr(system, "_store", None) or getattr(system, "_state_store", None),
             getattr(system, "bootstrap_mode", "not_required"))
         return cls(host, principal_id=(
             "runtime:service" if profile == "universal-service"
@@ -4160,7 +4160,7 @@ class InProcessKernelClient:
     @classmethod
     def from_kernel(cls, kernel: Kernel, *, registry: Any = None,
                     catalog: Any = None) -> "InProcessKernelClient":
-        host = HostedSystem("bare", kernel, None, kernel.store)
+        host = HostedSystem("bare", kernel, None, kernel._store)
         if catalog is not None:
             host.system = type("S", (), {"catalog": catalog})()
         return cls(host)

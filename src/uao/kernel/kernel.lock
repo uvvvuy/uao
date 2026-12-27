@@ -1,22 +1,22 @@
 {
-  "abi": "29",
+  "abi": "30",
   "files": {
     "src/uao/canonical.py": "aae823af398524069dc6c52a71140f18193265d5b6f7c14ed0cdad9003fe0f73",
     "src/uao/errors.py": "7f092307ec87b86c41b2b2e8ba71316beeea90587720e63110d4598807c2978b",
-    "src/uao/gateway.py": "84d3ea986431f51cfc231207d1810e1cf37a6c5a09b91d25fdb8efe509f9bcb2",
+    "src/uao/gateway.py": "c53bf43abe89280132e3b31464dc35a2ca6f9ece54489282d9a686ea4f6d4efc",
     "src/uao/kernel/__init__.py": "fe15037ab142396757e722bb3a73d5eb534278674ba20afd9962573b27aaeb72",
-    "src/uao/kernel/actor_bindings.py": "4aa4eac4996726ca0d11d51f77740ee6655b55a84bfac31c3fbcefdeea2f32f6",
+    "src/uao/kernel/actor_bindings.py": "6efb004211e259a1435ad63b77384d78063a9c75799b4acb7d433afe4c135ac3",
     "src/uao/kernel/authority_table.py": "439d8c80e79d2c1a86f3c772766c7d6abf20f2b085ab8a42e5c953e68510b991",
-    "src/uao/kernel/bootstrap.py": "f91c50635ef9e947430893be0cac4cad0e62b5d3945d048ad8c2a049cf6a42e2",
+    "src/uao/kernel/bootstrap.py": "6dd442fe7f30f92d91d91da94571c2c985d9933dcb7492776c060bff6b09a103",
     "src/uao/kernel/client.py": "c05d637ad5586ce54ed03d195638c910c51ae788d8e98883e40a06124afb63de",
-    "src/uao/kernel/contexts.py": "3f91d44a3c0a70ac0a3fbea23fce4770df46ca3ce09316a8d72dacade5c00161",
-    "src/uao/kernel/core.py": "0bb8ecb3c4476d078c696317f608ac386536e5c22869c0c5bea9e06a080328db",
+    "src/uao/kernel/contexts.py": "2bf984b846d9619e3638297007cadd5f99bad7fa14317e44b7284e5a55ad2962",
+    "src/uao/kernel/core.py": "0269988a73ae5a9258182f1ebdaf2b623b1c39c5a478c8b02e2bc9ec06ec665b",
     "src/uao/kernel/ed25519_verify.py": "2391615ce55741a34da3230fbf98425e7be066b31ecaa2b649058366b1b856a4",
-    "src/uao/kernel/identities.py": "f7707724d0148126a1768d1ac340771d358af94d7fd96924393e3286cb6dfda4",
-    "src/uao/kernel/principals.py": "1b05441f931e96b9ead2aa24be47a85fff1a30a90f592780f6b3a77f511d8c2f",
-    "src/uao/kernel/server.py": "922f94328ea3ce01ed5c1d199d12139d7805e5810168176dacd39d69bbdb9ac4",
+    "src/uao/kernel/identities.py": "7d2032e47e1bf3cfeaa79642e1d4bf44537d693b294908e8ae937f6703b445cf",
+    "src/uao/kernel/principals.py": "aec4a7c43b761e7b619714f99bf1ae14f15646b9a2bc1e641c7121f28690ffe4",
+    "src/uao/kernel/server.py": "2f160680bcbe76bad018ada6b188deb481010d4b21ac9eefda2108be75c8b99e",
     "src/uao/models.py": "358286e3774661daff84f147a9f68821b23cd4d06d46b47c7cb94f91b239c77e",
-    "src/uao/registry.py": "4e5d55dbf8d4db78faabf2cb00f4643c81f4718d6244079d47bfc60ad7e028bc",
-    "src/uao/security.py": "0ce5a2055d386fb764594ba342bbc2781dd4bbec94d6fca223ed68eeab05025a"
+    "src/uao/registry.py": "54296e26a890f5825e8d4aab23f738c162c07f97cd7b7d65b09784ccd386c7e9",
+    "src/uao/security.py": "da1384508dcbcf16cb44e12a5b3ed8a42fc5bc976a498307949be89d64d265d3"
   }
 }

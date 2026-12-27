@@ -115,7 +115,7 @@ def check_peercred(record: Any, peer_uid: int | None) -> None:
 
 def assert_kernel_key_outside_state_dir(host: Any) -> None:
     """T7/A13: non-simulated kernel key outside the state directory."""
-    store = host.store or getattr(host.kernel, "store", None)
+    store = host._store or getattr(host.kernel, "_store", None)
     if store is None:
         return
     key_file = getattr(store, "kernel_key_file", None)
@@ -147,7 +147,7 @@ def assert_wrapper_key_outside_state_dir(
         return
     if not str(principal_id).startswith(("runtime:", "cli:")):
         return
-    store = host.store or getattr(host.kernel, "store", None)
+    store = host._store or getattr(host.kernel, "_store", None)
     if store is None:
         return
     state_dir = Path(store.path).expanduser().resolve().parent
@@ -503,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
                     >= host.kernel.principals.quorum_k),
                 "key_fingerprint": key_fingerprint(key_bytes)[:24],
                 "kernel_key_fingerprint":
-                    host.store.kernel_key_fingerprint if host.store else None,
+                    host._store.kernel_key_fingerprint if host._store else None,
                 "kernel_mode": "process",
             }), flush=True)
         finally:

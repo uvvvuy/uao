@@ -431,7 +431,7 @@ class HumanTaskService:
     """
 
     def __init__(self, store: Any | None = None, *, escalators: frozenset[str] = frozenset()) -> None:
-        self.store = store
+        self._store = store
         self.escalators = frozenset(escalators)
         self._lock = threading.RLock()
         self.tasks: dict[str, HumanTask] = {}
@@ -441,8 +441,8 @@ class HumanTaskService:
                 self.tasks[task.id] = task
 
     def _save(self, task: HumanTask) -> None:
-        if self.store is not None:
-            self.store.save_record("human_tasks", task.to_record())
+        if self._store is not None:
+            self._store.save_record("human_tasks", task.to_record())
 
     def _transition(self, task: HumanTask, status: str, actor: str, note: str = "") -> HumanTask:
         task.status = status
@@ -701,7 +701,7 @@ class AdapterCatalog(CatalogView):
     ) -> None:
         super().__init__(registry)
         self.gateway = gateway
-        self.store = store
+        self._store = store
         self.bootstrap_components = bootstrap_components
         self.simulated = simulated
         self.adapters: dict[str, Adapter] = {}
@@ -772,8 +772,8 @@ class AdapterCatalog(CatalogView):
                         )
                 elif component.state is LifecycleState.ENABLED:
                     component.operations = (*component.operations, operation)
-                    if self.registry.store is not None:
-                        self.registry.store.save_component(component)
+                    if self.registry._store is not None:
+                        self.registry._store.save_component(component)
                 else:
                     raise ValidationError(
                         "cannot add an operation to a non-enabled component"
@@ -811,6 +811,6 @@ class AdapterCatalog(CatalogView):
                        latency_ms: float, error: str = "") -> CapabilityHealth:
         entry = super().record_outcome(
             operation_key, success=success, latency_ms=latency_ms, error=error)
-        if self.store is not None:
-            self.store.save_record("capability_health", entry.to_record())
+        if self._store is not None:
+            self._store.save_record("capability_health", entry.to_record())
         return entry

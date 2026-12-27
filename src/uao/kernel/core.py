@@ -31,7 +31,7 @@ from .principals import PrincipalRecord, PrincipalRegistry
 class Kernel:
     def __init__(self, store: Any | None = None, *,
                  simulated: bool = False) -> None:
-        self.store = store
+        self._store = store
         # simulated=True is the honest label for demo/reference systems
         # whose approver is code, not a registered human.  Envelope
         # approvals are verified against enrolled principals either way.
@@ -88,8 +88,8 @@ class Kernel:
                          envelope: Any) -> None:
         """Q2: keep the signed envelope behind an authority act
         so external verification can demand its backing."""
-        if self.store is not None and isinstance(envelope, dict):
-            self.store.save_authority_artifact(
+        if self._store is not None and isinstance(envelope, dict):
+            self._store.save_authority_artifact(
                 kind=kind, subject_id=subject_id, envelope=envelope)
 
     # -- enrollment (administrative, signed; Q2) -----------------------
@@ -109,11 +109,11 @@ class Kernel:
             single_operator=single_operator, quorum_k=quorum_k,
             founding_admins=founding_admins, os_uid=os_uid,
             os_uid_source=os_uid_source)
-        if trust == "enrolled" and self.store is not None:
+        if trust == "enrolled" and self._store is not None:
             # H-01 ratchet: founding a real human pins the state
             # non-simulated forever; simulated profiles refuse it
             # from here on.
-            self.store.pin_state_classification("non_simulated")
+            self._store.pin_state_classification("non_simulated")
         self.audit.append(
             "principal.enrolled_first_admin", actor=principal_id,
             subject=principal_id,
@@ -190,12 +190,12 @@ class Kernel:
     def superseded_artifact_digests(
             self, principal_id: str) -> list[str]:
         """P4: HMAC artifacts a rotation of this human covers."""
-        if self.store is None:
+        if self._store is None:
             return []
         from ..canonical import digest as _digest
         return sorted(
             _digest(artifact.get("envelope") or {})
-            for artifact in self.store.load_authority_artifacts()
+            for artifact in self._store.load_authority_artifacts()
             if (artifact.get("envelope") or {}).get("signer_id")
             == principal_id
             and (artifact.get("envelope") or {}).get("algorithm")
@@ -477,5 +477,5 @@ class Kernel:
         self.gateway.register_handler(operation_key, handler)
 
     def close(self) -> None:
-        if self.store is not None:
-            self.store.close()
+        if self._store is not None:
+            self._store.close()

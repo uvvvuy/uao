@@ -234,6 +234,7 @@ _GLOBAL_UNICAST_V6 = ipaddress.ip_network("2000::/3")
 _SPECIAL_V6_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
     "2001::/23",          # protocol assignments (ORCHID, AMT, AS112...)
     "2001:db8::/32",      # documentation
+    "2620:4f:8000::/48",  # Direct Delegation AS112 (RFC 7534)
     "3fff::/20",          # documentation
     "5f00::/16",          # SRv6 SIDs
     # Outside 2000::/3, so already refused; listed so the
@@ -268,9 +269,13 @@ def _embedded_ipv4s(ip: Any) -> list[Any]:
     if int(ip) >> 32 == 0 and int(ip) > 1:
         # ::a.b.c.d IPv4-compatible (excluding :: and ::1).
         out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    if (int(ip) >> 32) & 0xFFFFFFFF == 0x00005EFE:
-        # ISATAP interface identifier ::0:5efe:a.b.c.d embeds the
-        # IPv4 endpoint in the low 32 bits under any prefix.
+    if (int(ip) >> 32) & 0xFFFFFFFF in (0x00005EFE, 0x02005EFE):
+        # ISATAP interface identifiers ::0:5efe:a.b.c.d and
+        # ::200:5efe:a.b.c.d (RFC 5214 section 6.1: the second
+        # form marks a globally unique IPv4) embed the IPv4
+        # endpoint in the low 32 bits under any prefix.  Judging
+        # only the first form accepted loopback/metadata in the
+        # second (audit P-01 on 0.10.23).
         out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return out
 

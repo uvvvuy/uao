@@ -54,7 +54,7 @@ class UniversalSystem:
     owner: Identity
     approver: Identity
     actor: Identity
-    store: SQLiteStore | None = None
+    _store: SQLiteStore | None = None
     kernel: Kernel | None = None
     http_server: ThreadingHTTPServer | None = None
     shared: dict[str, Any] | None = None
@@ -69,9 +69,9 @@ class UniversalSystem:
             self.http_server.shutdown()
             self.http_server.server_close()
             self.http_server = None
-        if self.store is not None:
-            self.store.close()
-            self.store = None
+        if self._store is not None:
+            self._store.close()
+            self._store = None
         if self._temp_data_db is not None:
             for suffix in ("", "-wal", "-shm", "-journal"):
                 Path(str(self._temp_data_db) + suffix).unlink(
@@ -398,7 +398,7 @@ def build_universal_system(
         owner=owner,
         approver=approver,
         actor=actor,
-        store=store,
+        _store=store,
         kernel=kernel,
         http_server=server,
         shared=shared,

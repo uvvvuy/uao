@@ -164,7 +164,7 @@ class DelegationAuthority:
     """
 
     def __init__(self, store: Any | None = None) -> None:
-        self.store = store
+        self._store = store
         self._lock = threading.RLock()
         self.grants: dict[str, DelegationGrant] = {}
         self._states: dict[str, GrantState] = {}
@@ -224,10 +224,10 @@ class DelegationAuthority:
         return state
 
     def _persist_new(self, grant: DelegationGrant, state: GrantState) -> None:
-        if self.store is None:
+        if self._store is None:
             return
         try:
-            self.store.save_grant(grant, state)
+            self._store.save_grant(grant, state)
         except BaseException:
             with self._lock:
                 self.grants.pop(grant.id, None)
@@ -242,8 +242,8 @@ class DelegationAuthority:
                 state = self._states[grant.id]
                 state.calls_used += 1
                 state.budget_used += budget_cost
-                if self.store is not None:
-                    self.store.save_grant_state(grant.id, state)
+                if self._store is not None:
+                    self._store.save_grant_state(grant.id, state)
 
     def snapshot_states(
             self, chain: list[DelegationGrant]) -> list[tuple[str, GrantState]]:
@@ -430,10 +430,10 @@ class DelegationAuthority:
             states = [(gid, GrantState(
                 self._states[gid].status, self._states[gid].calls_used,
                 self._states[gid].budget_used)) for gid in affected]
-        if self.store is not None:
+        if self._store is not None:
             try:
                 for gid, state in states:
-                    self.store.save_grant_state(gid, state)
+                    self._store.save_grant_state(gid, state)
             except Exception:
                 with self._lock:
                     for gid, status in previous:
@@ -630,7 +630,7 @@ class ApprovalStore:
     def __init__(self, store: Any | None = None, *, simulated: bool = False,
                  principals: Any | None = None) -> None:
         self.simulated = simulated
-        self.store = store
+        self._store = store
         self.principals = principals
         self._lock = threading.RLock()
         self.approvals: dict[str, Approval] = {}
@@ -659,8 +659,8 @@ class ApprovalStore:
             required_approvals=required_approvals,
             approval_independence=self._independence(),
         )
-        if self.store is not None:
-            self.store.save_approval(approval)
+        if self._store is not None:
+            self._store.save_approval(approval)
         self.approvals[approval.id] = approval
         return approval
 
@@ -720,9 +720,9 @@ class ApprovalStore:
                 approval.status = "approved"
         # Persist outside the lock (lock-ordering vs the gateway's
         # store transaction, which consumes approvals).
-        if self.store is not None:
+        if self._store is not None:
             try:
-                self.store.save_approval(approval)
+                self._store.save_approval(approval)
             except Exception:
                 with self._lock:
                     (approval.approver, approval.approvers,
@@ -733,7 +733,7 @@ class ApprovalStore:
                 # Q2: the write-request approval envelope is the
                 # artifact external verification names (Ed25519
                 # backed, or hmac-backed -- never silently ok).
-                self.store.save_authority_artifact(
+                self._store.save_authority_artifact(
                     kind="approval", subject_id=approval.id,
                     envelope=envelope)
         return approval
@@ -806,14 +806,14 @@ class ApprovalStore:
             self._verify_envelope(approval, envelope)
             snapshot = approval.status
             approval.status = "rejected"
-        if self.store is not None:
+        if self._store is not None:
             try:
-                self.store.save_approval(approval)
+                self._store.save_approval(approval)
             except Exception:
                 with self._lock:
                     approval.status = snapshot
                 raise
-            self.store.save_authority_artifact(
+            self._store.save_authority_artifact(
                 kind="approval_rejection", subject_id=approval.id,
                 envelope=envelope)
         return approval
@@ -856,9 +856,9 @@ class ApprovalStore:
             snapshot = (approval.status, approval.consumed_at)
             approval.status = "consumed"
             approval.consumed_at = utcnow()
-        if self.store is not None:
+        if self._store is not None:
             try:
-                self.store.consume_approval_row(approval)
+                self._store.consume_approval_row(approval)
             except Exception:
                 with self._lock:
                     approval.status, approval.consumed_at = snapshot
@@ -892,7 +892,7 @@ class AuditLog:
     """
 
     def __init__(self, store: Any | None = None) -> None:
-        self.store = store
+        self._store = store
         self._lock = threading.RLock()
         self.events: list[AuditEvent] = []
         if store is not None:
@@ -908,8 +908,8 @@ class AuditLog:
         # audit lock first here deadlocked against that path under
         # parallel orchestration.  Joining (or opening) the store
         # transaction first keeps one global order.
-        if self.store is not None:
-            with self.store.transaction():
+        if self._store is not None:
+            with self._store.transaction():
                 with self._lock:
                     return self._append_locked(
                         event_type, actor=actor, subject=subject, payload=payload)
@@ -946,8 +946,8 @@ class AuditLog:
             event_digest=event_digest,
             occurred_at=occurred_at,
         )
-        if self.store is not None:
-            self.store.append_audit_event(event)
+        if self._store is not None:
+            self._store.append_audit_event(event)
         self.events.append(event)
         return event
 

@@ -1230,7 +1230,7 @@ class InboxPipeline:
             event["second_envelope_json"] = canonical_json(
                 signed_actors[1].envelope
             )
-        store = getattr(self.registry, "store", None)
+        store = getattr(self.registry, "_store", None)
         if store is not None:
             # The transition already persisted once; persist again so
             # the envelope record is durable, not memory-only.

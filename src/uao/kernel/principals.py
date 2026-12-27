@@ -169,7 +169,7 @@ class PrincipalRegistry:
     def __init__(self, keyring: IdentityKeyring | None = None,
                  store: Any | None = None,
                  identities: IdentityIndex | None = None) -> None:
-        self.store = store
+        self._store = store
         # U2: one identity namespace.  The kernel hands the same
         # index to this registry and to the actor bindings; a
         # standalone registry builds its own over the same store
@@ -261,17 +261,17 @@ class PrincipalRegistry:
 
     # -- enrollment ----------------------------------------------------
     def _persist(self, record: PrincipalRecord) -> None:
-        if self.store is not None:
+        if self._store is not None:
             # Wrapped persistence without raw key bytes leaving the
             # keyring (T6/A8: no public key export).  Ed25519
             # humans persist an empty wrapped value: only the
             # public key exists in the store (E17).
             if record.key_alg == "ed25519-sshsig":
-                self.store.save_principal(
+                self._store.save_principal(
                     self._record_dict(record), b"")
                 return
             self.keyring._persist_principal(
-                self.store,
+                self._store,
                 self._record_dict(record))
 
     @staticmethod
@@ -445,8 +445,8 @@ class PrincipalRegistry:
                              declared_by: str) -> None:
         self.deployment_mode = mode
         self.quorum_k = quorum_k
-        if self.store is not None:
-            self.store.save_kernel_config({
+        if self._store is not None:
+            self._store.save_kernel_config({
                 "id": "deployment", "mode": mode,
                 "quorum_k": quorum_k, "declared_by": declared_by})
 
@@ -912,8 +912,8 @@ class PrincipalRegistry:
                         and record.trust != "simulated_legacy"):
                     legacy = PrincipalRecord(
                         **{**record.__dict__, "trust": "simulated_legacy"})
-                    if self.store is not None and not getattr(
-                            self.store, "read_only", False):
+                    if self._store is not None and not getattr(
+                            self._store, "read_only", False):
                         self._persist(legacy)
                     self.records[record.id] = legacy
                     marked.append(record.id)
@@ -1106,9 +1106,9 @@ class PrincipalRegistry:
                 if nonce_id in self.keyring._seen_nonces:
                     raise IdentityError(
                         "signed envelope replay detected")
-                if self.store is not None:
+                if self._store is not None:
                     try:
-                        self.store.insert_record("signed_nonces", {
+                        self._store.insert_record("signed_nonces", {
                             "id": nonce_id,
                             "signer_id": record.id,
                             "purpose": purpose,

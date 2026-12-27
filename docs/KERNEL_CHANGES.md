@@ -756,3 +756,17 @@ the fix, in 0.10.1.
   refusal/detection, not a boundary against same-process
   code.  No message shape changes; the bump is the lock's
   rule for any frozen-file change.
+
+## ABI 30 (2026-12-27, local; audit round 3 on 0.10.23, release 0.10.24)
+
+- Locked files changed: `gateway.py`, `registry.py`,
+  `security.py`, `kernel/core.py`, `kernel/principals.py`,
+  `kernel/actor_bindings.py`, `kernel/bootstrap.py`,
+  `kernel/contexts.py`, `kernel/identities.py`,
+  `kernel/server.py` -- the SQLiteStore reference each
+  component holds is now private (`_store`) everywhere, so no
+  public attribute path from a system object reaches the raw
+  writable store (P-02: `s.gateway.store.save_demo_note(...)`
+  wrote with no audit event after `s.store`/`s.state_store`
+  were closed one at a time).  No message shape changes; the
+  bump is the lock's rule for any frozen-file change.

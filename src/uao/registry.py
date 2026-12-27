@@ -21,7 +21,7 @@ from .models import (
 
 class CapabilityRegistry:
     def __init__(self, store: Any | None = None) -> None:
-        self.store = store
+        self._store = store
         self._lock = threading.RLock()
         self.providers: dict[str, Provider] = {}
         self.components: dict[tuple[str, str], Component] = {}
@@ -47,12 +47,12 @@ class CapabilityRegistry:
         with self._lock:
             if provider.id in self.providers:
                 raise RegistryError(f"provider already registered: {provider.id}")
-            if self.store is not None:
-                insert = getattr(self.store, "insert_provider", None)
+            if self._store is not None:
+                insert = getattr(self._store, "insert_provider", None)
                 if insert is not None:
                     insert(provider)
                 else:
-                    self.store.save_provider(provider)
+                    self._store.save_provider(provider)
             self.providers[provider.id] = provider
             return provider
 
@@ -62,14 +62,14 @@ class CapabilityRegistry:
                 raise RegistryError(
                     f"component already registered: {component.id}@{component.version}"
                 )
-            if self.store is not None:
+            if self._store is not None:
                 # Insert-only: a second writer/process must not silently
                 # overwrite an existing component version.
-                insert = getattr(self.store, "insert_component", None)
+                insert = getattr(self._store, "insert_component", None)
                 if insert is not None:
                     insert(component)
                 else:
-                    self.store.save_component(component)
+                    self._store.save_component(component)
             self.components[component.registry_key] = component
             return component
 
@@ -107,9 +107,9 @@ class CapabilityRegistry:
             previous_history = list(component.history)
             previous_events = list(component.lifecycle_events)
             component.transition(target, actor=actor, reason=reason)
-            if self.store is not None:
+            if self._store is not None:
                 try:
-                    self.store.save_component(component)
+                    self._store.save_component(component)
                 except Exception:
                     component.state = previous_state
                     component.history = previous_history
@@ -123,9 +123,9 @@ class CapabilityRegistry:
                 raise RegistryError(f"deployment already registered: {deployment.id}")
             if (deployment.component_id, deployment.component_version) not in self.components:
                 raise RegistryError("deployment references an unregistered component version")
-            if self.store is not None:
-                insert = getattr(self.store, "insert_deployment", None)
-                insert(deployment) if insert else self.store.save_deployment(deployment)
+            if self._store is not None:
+                insert = getattr(self._store, "insert_deployment", None)
+                insert(deployment) if insert else self._store.save_deployment(deployment)
             self.deployments[deployment.id] = deployment
             return deployment
 
@@ -135,9 +135,9 @@ class CapabilityRegistry:
                 raise RegistryError(f"endpoint already registered: {endpoint.id}")
             if endpoint.deployment_id not in self.deployments:
                 raise RegistryError("endpoint references an unknown deployment")
-            if self.store is not None:
-                insert = getattr(self.store, "insert_endpoint", None)
-                insert(endpoint) if insert else self.store.save_endpoint(endpoint)
+            if self._store is not None:
+                insert = getattr(self._store, "insert_endpoint", None)
+                insert(endpoint) if insert else self._store.save_endpoint(endpoint)
             self.endpoints[endpoint.id] = endpoint
             return endpoint
 
@@ -148,9 +148,9 @@ class CapabilityRegistry:
             component = self.get(claim.component_id, claim.component_version)
             if component is None or component.operation(claim.operation_id) is None:
                 raise RegistryError("capability claim references an unknown operation")
-            if self.store is not None:
-                insert = getattr(self.store, "insert_claim", None)
-                insert(claim) if insert else self.store.save_claim(claim)
+            if self._store is not None:
+                insert = getattr(self._store, "insert_claim", None)
+                insert(claim) if insert else self._store.save_claim(claim)
             self.claims[claim.id] = claim
             return claim
 
@@ -158,9 +158,9 @@ class CapabilityRegistry:
         with self._lock:
             if credential.id in self.credential_refs:
                 raise RegistryError(f"credential ref already registered: {credential.id}")
-            if self.store is not None:
-                insert = getattr(self.store, "insert_credential_ref", None)
-                insert(credential) if insert else self.store.save_credential_ref(credential)
+            if self._store is not None:
+                insert = getattr(self._store, "insert_credential_ref", None)
+                insert(credential) if insert else self._store.save_credential_ref(credential)
             self.credential_refs[credential.id] = credential
             return credential
 

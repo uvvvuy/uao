@@ -180,17 +180,17 @@ class ToolGateway:
     ) -> None:
         self.registry = registry
         self.policy = policy or PolicyEngine()
-        self.store = store
+        self._store = store
         if store is not None:
-            if getattr(registry, "store", None) is not store:
+            if getattr(registry, "_store", None) is not store:
                 raise ValidationError("registry must use the same durable store as the gateway")
-            if approvals is not None and getattr(approvals, "store", None) is not store:
+            if approvals is not None and getattr(approvals, "_store", None) is not store:
                 raise ValidationError("approval store must use the same durable store as the gateway")
-            if audit is not None and getattr(audit, "store", None) is not store:
+            if audit is not None and getattr(audit, "_store", None) is not store:
                 raise ValidationError("audit log must use the same durable store as the gateway")
-            if authority is not None and getattr(authority, "store", None) is not store:
+            if authority is not None and getattr(authority, "_store", None) is not store:
                 raise ValidationError("delegation authority must use the same durable store as the gateway")
-            if principals is not None and getattr(principals, "store", None) is not store:
+            if principals is not None and getattr(principals, "_store", None) is not store:
                 raise ValidationError("principal registry must use the same durable store as the gateway")
         # One trust root (Q2): the gateway consults only its own
         # authority/principal registry -- the kernel's, when built by
@@ -253,8 +253,8 @@ class ToolGateway:
             self._recover_interrupted_attempts()
 
     def close(self) -> None:
-        if self.store is not None:
-            self.store.close()
+        if self._store is not None:
+            self._store.close()
 
     @staticmethod
     def scoped_idempotency_key(actor_id: str, operation_key: str, idempotency_key: str) -> str:
@@ -274,7 +274,7 @@ class ToolGateway:
         may or may not have happened; only reconciliation with evidence
         can resolve it.
         """
-        assert self.store is not None
+        assert self._store is not None
         interrupted = [
             attempt
             for attempt in self.attempts.values()
@@ -282,7 +282,7 @@ class ToolGateway:
         ]
         if not interrupted:
             return
-        with self.store.transaction():
+        with self._store.transaction():
             for attempt in interrupted:
                 attempt.status = "unknown_outcome"
                 attempt.error = attempt.error or "process interrupted before outcome was recorded"
@@ -290,7 +290,7 @@ class ToolGateway:
                 scoped_key = next(
                     key for key, value in self._idempotency.items() if value == attempt.id
                 )
-                self.store.save_attempt(attempt, scoped_key)
+                self._store.save_attempt(attempt, scoped_key)
                 if not any(
                     case.attempt_id == attempt.id and case.status == "open"
                     for case in self.reconciliation_cases.values()
@@ -298,7 +298,7 @@ class ToolGateway:
                     case = ReconciliationCase(
                         id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
                     )
-                    self.store.save_case(case)
+                    self._store.save_case(case)
                     self.reconciliation_cases[case.id] = case
                 else:
                     case = next(
@@ -1051,7 +1051,7 @@ class ToolGateway:
         grant_state_before = self.authority.snapshot_states(chain)
         audit_len_before = len(self.audit.events)
         try:
-            with self.store.transaction() if self.store is not None else nullcontext():
+            with self._store.transaction() if self._store is not None else nullcontext():
                 if decision.effect == "require_approval":
                     assert approval_id is not None
                     operation = component.operation(operation_id) if component else None
@@ -1062,8 +1062,8 @@ class ToolGateway:
                             and operation.dual_approval_required else None
                         ),
                     )
-                if self.store is not None:
-                    self.store.insert_attempt(attempt, scoped_key)
+                if self._store is not None:
+                    self._store.insert_attempt(attempt, scoped_key)
                 self.attempts[attempt.id] = attempt
                 self._active_attempts.add(attempt.id)
                 self._idempotency[scoped_key] = attempt.id
@@ -1330,11 +1330,11 @@ class ToolGateway:
             attempt.error = error
         attempt.updated_at = utcnow()
         try:
-            with self.store.transaction() if self.store is not None else nullcontext():
-                if self.store is not None:
-                    self.store.save_attempt(attempt, scoped_key)
+            with self._store.transaction() if self._store is not None else nullcontext():
+                if self._store is not None:
+                    self._store.save_attempt(attempt, scoped_key)
                     if case is not None:
-                        self.store.save_case(case)
+                        self._store.save_case(case)
                 if case is not None:
                     self.reconciliation_cases[case.id] = case
                 self.audit.append(
@@ -1465,17 +1465,17 @@ class ToolGateway:
         attempt.updated_at = utcnow()
         result_digest = digest(attempt.result) if attempt.result is not None else None
         try:
-            with self.store.transaction() if self.store is not None else nullcontext():
-                if self.store is not None:
+            with self._store.transaction() if self._store is not None else nullcontext():
+                if self._store is not None:
                     scoped_key = next(
                         key for key, value in self._idempotency.items() if value == attempt.id
                     )
-                    self.store.save_attempt(attempt, scoped_key)
-                    self.store.save_case(case)
+                    self._store.save_attempt(attempt, scoped_key)
+                    self._store.save_case(case)
                     if evidence.kind == "human_attestation" \
                             and evidence.envelope is not None:
                         # Q2: reconciliation attestation artifact.
-                        self.store.save_authority_artifact(
+                        self._store.save_authority_artifact(
                             kind="reconciliation",
                             subject_id=case.id,
                             envelope=evidence.envelope)

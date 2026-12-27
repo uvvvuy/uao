@@ -88,7 +88,7 @@ class ContextRegistry:
 
     def __init__(self, store: Any | None = None,
                  principals: Any | None = None) -> None:
-        self.store = store
+        self._store = store
         self.principals = principals
         self._lock = threading.RLock()
         self.contexts: dict[str, RegisteredContext] = {}
@@ -119,8 +119,8 @@ class ContextRegistry:
                     f"context pack {registered.id!r} is already "
                     "registered with different terms; context packs "
                     "are immutable -- register a new context_id")
-            if self.store is not None:
-                self.store.save_context_pack(registered.to_record())
+            if self._store is not None:
+                self._store.save_context_pack(registered.to_record())
             self.contexts[registered.id] = registered
             return registered
 

@@ -705,7 +705,7 @@ class IdentityKeyring:
     """
 
     def __init__(self, store: Any | None = None) -> None:
-        self.store = store
+        self._store = store
         self._lock = threading.RLock()
         self.keys: dict[str, IdentityKey] = {}
         self._seen_nonces: set[str] = set()
@@ -919,7 +919,7 @@ class IdentityKeyring:
             with self._lock:
                 if nonce_id in self._seen_nonces:
                     raise IdentityError("signed envelope replay detected")
-                if self.store is not None:
+                if self._store is not None:
                     record = {
                         "id": nonce_id,
                         "signer_id": signer_id,
@@ -927,12 +927,12 @@ class IdentityKeyring:
                         "expires_at": envelope["expires_at"],
                         "consumed_at": utcnow().isoformat(),
                     }
-                    insert = getattr(self.store, "insert_record", None)
+                    insert = getattr(self._store, "insert_record", None)
                     try:
                         if insert is not None:
                             insert("signed_nonces", record)
                         else:
-                            self.store.save_record("signed_nonces", record)
+                            self._store.save_record("signed_nonces", record)
                     except Exception as exc:
                         # Only a duplicate nonce row is a replay.
                         # Any other insert failure (planted
