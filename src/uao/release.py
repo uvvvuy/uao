@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -490,6 +491,18 @@ def run_release_check(
         "kind": "uao_release_check",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "version": __version__,
+        # N-01 (0.10.22): a green verdict is only reproducible
+        # with the interpreter that produced it -- CPython
+        # patch releases changed ipaddress classification and
+        # turned this check red elsewhere.  Recorded inside
+        # the self-digest, so it cannot be edited silently.
+        "runtime": {
+            "python_implementation": platform.python_implementation(),
+            "python_version": platform.python_version(),
+            "python_version_info": list(sys.version_info[:3]),
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+        },
         "ok": ok,
         "passed": ok,
         "verdict": "pass" if ok else "fail",
@@ -804,6 +817,15 @@ def format_release_ar(report: dict[str, Any]) -> str:
     lines.append(
         "- authority_fields_unattacked: "
         + str(report.get("authority_fields_unattacked")))
+    runtime = report.get("runtime") or {}
+    if runtime.get("python_version"):
+        lines.append(
+            "- runtime: "
+            + str(runtime.get("python_implementation", "Python"))
+            + " " + str(runtime["python_version"])
+            + " على " + str(runtime.get("platform", ""))
+            + " (المفسّر والمنصة اللذان أنتجا هذا الحكم؛ "
+              "الأخضر يُعاد إنتاجه عليهما)")
     if report.get("digest"):
         lines.append(
             "- release_digest: " + str(report["digest"])

@@ -37,7 +37,7 @@ from typing import Any, Callable
 from .canonical import redact, scrub_text
 from .errors import AdapterError, ValidationError
 from .gateway import ToolGateway, current_gateway_actor
-from .isolation import FilePolicy, NetworkPolicy, ResourceLimits, SafeHttpClient, SubprocessPolicy, _canonical_origin, _checked_path, run_restricted_subprocess
+from .isolation import FilePolicy, NetworkPolicy, ResourceLimits, SafeHttpClient, SubprocessPolicy, _canonical_origin, _checked_path, _host_is_private, run_restricted_subprocess
 from .models import Component, ComponentKind, LifecycleState, Operation, SideEffect, utcnow
 from .catalog import (
     ALL_KINDS, AdapterSpec, CapabilityHealth, CatalogView,
@@ -221,17 +221,6 @@ class SubprocessAdapter(Adapter):
             secret_env=secret_env,
             cwd=self.cwd,
         )
-
-
-def _host_is_private(host: str) -> bool:
-    host=host.rstrip(".").lower()
-    if host in {"localhost"} or host.endswith(".localhost") or host.endswith(".local"):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return not ip.is_global
 
 
 class HttpAdapter(Adapter):

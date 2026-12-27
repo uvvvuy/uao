@@ -35,6 +35,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .canonical import canonical_json, digest, is_secret_field_name, scrub_text
+from .isolation import _host_is_private
 from .errors import IdentityError, LifecycleError, RegistryError, ValidationError
 from .models import Component, ComponentKind, Identity, LifecycleState, Operation, SideEffect, utcnow
 from .registry import CapabilityRegistry
@@ -258,56 +259,6 @@ def _as_dict(value: Any) -> dict[str, Any]:
 
 def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
-
-
-def _parse_ip_loose(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """Parse standard and inet_aton-style numeric IP forms.
-
-    ``2130706433``, ``0x7f000001``, ``017700000001``, ``127.1`` and
-    ``0x7f.1`` are all loopback even though ``ipaddress`` rejects them.
-    """
-    text = host.strip().strip("[]").split("%", 1)[0]
-    try:
-        return ipaddress.ip_address(text)
-    except ValueError:  # silent-ok: parse probe; caller handles the None path
-        pass
-    if re.fullmatch(r"[0-9a-fA-FxX.]+", text) and any(ch.isdigit() for ch in text):
-        try:
-            return ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(text)))
-        except (OSError, ValueError):
-            return None
-    return None
-
-
-_METADATA_HOSTS = {
-    "metadata", "metadata.google.internal", "metadata.google",
-    "instance-data", "instance-data-compute", "metadata.azure.internal",
-}
-
-
-def _host_is_private(host: str) -> bool:
-    lowered = host.strip().lower().rstrip(".").strip("[]")
-    if (
-        lowered in _METADATA_HOSTS
-        or lowered == "localhost"
-        or lowered.endswith((".localhost", ".local", ".internal", ".home.arpa"))
-    ):
-        return True
-    address = _parse_ip_loose(lowered)
-    if address is None:
-        return False
-    mapped = getattr(address, "ipv4_mapped", None)
-    if mapped is not None:
-        address = mapped
-    return bool(
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_reserved
-        or address.is_unspecified
-        or str(address) in {"169.254.169.254", "100.100.100.200", "192.0.0.192"}
-    )
 
 
 def _allowed_host_error(host: Any) -> str | None:

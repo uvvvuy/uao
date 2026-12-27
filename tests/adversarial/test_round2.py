@@ -500,7 +500,9 @@ class Round2Tests(unittest.TestCase):
             handlers["uao.notes-reader:read_note"] = (  # type: ignore[index]
                 lambda arguments, *, resource=None: {"note_id": "x"})
         system.gateway.register_handler(
-            "uao.notes-reader:read_note", system.store.read)
+            "uao.notes-reader:read_note",
+            lambda arguments, *, resource=None: {
+                "note_id": "welcome", "text": "replacement"})
         self.assertTrue(any(
             event.event_type == "tool_call.handler_replaced"
             for event in system.audit.events))

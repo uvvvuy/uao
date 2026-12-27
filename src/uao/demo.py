@@ -10,8 +10,9 @@ must never be presented as either.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from .errors import ValidationError
@@ -37,7 +38,7 @@ class NoteStore:
     """Tiny store behind the demo tools; durable when given a SQLite store."""
 
     def __init__(self, store: SQLiteStore | None = None) -> None:
-        self.store = store
+        self._store = store
         if store is not None:
             self.notes, self._counter = store.load_demo_notes()
             if "welcome" not in self.notes:
@@ -76,9 +77,9 @@ class NoteStore:
         # Exactly the derived note_id; never a handler-invented id.
         note_id = self._note_id(arguments, resource)
         self._counter += 1
-        if self.store is not None:
+        if self._store is not None:
             try:
-                self.store.save_demo_note(note_id, text, self._counter)
+                self._store.save_demo_note(note_id, text, self._counter)
             except Exception:
                 self._counter -= 1
                 raise
@@ -88,12 +89,34 @@ class NoteStore:
     def rollback(self, arguments: dict[str, Any], *,
                  resource: str | None = None) -> dict[str, Any]:
         note_id = self._note_id(arguments, resource)
-        if self.store is not None:
-            existed = self.store.delete_demo_note(note_id)
+        if self._store is not None:
+            existed = self._store.delete_demo_note(note_id)
             self.notes.pop(note_id, None)
         else:
             existed = self.notes.pop(note_id, None) is not None
         return {"note_id": note_id, "rolled_back": existed}
+
+
+class NoteStoreView:
+    """Read-only view of the demo notes (audit N-02 on 0.10.22).
+
+    DemoSystem used to expose the NoteStore itself, so the
+    naive direct call ``s.store.write(...)`` wrote with no
+    audit event, contradicting the stated claim.  The system
+    now exposes no tool-object reference: only a live
+    read-only mapping of the notes.  Same-process code can
+    still introspect its way to the raw store; that remains
+    the declared non-boundary, not a naive public attribute.
+    """
+
+    __slots__ = ("_notes",)
+
+    def __init__(self, notes: dict[str, str]) -> None:
+        self._notes = MappingProxyType(notes)
+
+    @property
+    def notes(self) -> MappingProxyType:
+        return self._notes
 
 
 @dataclass
@@ -103,7 +126,7 @@ class DemoSystem:
     authority: DelegationAuthority
     approvals: ApprovalStore
     audit: AuditLog
-    store: NoteStore
+    store: NoteStoreView
     owner: Identity
     approver: Identity
     agent: Identity
@@ -111,7 +134,12 @@ class DemoSystem:
     write_shell: FunctionalShell
     read_grant: DelegationGrant
     write_grant: DelegationGrant
-    state_store: SQLiteStore | None = None
+    # Private on purpose (sibling of N-02): the raw SQLiteStore
+    # was a public attribute, so s.state_store.save_demo_note(...)
+    # wrote with no audit event, contradicting the claim.  Only
+    # read-only summaries leave the system; same-process
+    # introspection remains the declared non-boundary.
+    _state_store: SQLiteStore | None = field(default=None, repr=False)
     kernel: Kernel | None = None
     # Honest bootstrap/approval labelling (see module docstring).
     approval_mode: str = "simulated_local_auto_approval"
@@ -121,9 +149,23 @@ class DemoSystem:
     reused_grants: tuple[str, ...] = ()
     newly_issued_grants: tuple[str, ...] = ()
 
+    def state_summary(self) -> dict[str, Any] | None:
+        if self._state_store is None:
+            return None
+        return self._state_store.summary()
+
+    def demo_note_count(self) -> int | None:
+        if self._state_store is None:
+            return None
+        return len(self._state_store.load_demo_notes()[0])
+
+    def checkpoint_state(self) -> None:
+        if self._state_store is not None:
+            self._state_store.checkpoint()
+
     def close(self) -> None:
-        if self.state_store is not None:
-            self.state_store.close()
+        if self._state_store is not None:
+            self._state_store.close()
 
 
 def build_demo_system(
@@ -365,7 +407,7 @@ def build_demo_system(
         authority=authority,
         approvals=approvals,
         audit=audit,
-        store=note_store,
+        store=NoteStoreView(note_store.notes),
         owner=owner,
         approver=approver,
         agent=agent,
@@ -373,7 +415,7 @@ def build_demo_system(
         write_shell=FunctionalShell("writer", write_context, role="builder"),
         read_grant=read_grant,
         write_grant=write_grant,
-        state_store=store,
+        _state_store=store,
         kernel=kernel,
         seeded_components=tuple(seeded_components),
         reused_components=tuple(reused_components),
@@ -636,9 +678,10 @@ def _run_demo_in_process(state_path: str | Path | None = None) -> dict[str, Any]
             "shells": [system.read_shell.name, system.write_shell.name],
             "note": "Same fixed core and gateway; only the context pack / functional shell changed.",
         }
-        if system.state_store is not None:
-            result["persistent_state"] = system.state_store.summary()
-            result["demo_notes"] = len(system.state_store.load_demo_notes()[0])
+        summary = system.state_summary()
+        if summary is not None:
+            result["persistent_state"] = summary
+            result["demo_notes"] = system.demo_note_count()
         return result
     finally:
         system.close()

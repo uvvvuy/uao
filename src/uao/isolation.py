@@ -181,46 +181,71 @@ def _path_allowed(path: str, prefixes: tuple[str, ...]) -> bool:
             return True
     return False
 
-# NAT64 translation prefixes (audit M-01 on 0.10.11): Python's
-# is_global calls 64:ff9b::/96 global, so a NAT64 address embedding
-# 127.0.0.1 or 169.254.169.254 passed the SSRF guard and, on a
-# network with a NAT64 gateway, would be translated to that IPv4
-# target.  Both the well-known (RFC 6052) and local-use (RFC 8215)
-# prefixes are refused outright -- including a public embedded
-# IPv4, a declared fail-closed trade-off: this client never needs
-# NAT64 translation to reach a public origin.
-_NAT64_NETWORKS = (
-    ipaddress.ip_network("64:ff9b::/96"),
-    ipaddress.ip_network("64:ff9b:1::/48"),
-)
-# Audit N-03 on 0.10.12 (M-01 residue): SIIT IPv4-translated
-# ::ffff:0:0/96 (RFC 2765/6145) embeds an IPv4 in its low 32 bits
-# and Python calls it global, so ::ffff:0:7f00:1 (127.0.0.1) and
-# ::ffff:0:a9fe:a9fe (169.254.169.254) passed.  Refused outright
-# like NAT64, public embedded address included: this client never
-# needs SIIT translation to reach a public origin.  Deprecated
-# site-local fec0::/10 is likewise is_global in Python; it is not
-# a public destination and is refused by prefix.
-_REFUSED_NETWORKS = _NAT64_NETWORKS + (
-    ipaddress.ip_network("0:0:0:0:ffff::/96"),
-    ipaddress.ip_network("fec0::/10"),
-)
-# Adjacent-door sweep on the N-03 fix: is_global alone calls
-# multicast, ORCHID, SRv6 SIDs and documentation ranges global.
-# The SSRF guard accepts only ordinary global unicast: every IANA
-# special-purpose range that is not a normal public destination
-# is refused by prefix, v4 and v6 alike.
-_SPECIAL_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
-    # IPv4 special-purpose (AS112/AMT/6to4-relay anycast and
-    # protocol assignments are not ordinary origins).
-    "192.0.0.0/24", "192.31.196.0/24", "192.52.193.0/24",
-    "192.88.99.0/24", "192.175.48.0/24",
-    # IPv6: multicast, protocol assignments (incl. ORCHID
-    # 2001:20::/28, AMT, AS112), documentation, SRv6 SIDs,
-    # discard-only.
-    "ff00::/8", "2001::/23", "2001:db8::/32", "3fff::/20",
-    "5f00::/16", "100::/64",
+# SSRF address policy (audit N-01 on 0.10.22): the verdict must
+# not depend on ipaddress classification flags (is_global /
+# is_private / is_reserved), whose values changed in CPython
+# security patch releases (CVE-2024-4032): on 3.11.17/3.12.15/
+# 3.14.8 ::ffff:8.8.8.8 became "global" and the declared policy
+# (translation forms refused outright, public embedded address
+# included) silently stopped applying, turning release-check
+# red.  The policy below is explicit prefix arithmetic only:
+#
+# * Translation/embedding forms -- IPv4-mapped, 6to4, Teredo,
+#   IPv4-compatible, NAT64 (RFC 6052/8215), SIIT -- are refused
+#   outright, whatever IPv4 they embed.  This client never
+#   needs translation to reach a public origin (fail-closed).
+# * ISATAP is the one exception: its wrapper is ordinary global
+#   unicast, so it is judged by the embedded endpoint, checked
+#   against the explicit IPv4 list below.
+# * IPv4 is accepted only outside every IANA special-purpose /
+#   non-global range listed here.
+# * IPv6 is accepted only inside global unicast 2000::/3 and
+#   outside the special-purpose ranges listed here.
+_TRANSLATION_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
+    "::ffff:0:0/96",      # IPv4-mapped
+    "2002::/16",          # 6to4
+    "2001::/32",          # Teredo
+    "::/96",              # IPv4-compatible (incl. :: and ::1)
+    "64:ff9b::/96",       # NAT64 well-known (RFC 6052)
+    "64:ff9b:1::/48",     # NAT64 local-use (RFC 8215)
+    "0:0:0:0:ffff::/96",  # SIIT IPv4-translated
 ))
+_NON_GLOBAL_V4_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
+    "0.0.0.0/8",          # "this host on this network"
+    "10.0.0.0/8",         # private
+    "100.64.0.0/10",      # CGNAT shared address space
+    "127.0.0.0/8",        # loopback
+    "169.254.0.0/16",     # link-local (incl. cloud metadata)
+    "172.16.0.0/12",      # private
+    "192.0.0.0/24",       # IETF protocol assignments
+    "192.0.2.0/24",       # TEST-NET-1 documentation
+    "192.31.196.0/24",    # AS112 anycast
+    "192.52.193.0/24",    # AMT anycast
+    "192.88.99.0/24",     # 6to4 relay anycast (deprecated)
+    "192.168.0.0/16",     # private
+    "192.175.48.0/24",    # direct delegation AS112
+    "198.18.0.0/15",      # benchmarking
+    "198.51.100.0/24",    # TEST-NET-2 documentation
+    "203.0.113.0/24",     # TEST-NET-3 documentation
+    "224.0.0.0/4",        # multicast
+    "240.0.0.0/4",        # reserved (incl. 255.255.255.255)
+))
+_GLOBAL_UNICAST_V6 = ipaddress.ip_network("2000::/3")
+_SPECIAL_V6_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
+    "2001::/23",          # protocol assignments (ORCHID, AMT, AS112...)
+    "2001:db8::/32",      # documentation
+    "3fff::/20",          # documentation
+    "5f00::/16",          # SRv6 SIDs
+    # Outside 2000::/3, so already refused; listed so the
+    # refusal reason survives any future widening of the
+    # global-unicast test: discard-only, unique-local,
+    # link-local, deprecated site-local, multicast.
+    "100::/64", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
+))
+
+
+def _ipv4_is_non_global(ip: Any) -> bool:
+    return any(ip in network for network in _NON_GLOBAL_V4_NETWORKS)
 
 
 def _embedded_ipv4s(ip: Any) -> list[Any]:
@@ -228,7 +253,8 @@ def _embedded_ipv4s(ip: Any) -> list[Any]:
 
     Covers IPv4-mapped, 6to4, Teredo (server and client), the
     deprecated IPv4-compatible form, and ISATAP; NAT64 and SIIT
-    are refused by prefix above before this is consulted.
+    are refused by prefix above and embed nothing here.
+    Extraction is bit arithmetic, never classification flags.
     """
     out: list[Any] = []
     if not isinstance(ip, ipaddress.IPv6Address):
@@ -250,24 +276,81 @@ def _embedded_ipv4s(ip: Any) -> list[Any]:
 
 
 def _ip_is_private(ip_text: str) -> bool:
+    """True unless ip_text is ordinary global unicast.
+
+    Explicit prefix policy only (see the table above); no
+    ipaddress classification flag is consulted, so a CPython
+    patch release cannot change the verdict silently.
+    """
     ip = ipaddress.ip_address(ip_text)
-    if isinstance(ip, ipaddress.IPv6Address) and any(
-            ip in network for network in _REFUSED_NETWORKS):
+    if isinstance(ip, ipaddress.IPv4Address):
+        return _ipv4_is_non_global(ip)
+    if any(ip in network for network in _TRANSLATION_NETWORKS):
         return True
-    if any(ip in network for network in _SPECIAL_NETWORKS
-           if ip.version == network.version):
+    if ip not in _GLOBAL_UNICAST_V6:
         return True
-    if ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+    if any(ip in network for network in _SPECIAL_V6_NETWORKS):
         return True
-    # A translation form is only as public as the IPv4 it embeds:
-    # 2002:7f00:1:: (6to4) and friends must not launder loopback
-    # or metadata addresses past the guard.
-    if any(not embedded.is_global for embedded in _embedded_ipv4s(ip)):
+    # ISATAP under a global wrapper: only as public as the IPv4
+    # endpoint it embeds, judged by the explicit IPv4 list.
+    if any(_ipv4_is_non_global(embedded)
+           for embedded in _embedded_ipv4s(ip)):
         return True
-    # is_global is the fail-closed test: it also excludes CGNAT
-    # 100.64.0.0/10, documentation, benchmarking and other special ranges
-    # that is_private alone has historically missed.
-    return not ip.is_global
+    return False
+
+
+def _parse_ip_loose(host: str) -> Any:
+    """Parse standard and inet_aton-style numeric IP forms.
+
+    ``2130706433``, ``0x7f000001``, ``017700000001``, ``127.1``
+    and ``0x7f.1`` are all loopback even though ``ipaddress``
+    rejects them; a reader that only tries ``ipaddress`` is
+    blind to the loose spelling of a private address (the
+    adapters reader was, while inbox knew these forms).
+    One parser for every entry point, here beside the policy.
+    """
+    text = host.strip().strip("[]").split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:  # silent-ok: parse probe; caller handles None
+        pass
+    if re.fullmatch(r"[0-9a-fA-FxX.]+", text) and any(
+            ch.isdigit() for ch in text):
+        try:
+            return ipaddress.ip_address(
+                socket.inet_ntoa(socket.inet_aton(text)))
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+_METADATA_HOSTS = {
+    "metadata", "metadata.google.internal", "metadata.google",
+    "instance-data", "instance-data-compute",
+    "metadata.azure.internal",
+}
+
+
+def _host_is_private(host: str) -> bool:
+    """One host reader for adapters, inbox and the resolver.
+
+    Metadata/local names are private by name; numeric forms --
+    standard or inet_aton-loose -- are judged by the explicit
+    prefix policy above, translation forms refused outright,
+    never unwrapped to the embedded IPv4.
+    """
+    lowered = host.strip().lower().rstrip(".").strip("[]")
+    if (
+        lowered in _METADATA_HOSTS
+        or lowered == "localhost"
+        or lowered.endswith(
+            (".localhost", ".local", ".internal", ".home.arpa"))
+    ):
+        return True
+    address = _parse_ip_loose(lowered)
+    if address is None:
+        return False
+    return _ip_is_private(str(address))
 
 
 def resolve_host_checked(
@@ -289,10 +372,10 @@ def resolve_host_checked(
         if not allow_private:
             raise IsolationError("private/local host requires explicit allow_private")
         return ["127.0.0.1"]
-    try:
-        ip = ipaddress.ip_address(normalized)
-        addresses = [str(ip)]
-    except ValueError:
+    loose = _parse_ip_loose(normalized)
+    if loose is not None:
+        addresses = [str(loose)]
+    else:
         try:
             normalized = normalized.encode("idna").decode("ascii")
         except UnicodeError as exc:

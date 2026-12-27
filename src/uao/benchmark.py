@@ -373,8 +373,7 @@ def run_benchmark(
         baseline_audit = len(system.audit.events)
         # Measure both ends the same way: WAL folded into the main file,
         # otherwise open-WAL bytes would fake a negative "growth".
-        assert system.state_store is not None
-        system.state_store.checkpoint()
+        system.checkpoint_state()
         baseline_db_bytes = _database_size_bytes(effective_state)
 
         task_methods: dict[str, Callable[[int], tuple[bool, str | None]]] = {
@@ -409,7 +408,7 @@ def run_benchmark(
         total_attempts = len(system.gateway.attempts) - baseline_attempts
         total_audit = len(system.audit.events) - baseline_audit
         notes_remaining = len(system.store.notes)
-        system.state_store.checkpoint()
+        system.checkpoint_state()
         system.close()
         system = None
         final_db_bytes = _database_size_bytes(effective_state)
