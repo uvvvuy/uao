@@ -105,6 +105,34 @@ class CallableAdapter(Adapter):
         return _call_with_resource(self._compensate, dict(arguments), resource)
 
 
+class AsyncCallableAdapter(Adapter):
+    """Asyncio callable (scale directive): the handler is a
+    coroutine function, dispatched only through the gateway's
+    async path after the same reservation as a sync call.
+    Synchronous execute refuses by name instead of returning
+    an un-awaited coroutine as a fake result."""
+
+    def __init__(self, spec: AdapterSpec, func: Any) -> None:
+        self.spec = spec
+        self._func = func
+
+    def execute(self, arguments: dict[str, Any], *,
+                resource: str | None = None) -> dict[str, Any]:
+        raise AdapterError(
+            "async adapter requires gateway async dispatch")
+
+    async def execute_async(
+            self, arguments: dict[str, Any], *,
+            resource: str | None = None) -> dict[str, Any]:
+        result = _call_with_resource(
+            self._func, dict(arguments), resource)
+        if inspect.isawaitable(result):
+            result = await result
+        if not isinstance(result, dict):
+            raise AdapterError("async adapter must return a dict")
+        return result
+
+
 class ModelAdapter(CallableAdapter):
     """Model/agent adapter with operator-fixed generation options.
 
@@ -801,7 +829,11 @@ class AdapterCatalog(CatalogView):
                     reason="signed bootstrap activation"
                     if actor == bootstrap_actor
                     else "simulated catalog activation")
-            self.gateway.register_handler(spec.operation_key, adapter.execute)
+            self.gateway.register_handler(
+                spec.operation_key,
+                getattr(adapter, "execute_async", adapter.execute)
+                if isinstance(adapter, AsyncCallableAdapter)
+                else adapter.execute)
             self.adapters[spec.operation_key] = adapter
             self.specs[spec.operation_key] = spec
             self._index(spec)

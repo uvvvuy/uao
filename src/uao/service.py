@@ -257,11 +257,42 @@ class ApiIdentity:
         return bool(self.roles & set(roles))
 
 
+def _address_is_unspecified(address: Any) -> bool:
+    """Unspecified/wildcard by integer value, never by flag.
+
+    Audit G-01 (round 5): ``is_unspecified`` for the IPv4-mapped
+    ``::ffff:0.0.0.0`` was False on CPython 3.12.3-3.12.6 and
+    True from 3.12.8 (gh-122792), so the wildcard-audience
+    refusal depended on the patch release and the mapped
+    wildcard authenticated on the recorded build interpreter.
+    Value judgement: all-zero, or the mapped form of 0.0.0.0.
+    """
+    value = int(address)
+    return value == 0 or value == 0xFFFF_0000_0000
+
+
+def _address_is_loopback(address: Any) -> bool:
+    """Loopback by integer value, never by flag (INFO-20).
+
+    ``is_loopback`` for ``::ffff:127.0.0.1`` was False on
+    3.12.3 and True from 3.12.4; this decides whether TLS is
+    required for a non-loopback bind, so it must not follow
+    the patch release.  Loopback is 127.0.0.0/8, ``::1``, or
+    the IPv4-mapped form of 127.0.0.0/8 -- nothing else.
+    """
+    value = int(address)
+    if isinstance(address, ipaddress.IPv4Address):
+        return value >> 24 == 127
+    if value == 1:
+        return True
+    return value >> 32 == 0xFFFF and (value >> 24) & 0xFF == 127
+
+
 def _is_loopback_host(host: str) -> bool:
     if host.lower() == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        return _address_is_loopback(ipaddress.ip_address(host))
     except ValueError:
         # Any other hostname is treated as non-loopback: DNS answers
         # can change, so they never prove a local-only bind.
@@ -327,7 +358,8 @@ def normalize_audience(value: str) -> str:
     never the authority.  A port is mandatory: two services on one
     host differ only by port, and a port-less audience would be a
     cross-service replay token again.  Wildcard/unspecified hosts
-    (``*``, ``0.0.0.0``, ``[::]``) are not audiences -- configuring
+    (``*``, ``0.0.0.0``, ``[::]``, ``[::ffff:0.0.0.0]``,
+    judged by value not by ipaddress flags) are not audiences -- configuring
     one would accept signatures for any service -- and numeric or
     IPv6 hosts canonicalise through ipaddress so alternate
     spellings cannot split one audience into two.
@@ -351,7 +383,7 @@ def normalize_audience(value: str) -> str:
         except ValueError:
             raise ValidationError(
                 f"audience {value!r} has a bad IPv6 host") from None
-        if address.is_unspecified:
+        if _address_is_unspecified(address):
             raise ValidationError(
                 f"audience {value!r} is a wildcard, not a service")
         # Canonicalise by value, not compressed text: CPython
@@ -382,7 +414,7 @@ def normalize_audience(value: str) -> str:
                 raise ValidationError(
                     f"audience {value!r} numeric host must be "
                     "canonical dotted-quad IPv4") from None
-            if str(address) != host or address.is_unspecified:
+            if str(address) != host or _address_is_unspecified(address):
                 raise ValidationError(
                     f"audience {value!r} numeric host must be "
                     "canonical dotted-quad IPv4, not a wildcard")

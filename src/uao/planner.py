@@ -130,7 +130,7 @@ class GoalPlanner:
             raise ValidationError("goal requires 1..1000 steps")
         if len(spec.goal) > 5000 or len(spec.success_criteria) > 100 or any(not isinstance(c, str) or not c.strip() or len(c) > 1000 for c in spec.success_criteria):
             raise ValidationError("goal/success_criteria out of range")
-        if isinstance(spec.max_parallel, bool) or not 1 <= spec.max_parallel <= 64:
+        if isinstance(spec.max_parallel, bool) or not 1 <= spec.max_parallel <= 100000:
             raise ValidationError("max_parallel out of range")
         for name, value in (
             ("max_calls", spec.max_calls),

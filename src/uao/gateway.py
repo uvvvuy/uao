@@ -166,6 +166,37 @@ class GatewayResult:
     approval_id: str | None = None
 
 
+@dataclass
+class _PreparedCall:
+    """A reserved call: policy, grant budget, approval and
+    idempotency are already committed; only dispatch remains.
+    Batch reservation (scale directive) prepares many calls in
+    one store transaction, then dispatches them concurrently;
+    no effect can happen before its reservation commits."""
+    attempt: ToolCallAttempt
+    handler: Handler
+    arguments: dict[str, Any]
+    resource: str
+    actor: Identity
+    component: Any
+    operation_id: str
+    decision: Any
+    approval_id: str | None
+    scoped_key: str
+
+
+@dataclass
+class _CallOutcome:
+    prepared: _PreparedCall
+    status: str
+    audit_event: str
+    audit_payload: dict[str, Any]
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    case: ReconciliationCase | None = None
+    raise_error: BaseException | None = None
+
+
 class ToolGateway:
     def __init__(
         self,
@@ -318,11 +349,23 @@ class ToolGateway:
 
     @staticmethod
     def _handlers_fingerprint(table: Any) -> str:
-        return digest(sorted(
-            [key, id(handler),
-             f"{getattr(handler, '__module__', type(handler).__module__)}."
-             f"{getattr(handler, '__qualname__', type(handler).__qualname__)}"]
-            for key, handler in table.items()))
+        # Fast hash of the same identity tuples (scale directive):
+        # canonical digest() over 1000 handlers on every execute
+        # was O(handlers) with heavy normalisation per call.
+        import hashlib
+        hasher = hashlib.sha256()
+        for key in sorted(table):
+            handler = table[key]
+            hasher.update(key.encode())
+            hasher.update(b"\0")
+            hasher.update(str(id(handler)).encode())
+            hasher.update(b"\0")
+            hasher.update(
+                f"{getattr(handler, '__module__', type(handler).__module__)}."
+                f"{getattr(handler, '__qualname__', type(handler).__qualname__)}"
+                .encode())
+            hasher.update(b"\n")
+        return "sha256:" + hasher.hexdigest()
 
     def _check_handler_table(self) -> None:
         """Refuse execution if the handler table changed without an
@@ -666,7 +709,8 @@ class ToolGateway:
         task_id: str = "",
         task_phase: str = "",
         session_id: str = "",
-    ) -> GatewayResult:
+        _defer_dispatch: bool = False,
+    ) -> Any:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
             raise ValidationError("idempotency_key is required")
         if arguments is None:
@@ -1150,162 +1194,239 @@ class ToolGateway:
                 approval.status, approval.consumed_at = approval_snapshot
             raise
 
+        prepared = _PreparedCall(
+            attempt=attempt, handler=handler, arguments=dict(arguments),
+            resource=resource, actor=actor, component=component,
+            operation_id=operation_id, decision=decision,
+            approval_id=approval_id, scoped_key=scoped_key)
+        if _defer_dispatch:
+            # Batch reservation: the caller holds the prepare lock
+            # and the outer store transaction; dispatch happens
+            # only after that transaction commits.
+            return prepared
         # Reservation is durable; release the prepare lock so other
         # reservations and handlers proceed in parallel.
         if self._prepare_lock._is_owned():  # type: ignore[attr-defined]
             self._prepare_lock.release()
-        token = _CURRENT_ACTOR.set(actor)
-        try:
-            try:
-                with self._dispatch_scope(operation_key):
-                    result = _call_handler(
-                        handler, dict(arguments), resource=resource)
-            except UnknownOutcomeError as exc:
-                case = ReconciliationCase(
-                    id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
-                )
-                self._finish_attempt(
-                    attempt, scoped_key, status="unknown_outcome",
-                    error=scrub_text(str(exc)),
-                    audit_event="tool_call.unknown_outcome",
-                    audit_actor=actor.id,
-                    audit_payload={
-                        "attempt_id": attempt.id,
-                        "reconciliation_case_id": case.id,
-                        "error": scrub_text(str(exc)),
-                    },
-                    case=case,
-                )
-                raise UnknownOutcomeBlocked(
-                    f"outcome unknown for attempt {attempt.id}; "
-                    f"reconciliation case {case.id} opened"
-                ) from None
-            except Exception as exc:
-                # Certainty is earned, not assumed (H4): for a non-read
-                # operation any handler exception after dispatch is an
-                # unknown outcome unless the adapter explicitly proves
-                # failure before send via KnownFailure(before_send=True).
-                operation_now = component.operation(operation_id) if component else None
-                is_read = operation_now is not None and operation_now.effect_class == "read"
-                known = is_read or bool(getattr(exc, "before_send", False))
-                error = scrub_text(f"{type(exc).__name__}: {exc}")
-                if not known:
-                    case = ReconciliationCase(
-                        id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
-                    )
-                    self._finish_attempt(
-                        attempt, scoped_key, status="unknown_outcome",
-                        error=error,
-                        audit_event="tool_call.unknown_outcome",
-                        audit_actor=actor.id,
-                        audit_payload={
-                            "attempt_id": attempt.id,
-                            "reconciliation_case_id": case.id,
-                            "error": error,
-                        },
-                        case=case,
-                    )
-                    raise UnknownOutcomeBlocked(
-                        f"outcome unknown for attempt {attempt.id}; "
-                        f"reconciliation case {case.id} opened"
-                    ) from None
-                self._finish_attempt(
-                    attempt, scoped_key, status="failed", error=error,
-                    audit_event="tool_call.failed", audit_actor=actor.id,
-                    audit_payload={"attempt_id": attempt.id, "error": error},
-                )
-                raise HandlerError(error) from None
-            except BaseException:
-                # KeyboardInterrupt/SystemExit etc.: the effect may have
-                # happened.  Record unknown_outcome so duplicates do not
-                # hang or re-dispatch, then propagate.
-                case = ReconciliationCase(
-                    id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
-                )
-                try:
-                    self._finish_attempt(
-                        attempt, scoped_key, status="unknown_outcome",
-                        error="handler interrupted before outcome was recorded",
-                        audit_event="tool_call.unknown_outcome",
-                        audit_actor=actor.id,
-                        audit_payload={
-                            "attempt_id": attempt.id,
-                            "reconciliation_case_id": case.id,
-                        },
-                        case=case,
-                    )
-                except Exception as suppressed:
-                    # L-07: the original interrupt propagates, but
-                    # failing to record unknown_outcome is counted
-                    # and named here instead of vanishing.
-                    self.suppressed_error_count += 1
-                    self.last_suppressed_error = (
-                        f"unknown_outcome record failed: "
-                        f"{type(suppressed).__name__}: {suppressed}")
-                raise
+        return self._dispatch_prepared(prepared)
 
-            if not isinstance(result, dict):
-                # A non-dict result violates the handler contract after
-                # a possible effect: unknown outcome, never success and
-                # never a crash that leaves the attempt "running".
+    def _classify_outcome(
+            self, prepared: _PreparedCall,
+            result: Any = None,
+            exc: BaseException | None = None) -> _CallOutcome:
+        attempt = prepared.attempt
+        actor = prepared.actor
+        if exc is not None:
+            if isinstance(exc, UnknownOutcomeError):
                 case = ReconciliationCase(
-                    id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
-                )
-                error = f"handler returned {type(result).__name__}, not an object"
-                self._finish_attempt(
-                    attempt, scoped_key, status="unknown_outcome", error=error,
-                    audit_event="tool_call.unknown_outcome",
-                    audit_actor=actor.id,
-                    audit_payload={
-                        "attempt_id": attempt.id,
-                        "reconciliation_case_id": case.id,
-                        "error": error,
-                    },
-                    case=case,
-                )
-                raise UnknownOutcomeBlocked(
-                    f"outcome unknown for attempt {attempt.id}; "
-                    f"reconciliation case {case.id} opened"
-                )
-            try:
-                safe_result = dict(scrub_value(result))
-                result_digest = digest(safe_result)
-            except Exception:
+                    id=f"recon-{uuid.uuid4().hex[:16]}",
+                    attempt_id=attempt.id)
+                return _CallOutcome(
+                    prepared, "unknown_outcome",
+                    "tool_call.unknown_outcome",
+                    {"attempt_id": attempt.id,
+                     "reconciliation_case_id": case.id,
+                     "error": scrub_text(str(exc))},
+                    error=scrub_text(str(exc)), case=case,
+                    raise_error=UnknownOutcomeBlocked(
+                        f"outcome unknown for attempt {attempt.id}; "
+                        f"reconciliation case {case.id} opened"))
+            if not isinstance(exc, Exception):
                 case = ReconciliationCase(
-                    id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
-                )
-                self._finish_attempt(
-                    attempt, scoped_key, status="unknown_outcome",
-                    error="handler result could not be recorded safely",
-                    audit_event="tool_call.unknown_outcome",
-                    audit_actor=actor.id,
-                    audit_payload={
-                        "attempt_id": attempt.id,
-                        "reconciliation_case_id": case.id,
-                    },
-                    case=case,
-                )
-                raise UnknownOutcomeBlocked(
+                    id=f"recon-{uuid.uuid4().hex[:16]}",
+                    attempt_id=attempt.id)
+                return _CallOutcome(
+                    prepared, "unknown_outcome",
+                    "tool_call.unknown_outcome",
+                    {"attempt_id": attempt.id,
+                     "reconciliation_case_id": case.id},
+                    error="handler interrupted before outcome was recorded",
+                    case=case, raise_error=exc)
+            # Certainty is earned, not assumed (H4): for a non-read
+            # operation any handler exception after dispatch is an
+            # unknown outcome unless the adapter explicitly proves
+            # failure before send via KnownFailure(before_send=True).
+            operation_now = prepared.component.operation(
+                prepared.operation_id) if prepared.component else None
+            is_read = (operation_now is not None
+                       and operation_now.effect_class == "read")
+            known = is_read or bool(getattr(exc, "before_send", False))
+            error = scrub_text(f"{type(exc).__name__}: {exc}")
+            if not known:
+                case = ReconciliationCase(
+                    id=f"recon-{uuid.uuid4().hex[:16]}",
+                    attempt_id=attempt.id)
+                return _CallOutcome(
+                    prepared, "unknown_outcome",
+                    "tool_call.unknown_outcome",
+                    {"attempt_id": attempt.id,
+                     "reconciliation_case_id": case.id,
+                     "error": error},
+                    error=error, case=case,
+                    raise_error=UnknownOutcomeBlocked(
+                        f"outcome unknown for attempt {attempt.id}; "
+                        f"reconciliation case {case.id} opened"))
+            return _CallOutcome(
+                prepared, "failed", "tool_call.failed",
+                {"attempt_id": attempt.id, "error": error},
+                error=error, raise_error=HandlerError(error))
+        if not isinstance(result, dict):
+            case = ReconciliationCase(
+                id=f"recon-{uuid.uuid4().hex[:16]}",
+                attempt_id=attempt.id)
+            error = (f"handler returned {type(result).__name__}, "
+                     "not an object")
+            return _CallOutcome(
+                prepared, "unknown_outcome",
+                "tool_call.unknown_outcome",
+                {"attempt_id": attempt.id,
+                 "reconciliation_case_id": case.id,
+                 "error": error},
+                error=error, case=case,
+                raise_error=UnknownOutcomeBlocked(
                     f"outcome unknown for attempt {attempt.id}; "
-                    f"reconciliation case {case.id} opened"
-                ) from None
+                    f"reconciliation case {case.id} opened"))
+        try:
+            safe_result = dict(scrub_value(result))
+            result_digest = digest(safe_result)
+        except Exception:
+            case = ReconciliationCase(
+                id=f"recon-{uuid.uuid4().hex[:16]}",
+                attempt_id=attempt.id)
+            error = "handler result could not be recorded safely"
+            return _CallOutcome(
+                prepared, "unknown_outcome",
+                "tool_call.unknown_outcome",
+                {"attempt_id": attempt.id,
+                 "reconciliation_case_id": case.id,
+                 "error": error},
+                error=error, case=case,
+                raise_error=UnknownOutcomeBlocked(
+                    f"outcome unknown for attempt {attempt.id}; "
+                    f"reconciliation case {case.id} opened"))
+        return _CallOutcome(
+            prepared, "succeeded", "tool_call.succeeded",
+            {"attempt_id": attempt.id, "result_digest": result_digest},
+            result=safe_result)
+
+    def _finish_outcome(self, outcome: _CallOutcome) -> GatewayResult:
+        prepared = outcome.prepared
+        try:
             self._finish_attempt(
-                attempt, scoped_key, status="succeeded", result=safe_result,
-                audit_event="tool_call.succeeded", audit_actor=actor.id,
-                audit_payload={
-                    "attempt_id": attempt.id, "result_digest": result_digest,
-                },
-            )
-            return GatewayResult(
-                attempt_id=attempt.id, status=attempt.status,
-                result=dict(safe_result), policy_decision_id=decision.id,
-                approval_id=approval_id,
-            )
+                prepared.attempt, prepared.scoped_key,
+                status=outcome.status, result=outcome.result,
+                error=outcome.error, audit_event=outcome.audit_event,
+                audit_actor=prepared.actor.id,
+                audit_payload=outcome.audit_payload, case=outcome.case)
+        except Exception as suppressed:
+            if outcome.raise_error is not None and not isinstance(
+                    outcome.raise_error, Exception):
+                # Interrupt path: recording failure is counted and
+                # named, never a reason to swallow the interrupt.
+                self.suppressed_error_count += 1
+                self.last_suppressed_error = (
+                    f"unknown_outcome record failed: "
+                    f"{type(suppressed).__name__}: {suppressed}")
+            else:
+                raise
         finally:
-            _CURRENT_ACTOR.reset(token)
-            self._active_attempts.discard(attempt.id)
+            self._active_attempts.discard(prepared.attempt.id)
             with self._condition:
                 self._condition.notify_all()
+        if outcome.raise_error is not None:
+            raise outcome.raise_error
+        return GatewayResult(
+            attempt_id=prepared.attempt.id,
+            status=prepared.attempt.status,
+            result=dict(outcome.result or {}),
+            policy_decision_id=prepared.decision.id,
+            approval_id=prepared.approval_id)
+
+    def _dispatch_prepared(
+            self, prepared: _PreparedCall) -> GatewayResult:
+        token = _CURRENT_ACTOR.set(prepared.actor)
+        try:
+            with self._dispatch_scope(prepared.attempt.operation_key):
+                result = _call_handler(
+                    prepared.handler, dict(prepared.arguments),
+                    resource=prepared.resource)
+        except BaseException as exc:
+            outcome = self._classify_outcome(prepared, exc=exc)
+        else:
+            outcome = self._classify_outcome(prepared, result=result)
+        finally:
+            _CURRENT_ACTOR.reset(token)
+        return self._finish_outcome(outcome)
+
+    async def _dispatch_prepared_async(
+            self, prepared: _PreparedCall) -> _CallOutcome:
+        """Dispatch an async (or sync) handler; finish is deferred
+        to the caller's batch so outcome recording commits once
+        per batch, after every effect in it has happened."""
+        import inspect as _inspect
+        token = _CURRENT_ACTOR.set(prepared.actor)
+        try:
+            with self._dispatch_scope(prepared.attempt.operation_key):
+                result = _call_handler(
+                    prepared.handler, dict(prepared.arguments),
+                    resource=prepared.resource)
+                if _inspect.isawaitable(result):
+                    result = await result
+        except BaseException as exc:
+            return self._classify_outcome(prepared, exc=exc)
+        finally:
+            _CURRENT_ACTOR.reset(token)
+        return self._classify_outcome(prepared, result=result)
+
+    def prepare_many(
+            self, calls: list[dict[str, Any]]) -> list[Any]:
+        """Reserve many calls atomically, dispatch none.
+
+        One prepare lock and one store transaction for the whole
+        batch: identity, delegation, policy, approval, budget
+        charge, idempotency and the intent audit event are
+        checked and committed per call exactly as in execute(),
+        but with a single commit.  A denied call records its
+        denial audit event in the same transaction and returns
+        the exception as its entry; an unexpected failure rolls
+        the whole batch back before any effect, so retry is
+        safe.  Returns _PreparedCall / GatewayResult (replay) /
+        exception entries in call order.
+        """
+        self._check_handler_table()
+        results: list[Any] = []
+        with self._prepare_lock:
+            with (self._store.transaction()
+                  if self._store is not None else nullcontext()):
+                for call in calls:
+                    try:
+                        results.append(self._execute_inner(
+                            _defer_dispatch=True, **call))
+                    except (PolicyDenied, ApprovalError,
+                            ValidationError, IdempotencyConflict,
+                            UnknownOutcomeBlocked,
+                            _WaitForAttempt) as exc:
+                        results.append(exc)
+        return results
+
+    def finish_many(
+            self, outcomes: list[_CallOutcome]) -> list[Any]:
+        """Record many outcomes in one store transaction.
+
+        Each outcome still gets its own attempt row update and
+        audit event; only the commit is shared.  A kill before
+        this commit leaves the attempts running, so recovery
+        marks them unknown_outcome and never re-dispatches.
+        """
+        results: list[Any] = []
+        with (self._store.transaction()
+              if self._store is not None else nullcontext()):
+            for outcome in outcomes:
+                try:
+                    results.append(self._finish_outcome(outcome))
+                except BaseException as exc:
+                    results.append(exc)
+        return results
 
     def _finish_attempt(
         self,

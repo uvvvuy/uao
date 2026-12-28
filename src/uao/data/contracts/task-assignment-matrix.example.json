@@ -1,0 +1,1 @@
+{"agents":2,"assignments":[{"agent_id":"agent-0000","idempotency_key":"scale1m-task-a0000-s0000","operation_id":"execute","task_id":"task-a0000-s0000","tool_id":"scale1m.tool-0000"},{"agent_id":"agent-0001","idempotency_key":"scale1m-task-a0001-s0000","operation_id":"execute","task_id":"task-a0001-s0000","tool_id":"scale1m.tool-0001"}],"plan_id":"scale1m-stage","tools":2}

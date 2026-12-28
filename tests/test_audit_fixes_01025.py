@@ -11,8 +11,8 @@ compare a network/address through its text representation.
 
 from __future__ import annotations
 
+import ast
 import ipaddress
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -44,18 +44,103 @@ class NetworkComparisonNotTextualTests(unittest.TestCase):
             "[::ffff:7f00:1]:8765")
 
     def test_no_test_compares_networks_by_text(self):
-        # Scan the suite for the regression class: building
-        # tuples/lists of str(network) for comparison.
-        pattern = re.compile(
-            r"str\(\s*\w+\s*\)\s+for\s+\w+\s+in\s+"
-            r"\w*(?:networks|NETWORKS)")
+        # Scan the suite for the regression class.  Round 5
+        # (INFO-21) showed the regex scanner caught 1 of 6
+        # textual forms; the AST scanner below catches all
+        # six (self-tested in test_audit_fixes_01026).
         offenders = []
         for path in sorted((ROOT / "tests").rglob("*.py")):
-            if path.name == Path(__file__).name:
+            if path.name in {Path(__file__).name,
+                             "test_audit_fixes_01026.py"}:
                 continue
-            if pattern.search(path.read_text(encoding="utf-8")):
+            if textual_network_comparisons(
+                    path.read_text(encoding="utf-8")):
                 offenders.append(str(path.relative_to(ROOT)))
         self.assertEqual(offenders, [])
+
+
+def _is_networks_expr(node):
+    if isinstance(node, ast.Name):
+        return "network" in node.id.lower()
+    if isinstance(node, ast.Attribute):
+        return "network" in node.attr.lower()
+    return False
+
+
+def _textual_of(node, var):
+    """str(var) / var.compressed / var.exploded / f'{var}'."""
+    if (isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "str" and len(node.args) == 1
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == var):
+        return True
+    if (isinstance(node, ast.Attribute)
+            and node.attr in {"compressed", "exploded"}
+            and isinstance(node.value, ast.Name)
+            and node.value.id == var):
+        return True
+    if isinstance(node, ast.JoinedStr):
+        return any(
+            isinstance(part, ast.FormattedValue)
+            and isinstance(part.value, ast.Name)
+            and part.value.id == var
+            for part in node.values)
+    return False
+
+
+def textual_network_comparisons(source):
+    """Textual network/address comparisons in test source.
+
+    Catches, inside assertions and comparisons: comprehensions
+    over a *networks* collection rendering each element as
+    text (str/compressed/exploded/f-string), map(str, ...)
+    over such a collection, and str(ip_address(...)) /
+    str(ip_network(...)) compared against a literal.  Labels
+    (subTest names, messages) are not comparisons and pass.
+    """
+    hits = []
+
+    def check(node):
+        for sub in ast.walk(node):
+            if isinstance(sub, (ast.ListComp, ast.GeneratorExp,
+                                ast.SetComp)):
+                for gen in sub.generators:
+                    if (_is_networks_expr(gen.iter)
+                            and isinstance(gen.target, ast.Name)
+                            and _textual_of(sub.elt, gen.target.id)):
+                        hits.append("comprehension")
+            if (isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Name)
+                    and sub.func.id == "map"
+                    and len(sub.args) == 2
+                    and isinstance(sub.args[0], ast.Name)
+                    and sub.args[0].id == "str"
+                    and _is_networks_expr(sub.args[1])):
+                hits.append("map(str, networks)")
+            if (isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Name)
+                    and sub.func.id == "str"
+                    and len(sub.args) == 1
+                    and isinstance(sub.args[0], ast.Call)
+                    and isinstance(sub.args[0].func,
+                                   (ast.Name, ast.Attribute))
+                    and getattr(sub.args[0].func, "id",
+                                getattr(sub.args[0].func,
+                                        "attr", ""))
+                    in {"ip_address", "ip_network",
+                        "IPv4Address", "IPv6Address",
+                        "IPv4Network", "IPv6Network"}):
+                hits.append("str(ip_address(...))")
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Compare):
+            check(node)
+        elif (isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute)
+              and node.func.attr.startswith("assert")):
+            check(node)
+    return hits
 
 
 if __name__ == "__main__":

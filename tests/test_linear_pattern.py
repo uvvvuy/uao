@@ -45,7 +45,7 @@ def contract_patterns() -> set[str]:
                 walk(value)
 
     files = sorted(CONTRACTS.glob("*.schema.json"))
-    assert len(files) == 13, files
+    assert len(files) == 14, files
     for path in files:
         walk(json.loads(path.read_text(encoding="utf-8")))
     return patterns

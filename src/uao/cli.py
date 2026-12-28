@@ -374,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
              "from the state itself (4 = legacy unsigned MAC rows "
              "from before 0.10.12, audit N-02)")
     sub.add_parser("list-capabilities", help="list demo components and quarantined inbox items")
-    sub.add_parser("list-contracts", help="list the 13 UAO contract schemas")
+    sub.add_parser("list-contracts", help="list the 14 UAO contract schemas")
 
     benchmark = sub.add_parser(
         "benchmark",
@@ -590,6 +590,21 @@ def main(argv: list[str] | None = None) -> int:
     scale.add_argument("--tasks", type=int, default=500)
     scale.add_argument("--concurrency", type=int, default=32)
     scale.add_argument("--json", action="store_true", help="إخراج JSON")
+
+    scale1m = sub.add_parser(
+        "scale-1m",
+        help="مرحلة توجيه الحجم: وكلاء مختلفون × أدوات مختلفة، "
+             "كل خلية مهمة مختلفة، تقرير JSON بالمسبار المستقل")
+    scale1m.add_argument("--tasks", type=int, default=1000,
+                         help="إجمالي المهام (وكلاء × مهام لكل وكيل)")
+    scale1m.add_argument("--tools-per-task", type=int, default=1,
+                         help="أدوات لكل مهمة؛ 1 في نموذج المصفوفة")
+    scale1m.add_argument("--agents", type=int, default=1000)
+    scale1m.add_argument("--tools", type=int, default=1000)
+    scale1m.add_argument("--hold-seconds", type=float, default=8.0)
+    scale1m.add_argument("--nodes", type=int, default=1)
+    scale1m.add_argument("--failure-every", type=int, default=10)
+    scale1m.add_argument("--state-dir")
 
     validate = sub.add_parser(
         "validate-manifest",
@@ -2128,6 +2143,37 @@ def main(argv: list[str] | None = None) -> int:
                 "scale", report, agents=args.agents,
                 tools=args.tools, tasks=args.tasks,
             ) else 1
+
+        if args.command == "scale-1m":
+            from .scale1m import run_stage
+            if args.nodes != 1:
+                _print({"ok": False, "error_ar":
+                        "العقد المتعددة غير منفذة؛ nodes=1 فقط، "
+                        "ولا يُسمى المضيف الواحد إنتاجًا موزعًا"})
+                return 1
+            if args.tools_per_task != 1:
+                _print({"ok": False, "error_ar":
+                        "نموذج المصفوفة: أداة واحدة لكل مهمة؛ "
+                        "الانتشار داخل المهمة ألغاه توضيح المالك"})
+                return 1
+            if args.tasks % args.agents:
+                _print({"ok": False, "error_ar":
+                        "tasks يجب أن يقبل القسمة على agents"})
+                return 1
+            state_path = None
+            if args.state_dir:
+                Path(args.state_dir).mkdir(parents=True, exist_ok=True)
+                state_path = str(Path(args.state_dir) / "scale1m.db")
+            report = run_stage(
+                agents=args.agents, tools=args.tools,
+                tasks_per_agent=args.tasks // args.agents,
+                hold_seconds=args.hold_seconds,
+                failure_every=args.failure_every, negative_calls=1,
+                state_path=state_path)
+            _print(report)
+            return 0 if (
+                report["probe"]["peak_overlapping"] >= args.tasks
+                and report["audit_chain_valid"]) else 1
 
         if args.command == "benchmark":
             report = run_benchmark(args.iterations, state_path=args.state)

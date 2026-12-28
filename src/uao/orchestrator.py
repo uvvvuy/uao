@@ -211,6 +211,10 @@ def mark_untrusted(result: dict[str, Any], *, source_operation: str) -> dict[str
 @dataclass
 class PlanTask:
     id: str
+    # Owner scale clarification: the distinct agent assigned to
+    # this task (each agent on a different task, each tool on a
+    # different task).  Empty = the orchestrator's own actor.
+    agent_id: str = ""
     capability: str = ""  # discovery tag; or pin component/operation
     component_id: str = ""
     operation_id: str = ""
@@ -228,7 +232,7 @@ class PlanTask:
     human_poll: bool = True
 
     def to_record(self) -> dict[str, Any]:
-        return {
+        record = {
             "id": self.id,
             "capability": self.capability,
             "component_id": self.component_id,
@@ -246,11 +250,17 @@ class PlanTask:
             "compensation": self.compensation,
             "human_poll": self.human_poll,
         }
+        if self.agent_id:
+            # Omit when empty so pre-agent_id plan definitions
+            # stay byte-identical (kernel immutability check).
+            record["agent_id"] = self.agent_id
+        return record
 
     @classmethod
     def from_record(cls, data: dict[str, Any]) -> "PlanTask":
         return cls(
             id=data["id"],
+            agent_id=str(data.get("agent_id", "")),
             capability=data.get("capability", ""),
             component_id=data.get("component_id", ""),
             operation_id=data.get("operation_id", ""),
@@ -729,10 +739,11 @@ class Orchestrator:
     def _validate(self, plan: Plan) -> None:
         if not plan.id or len(plan.id) > 200 or any(ord(c) <= 32 for c in plan.id):
             raise OrchestrationError("invalid plan_id")
-        if not plan.tasks or len(plan.tasks) > 10_000:
-            raise OrchestrationError("plan requires 1..10000 tasks")
-        if isinstance(plan.max_parallel, bool) or not 1 <= plan.max_parallel <= 64:
-            raise OrchestrationError("max_parallel must be between 1 and 64")
+        if not plan.tasks or len(plan.tasks) > 1_000_000:
+            raise OrchestrationError("plan requires 1..1000000 tasks")
+        if isinstance(plan.max_parallel, bool) or not 1 <= plan.max_parallel <= 100000:
+            raise OrchestrationError(
+                "max_parallel must be between 1 and 100000")
         for label, value, cap in (("max_calls", plan.max_calls, 1_000_000), ("max_cost_units", plan.max_cost_units, 1e12), ("max_seconds", plan.max_seconds, 366*86400)):
             if value is not None and (isinstance(value, bool) or not math.isfinite(float(value)) or not 0 < float(value) <= cap):
                 raise OrchestrationError(f"{label} budget out of range")
@@ -1093,7 +1104,8 @@ class Orchestrator:
             # marking the whole ready list would strand waiting tasks
             # beyond max_parallel until a later run() call.
             waiting_attempted.update(task.id for task in batch)
-            with ThreadPoolExecutor(max_workers=plan.max_parallel) as pool:
+            with ThreadPoolExecutor(
+                    max_workers=min(plan.max_parallel, len(batch))) as pool:
                 futures = [
                     pool.submit(self._run_task, plan, task, root, results)
                     for task in batch

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import uuid
+from functools import lru_cache
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -139,6 +140,14 @@ def grant_digest(grant: "DelegationGrant") -> str:
     and deliberately excluded; widening operations/resources/scopes/
     expiry/subject after issuance changes this digest (C2).
     """
+    return _grant_digest_cached(grant)
+
+
+@lru_cache(maxsize=8192)
+def _grant_digest_cached(grant: "DelegationGrant") -> str:
+    # Cached by frozen value: widening any field changes the
+    # key, so tamper detection (C2) is unchanged; a grant
+    # allowing 1000 operations is not re-digested per call.
     return digest({
         "id": grant.id, "issuer": grant.issuer, "subject": grant.subject,
         "operations": sorted(grant.operations), "resources": list(grant.resources),

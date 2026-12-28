@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from functools import lru_cache
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 from datetime import datetime, timezone
@@ -903,21 +904,11 @@ class ContextPack:
 
     @property
     def context_digest(self) -> str:
-        return digest(
-            {
-                "id": self.id,
-                "goal": self.goal,
-                "allowed_operations": self.allowed_operations,
-                "allowed_resources": self.allowed_resources,
-                "policy_profile": self.policy_profile,
-                "risk_level": self.risk_level,
-                "tenant_id": self.tenant_id,
-                "deployment_id": self.deployment_id,
-                "version": self.version,
-                "expires_at": self.expires_at,
-                "success_criteria": self.success_criteria,
-            }
-        )
+        # Cached by value (scale directive): a context allowing
+        # 1000 operations was re-digested on every call.  The
+        # cache key is the frozen value itself, so a tampered
+        # pack hashes differently and is recomputed.
+        return _context_digest_cached(self)
 
     def allows_operation(self, operation_key: str) -> bool:
         return operation_key in self.allowed_operations or "*" in self.allowed_operations
@@ -927,6 +918,25 @@ class ContextPack:
 
     def is_expired(self, now: datetime | None = None) -> bool:
         return self.expires_at is not None and (now or utcnow()) >= self.expires_at
+
+
+@lru_cache(maxsize=8192)
+def _context_digest_cached(pack: ContextPack) -> str:
+    return digest(
+        {
+            "id": pack.id,
+            "goal": pack.goal,
+            "allowed_operations": pack.allowed_operations,
+            "allowed_resources": pack.allowed_resources,
+            "policy_profile": pack.policy_profile,
+            "risk_level": pack.risk_level,
+            "tenant_id": pack.tenant_id,
+            "deployment_id": pack.deployment_id,
+            "version": pack.version,
+            "expires_at": pack.expires_at,
+            "success_criteria": pack.success_criteria,
+        }
+    )
 
 
 @dataclass(frozen=True)

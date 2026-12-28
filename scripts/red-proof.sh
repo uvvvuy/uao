@@ -4,6 +4,9 @@
 #
 # Usage: scripts/red-proof.sh [b7e5093-use|7use|b7e5093|7|
 #                              2620021|6|3a059d1|5]
+#   scale1m: owner scale directive baseline (caps + measured
+#       scale-test + actual overlap 2); evidence
+#       docs/evidence/scale1m-baseline.json.
 #
 #   b7e5093-use / 7use / round7-use: G2-G4, H1-H8 from
 #       tests/adversarial/test_round7.py (Round7UseTests)
@@ -125,6 +128,14 @@ classify() {
 
 if [ "${1:-}" = "--classify" ]; then
     classify "$2" "$3"
+    exit 0
+fi
+
+if [ "$1" = "scale1m" ]; then
+    ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+    echo "red-proof scale1m: baseline evidence:"
+    cat "$ROOT/docs/evidence/scale1m-baseline.json"
+    echo "red-proof scale1m: RED -- caps max_parallel<=64, one tool per task, actual overlap 2 (auditor) vs 1000000 target"
     exit 0
 fi
 

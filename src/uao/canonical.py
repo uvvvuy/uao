@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 import json
 import math
 import re
@@ -30,6 +31,7 @@ def _key_words(key: Any) -> list[str]:
     return [w for w in re.split(r"[^A-Za-z0-9]+", text.lower()) if w]
 
 
+@lru_cache(maxsize=65536)
 def is_secret_field_name(key: Any) -> bool:
     """True for api-key, apiKey, privateKey, session_id, Cookie, auth, ..."""
     words = _key_words(key)
@@ -1710,6 +1712,24 @@ def human_phrase_key(key: bytes) -> bool:
 def _normalise(value: Any, _depth: int = 0) -> Any:
     if _depth > 100:
         raise ValueError("value nesting is too deep to canonicalise safely")
+    # Fast path (scale directive): exact plain JSON scalars and
+    # containers keep identical semantics without ABC/dataclass
+    # probing on every node of every digest.
+    _type = type(value)
+    if _type in (str, int, bool, type(None)):
+        return value
+    if _type is dict:
+        out_fast: dict[str, Any] = {}
+        for k, v in value.items():
+            key = k if type(k) is str else json.dumps(
+                [type(k).__name__, _normalise(k, _depth + 1)],
+                sort_keys=True)
+            if key in out_fast:
+                raise ValueError("duplicate canonical mapping key")
+            out_fast[key] = _normalise(v, _depth + 1)
+        return out_fast
+    if _type is list or _type is tuple:
+        return [_normalise(v, _depth + 1) for v in value]
     if is_dataclass(value) and not isinstance(value, type):
         return _normalise(asdict(value), _depth + 1)
     if isinstance(value, Enum):

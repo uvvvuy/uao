@@ -405,7 +405,7 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(status["tasks"][0]["status"], "blocked_unknown")
 
         with self.assertRaises(OrchestrationError):
-            orchestrator.submit(Plan(id="bad", goal="g", max_parallel=1000, tasks=(
+            orchestrator.submit(Plan(id="bad", goal="g", max_parallel=100001, tasks=(
                 PlanTask(id="a", capability="slow"),)))
         with self.assertRaises(OrchestrationError):
             orchestrator.submit(Plan(id="bad2", goal="g", tasks=(
