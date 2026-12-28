@@ -572,6 +572,10 @@ class Orchestrator:
         self._registered_contexts: set[str] = set()
         self._lock = threading.RLock()
         self._resource_locks: dict[str, threading.Lock] = {}
+        # H-01/INFO-23 (round 6): plan/state saves take a per-key
+        # lock, never the global lock across a kernel call --
+        # holding it serialized every task behind plan_save.
+        self._save_locks: dict[str, threading.RLock] = {}
         self._active = 0
         self.max_concurrent_observed = 0
         self._pending_approval = threading.local()
@@ -617,9 +621,14 @@ class Orchestrator:
                 self.states[state.id] = state
 
     # -- persistence ----------------------------------------------------
-    def _save_plan(self, plan: Plan) -> None:
+    def _save_lock(self, key: str) -> threading.RLock:
         with self._lock:
-            self.plans[plan.id] = plan
+            return self._save_locks.setdefault(key, threading.RLock())
+
+    def _save_plan(self, plan: Plan) -> None:
+        with self._save_lock(f"plan:{plan.id}"):
+            with self._lock:
+                self.plans[plan.id] = plan
             if self._kernel_owned_state:
                 if self.kernel is None:
                     return
@@ -676,8 +685,9 @@ class Orchestrator:
         state.updated_at = utcnow().isoformat()
         if not state.actor_id:
             state.actor_id = self.actor.id
-        with self._lock:
-            self.states[state.id] = state
+        with self._save_lock(f"state:{state.id}"):
+            with self._lock:
+                self.states[state.id] = state
             if self._kernel_owned_state:
                 if self.kernel is None:
                     return
@@ -741,9 +751,11 @@ class Orchestrator:
             raise OrchestrationError("invalid plan_id")
         if not plan.tasks or len(plan.tasks) > 1_000_000:
             raise OrchestrationError("plan requires 1..1000000 tasks")
-        if isinstance(plan.max_parallel, bool) or not 1 <= plan.max_parallel <= 100000:
+        # Round 6 INFO-23: cap at the proven 1000 concurrent
+        # tasks (external counter), not an untested 100000.
+        if isinstance(plan.max_parallel, bool) or not 1 <= plan.max_parallel <= 1000:
             raise OrchestrationError(
-                "max_parallel must be between 1 and 100000")
+                "max_parallel must be between 1 and 1000")
         for label, value, cap in (("max_calls", plan.max_calls, 1_000_000), ("max_cost_units", plan.max_cost_units, 1e12), ("max_seconds", plan.max_seconds, 366*86400)):
             if value is not None and (isinstance(value, bool) or not math.isfinite(float(value)) or not 0 < float(value) <= cap):
                 raise OrchestrationError(f"{label} budget out of range")
@@ -972,8 +984,26 @@ class Orchestrator:
         # which would widen the grant beyond the bound resource.
         resource_set: set[str] = set()
         for task in plan.tasks:
-            matched = [spec for spec in specs
-                       if spec.discovery_tag == task.capability]
+            # Round 6: a pinned task matches only its pinned
+            # spec; a capability task matches by template, and
+            # specs sharing a template derive the same resource
+            # for the same arguments -- computing it per spec
+            # was O(tasks x specs).
+            if task.component_id and task.operation_id:
+                pinned = self.catalog.specs.get(
+                    f"{task.component_id}:{task.operation_id}")
+                matched = [pinned] if pinned is not None else []
+            else:
+                matched = []
+                seen_templates: set[str] = set()
+                for spec in specs:
+                    if spec.discovery_tag != task.capability:
+                        continue
+                    template = spec.resource_template
+                    if template in seen_templates:
+                        continue
+                    seen_templates.add(template)
+                    matched.append(spec)
             if not matched:
                 resource_set.add(task.resource)
             for spec in matched:
@@ -1165,8 +1195,16 @@ class Orchestrator:
                 return f"cost budget exceeded ({plan.max_cost_units} units)"
             plan.calls_used += 1
             plan.cost_used += spec.cost_units
+            budgeted = (plan.max_calls is not None
+                        or plan.max_cost_units is not None
+                        or plan.max_seconds is not None)
+        # Persist counters only when a plan budget needs them
+        # across restart; the root grant budget is enforced in
+        # the kernel either way.  Saving the whole plan record
+        # per task made reservation O(tasks^2) (round 6).
+        if budgeted:
             self._save_plan(plan)
-            return None
+        return None
 
     def score(self, spec: AdapterSpec) -> ScoreBreakdown:
         """Explainable score for one candidate (see score_candidate)."""

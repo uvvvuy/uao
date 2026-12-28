@@ -92,7 +92,8 @@ async def _run_stage_async(
         async def handler(arguments: dict[str, Any]) -> dict[str, Any]:
             if effect_log_path:
                 with open(effect_log_path, "a", encoding="utf-8") as fh:
-                    fh.write(f"{tool_index}\n")
+                    fh.write(
+                        f"{tool_index}:{arguments.get('value')}\n")
             await asyncio.sleep(hold_seconds)
             if arguments.get("inject_failure"):
                 injected["count"] += 1

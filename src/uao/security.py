@@ -6,6 +6,7 @@ is denied rather than guessed at.
 
 from __future__ import annotations
 
+import heapq
 import threading
 import uuid
 from functools import lru_cache
@@ -178,6 +179,12 @@ class DelegationAuthority:
         self.grants: dict[str, DelegationGrant] = {}
         self._states: dict[str, GrantState] = {}
         self._digests: dict[str, str] = {}
+        # Round 6: sibling reservations as a maintained aggregate
+        # per parent (calls, budget), not a scan of every grant
+        # under the authority lock per child issued.
+        self._reserved: dict[str, list[int]] = {}
+        self._reserved_expiry: dict[str, list] = {}
+        self._reserved_counted: set[str] = set()
         if store is not None:
             for grant, state in store.load_grants():
                 self.grants[grant.id] = grant
@@ -187,6 +194,8 @@ class DelegationAuthority:
                     budget_used=int(state.get("budget_used", 0)),
                 )
                 self._digests[grant.id] = grant_digest(grant)
+            for grant in self.grants.values():
+                self._reserved_count(grant)
 
     # -- ledger queries (references in, kernel objects out) -----------
     def verify(self, grant_id: str) -> DelegationGrant | None:
@@ -230,7 +239,53 @@ class DelegationAuthority:
         self.grants[grant.id] = grant
         self._states[grant.id] = state
         self._digests[grant.id] = grant_digest(grant)
+        self._reserved_count(grant)
         return state
+
+    def _remaining(self, grant: DelegationGrant) -> tuple[int, int]:
+        state = self._states[grant.id]
+        return (max(0, grant.max_calls - state.calls_used),
+                max(0, grant.budget_units - state.budget_used))
+
+    def _reserved_count(self, grant: DelegationGrant) -> None:
+        """Add an active child's remaining reservation to its
+        parent aggregate (caller holds the lock, or init)."""
+        parent_id = grant.parent_grant_id
+        if not parent_id or grant.id in self._reserved_counted:
+            return
+        if self._states[grant.id].status != "active" \
+                or grant.is_expired():
+            return
+        calls, budget = self._remaining(grant)
+        aggregate = self._reserved.setdefault(parent_id, [0, 0])
+        aggregate[0] += calls
+        aggregate[1] += budget
+        heapq.heappush(
+            self._reserved_expiry.setdefault(parent_id, []),
+            (grant.expires_at, grant.id))
+        self._reserved_counted.add(grant.id)
+
+    def _reserved_uncount(self, grant: DelegationGrant) -> None:
+        if grant.id not in self._reserved_counted:
+            return
+        self._reserved_counted.discard(grant.id)
+        aggregate = self._reserved.get(grant.parent_grant_id or "")
+        if aggregate is not None:
+            calls, budget = self._remaining(grant)
+            aggregate[0] -= calls
+            aggregate[1] -= budget
+
+    def _reserved_prune(self, parent_id: str) -> tuple[int, int]:
+        """Free expired children's reservations, return aggregate."""
+        heap = self._reserved_expiry.get(parent_id, [])
+        now = utcnow()
+        while heap and heap[0][0] <= now:
+            _expires, child_id = heapq.heappop(heap)
+            child = self.grants.get(child_id)
+            if child is not None:
+                self._reserved_uncount(child)
+        aggregate = self._reserved.get(parent_id, [0, 0])
+        return aggregate[0], aggregate[1]
 
     def _persist_new(self, grant: DelegationGrant, state: GrantState) -> None:
         if self._store is None:
@@ -239,6 +294,7 @@ class DelegationAuthority:
             self._store.save_grant(grant, state)
         except BaseException:
             with self._lock:
+                self._reserved_uncount(grant)
                 self.grants.pop(grant.id, None)
                 self._states.pop(grant.id, None)
                 self._digests.pop(grant.id, None)
@@ -249,6 +305,13 @@ class DelegationAuthority:
         with self._lock:
             for grant in chain:
                 state = self._states[grant.id]
+                if grant.id in self._reserved_counted:
+                    aggregate = self._reserved.get(
+                        grant.parent_grant_id or "")
+                    if aggregate is not None:
+                        calls, budget = self._remaining(grant)
+                        aggregate[0] -= min(1, calls)
+                        aggregate[1] -= min(budget_cost, budget)
                 state.calls_used += 1
                 state.budget_used += budget_cost
                 if self._store is not None:
@@ -262,8 +325,25 @@ class DelegationAuthority:
             self, snapshot: list[tuple[str, GrantState]]) -> None:
         with self._lock:
             for grant_id, state in snapshot:
-                self._states[grant_id] = GrantState(
-                    state.status, state.calls_used, state.budget_used)
+                grant = self.grants.get(grant_id)
+                if grant is not None and \
+                        grant_id in self._reserved_counted:
+                    old_calls, old_budget = self._remaining(grant)
+                    aggregate = self._reserved.get(
+                        grant.parent_grant_id or "")
+                    self._states[grant_id] = GrantState(
+                        state.status, state.calls_used,
+                        state.budget_used)
+                    if aggregate is not None:
+                        new_calls, new_budget = self._remaining(grant)
+                        aggregate[0] += new_calls - old_calls
+                        aggregate[1] += new_budget - old_budget
+                    if state.status != "active":
+                        self._reserved_uncount(grant)
+                else:
+                    self._states[grant_id] = GrantState(
+                        state.status, state.calls_used,
+                        state.budget_used)
 
     def issue_root(
         self,
@@ -381,17 +461,7 @@ class DelegationAuthority:
         # parent itself has left.  (Gateway charging of every ancestor
         # additionally bounds actual consumption.)
         parent_state = self._states[parent.id]
-        siblings = [
-            g for g in self.grants.values()
-            if g.parent_grant_id == parent.id
-            and self._states[g.id].status == "active"
-            and not g.is_expired()
-        ]
-        reserved_calls = sum(
-            max(0, g.max_calls - self._states[g.id].calls_used) for g in siblings)
-        reserved_budget = sum(
-            max(0, g.budget_units - self._states[g.id].budget_used)
-            for g in siblings)
+        reserved_calls, reserved_budget = self._reserved_prune(parent.id)
         if max_calls > parent.max_calls - parent_state.calls_used - reserved_calls:
             raise AuthorizationError("child grants would exceed parent call budget in total")
         if budget_units > parent.budget_units - parent_state.budget_used - reserved_budget:
@@ -435,6 +505,7 @@ class DelegationAuthority:
                         frontier.append(candidate.id)
             previous = [(gid, self._states[gid].status) for gid in affected]
             for gid in affected:
+                self._reserved_uncount(self.grants[gid])
                 self._states[gid].status = "revoked"
             states = [(gid, GrantState(
                 self._states[gid].status, self._states[gid].calls_used,
@@ -447,6 +518,7 @@ class DelegationAuthority:
                 with self._lock:
                     for gid, status in previous:
                         self._states[gid].status = status
+                        self._reserved_count(self.grants[gid])
                 raise
 
 

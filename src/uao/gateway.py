@@ -247,25 +247,46 @@ class ToolGateway:
         # kernel process (kernel/server.py).
         self.__dispatch_token = object()
         _handler_table: dict[str, Handler] = {}
-        _fingerprint = {"value": self._handlers_fingerprint(_handler_table)}
+        # Round 6: fingerprint is maintained incrementally
+        # (XOR of per-entry hashes); recomputing it over every
+        # handler on every execute was O(handlers) per call.
+        _handler_entries: dict[str, int] = {}
+        _fingerprint = {"value": 0}
 
         def _set_handler(operation_key: str, handler: Handler) -> bool:
             replaced = operation_key in _handler_table
+            if replaced:
+                _fingerprint["value"] ^= _handler_entries[operation_key]
+            entry = self._handler_entry_hash(operation_key, handler)
             _handler_table[operation_key] = handler
-            _fingerprint["value"] = self._handlers_fingerprint(_handler_table)
+            _handler_entries[operation_key] = entry
+            _fingerprint["value"] ^= entry
             return replaced
 
         def _remove_handler(operation_key: str) -> bool:
             existed = _handler_table.pop(operation_key, None) is not None
-            _fingerprint["value"] = self._handlers_fingerprint(_handler_table)
+            if existed:
+                _fingerprint["value"] ^= _handler_entries.pop(
+                    operation_key)
             return existed
 
         self.__handlers = types.MappingProxyType(_handler_table)
         self.__set_handler = _set_handler
         self.__remove_handler = _remove_handler
         self.__handler_fingerprint = _fingerprint
+        self.__handler_entries = _handler_entries
         self._active_attempts: set[str] = set()
         self._prepare_lock = threading.RLock()
+        # Ledger lock (round-6 sibling door): every gateway audit
+        # append and in-memory ledger mutation happens under it,
+        # and prepare_many / reservation hold it across their
+        # snapshot-rollback window.  A concurrent execute()
+        # finishing mid-batch therefore waits to record its
+        # outcome instead of appending after the batch snapshot
+        # and being truncated away by the batch rollback.
+        # Handlers never run under it: dispatch releases it with
+        # the prepare lock, and _finish_attempt re-acquires it.
+        self._ledger_lock = threading.RLock()
         self._condition = threading.Condition()
         self.attempts: dict[str, ToolCallAttempt] = {}
         # L-07: suppressed secondary failures are counted and
@@ -313,30 +334,30 @@ class ToolGateway:
         ]
         if not interrupted:
             return
+        # Reverse maps built once: scanning idempotency/cases
+        # per interrupted attempt made kill recovery O(n^2)
+        # (100k attempts at S3, round 6).
+        scoped_by_attempt = {
+            value: key for key, value in self._idempotency.items()}
+        open_case_by_attempt = {
+            case.attempt_id: case
+            for case in self.reconciliation_cases.values()
+            if case.status == "open"}
         with self._store.transaction():
             for attempt in interrupted:
                 attempt.status = "unknown_outcome"
                 attempt.error = attempt.error or "process interrupted before outcome was recorded"
                 attempt.updated_at = utcnow()
-                scoped_key = next(
-                    key for key, value in self._idempotency.items() if value == attempt.id
-                )
+                scoped_key = scoped_by_attempt[attempt.id]
                 self._store.save_attempt(attempt, scoped_key)
-                if not any(
-                    case.attempt_id == attempt.id and case.status == "open"
-                    for case in self.reconciliation_cases.values()
-                ):
+                case = open_case_by_attempt.get(attempt.id)
+                if case is None:
                     case = ReconciliationCase(
                         id=f"recon-{uuid.uuid4().hex[:16]}", attempt_id=attempt.id
                     )
                     self._store.save_case(case)
                     self.reconciliation_cases[case.id] = case
-                else:
-                    case = next(
-                        case
-                        for case in self.reconciliation_cases.values()
-                        if case.attempt_id == attempt.id and case.status == "open"
-                    )
+                    open_case_by_attempt[attempt.id] = case
                 self.audit.append(
                     "tool_call.recovered_unknown_outcome",
                     actor="system",
@@ -348,35 +369,54 @@ class ToolGateway:
                 )
 
     @staticmethod
-    def _handlers_fingerprint(table: Any) -> str:
-        # Fast hash of the same identity tuples (scale directive):
-        # canonical digest() over 1000 handlers on every execute
-        # was O(handlers) with heavy normalisation per call.
+    def _handler_entry_hash(operation_key: str, handler: Any) -> int:
         import hashlib
         hasher = hashlib.sha256()
-        for key in sorted(table):
-            handler = table[key]
-            hasher.update(key.encode())
-            hasher.update(b"\0")
-            hasher.update(str(id(handler)).encode())
-            hasher.update(b"\0")
-            hasher.update(
-                f"{getattr(handler, '__module__', type(handler).__module__)}."
-                f"{getattr(handler, '__qualname__', type(handler).__qualname__)}"
-                .encode())
-            hasher.update(b"\n")
-        return "sha256:" + hasher.hexdigest()
+        hasher.update(operation_key.encode())
+        hasher.update(b"\0")
+        hasher.update(str(id(handler)).encode())
+        hasher.update(b"\0")
+        hasher.update(
+            f"{getattr(handler, '__module__', type(handler).__module__)}."
+            f"{getattr(handler, '__qualname__', type(handler).__qualname__)}"
+            .encode())
+        return int.from_bytes(hasher.digest(), "big")
 
-    def _check_handler_table(self) -> None:
+    def _check_handler_table(
+            self, operation_key: str | None = None) -> None:
         """Refuse execution if the handler table changed without an
-        audited register/replace/remove (Q5/R8 detection)."""
-        current = self._handlers_fingerprint(self.__handlers)
+        audited register/replace/remove (Q5/R8 detection).
+
+        With an operation_key, only that entry is re-hashed: a
+        directly replaced/removed/added handler for the operation
+        being executed is refused; a rogue entry for another
+        operation is refused when that operation executes.  The
+        full-table XOR check runs for batch preparation."""
+        if operation_key is not None:
+            handler = self.__handlers.get(operation_key)
+            expected = self.__handler_entries.get(operation_key)
+            actual = (self._handler_entry_hash(operation_key, handler)
+                      if handler is not None else None)
+            if actual == expected:
+                return
+            with self._ledger_lock:
+                self.audit.append(
+                    "tool_call.handler_table_tampered", actor="system",
+                    subject="handlers",
+                    payload={"operation": operation_key})
+            raise PolicyDenied(
+                "handler table changed without an audited registration; "
+                "refusing to execute")
+        current = 0
+        for key, handler in self.__handlers.items():
+            current ^= self._handler_entry_hash(key, handler)
         if current != self.__handler_fingerprint["value"]:
-            self.audit.append(
-                "tool_call.handler_table_tampered", actor="system",
-                subject="handlers",
-                payload={"expected": self.__handler_fingerprint["value"],
-                         "actual": current})
+            with self._ledger_lock:
+                self.audit.append(
+                    "tool_call.handler_table_tampered", actor="system",
+                    subject="handlers",
+                    payload={"expected": self.__handler_fingerprint["value"],
+                             "actual": current})
             raise PolicyDenied(
                 "handler table changed without an audited registration; "
                 "refusing to execute")
@@ -428,15 +468,16 @@ class ToolGateway:
                 except Exception:  # silent-ok: digest is audit detail only
                     arguments_digest = None
                 try:
-                    self.audit.append(
-                        "tool_call.direct_handler_call_refused",
-                        actor="system", subject=operation_key,
-                        payload={
-                            "operation_key": operation_key,
-                            "arguments_digest": arguments_digest,
-                            "reason": "handler invoked outside "
-                                      "gateway dispatch",
-                        })
+                    with self._ledger_lock:
+                        self.audit.append(
+                            "tool_call.direct_handler_call_refused",
+                            actor="system", subject=operation_key,
+                            payload={
+                                "operation_key": operation_key,
+                                "arguments_digest": arguments_digest,
+                                "reason": "handler invoked outside "
+                                          "gateway dispatch",
+                            })
                 except Exception as suppressed:
                     # L-07: refusal stands; the failed audit
                     # write is counted and named, not swallowed.
@@ -482,7 +523,7 @@ class ToolGateway:
                 f"handler registration requires ENABLED component, "
                 f"{component_id} is {component.state.value}"
             )
-        with self._prepare_lock:
+        with self._prepare_lock, self._ledger_lock:
             replaced = self.__set_handler(
                 operation_key,
                 self._wrap_handler(operation_key, handler))
@@ -496,7 +537,7 @@ class ToolGateway:
             )
 
     def unregister_handler(self, operation_key: str) -> None:
-        with self._prepare_lock:
+        with self._prepare_lock, self._ledger_lock:
             if self.__remove_handler(operation_key):
                 self.audit.append(
                     "tool_call.handler_removed", actor="system",
@@ -678,14 +719,19 @@ class ToolGateway:
         in-flight attempt and then replays its recorded result instead of
         dispatching a second effect.
         """
-        self._check_handler_table()
+        self._check_handler_table(
+            f"{kwargs.get('component_id', '')}:"
+            f"{kwargs.get('operation_id', '')}")
         while True:
             self._prepare_lock.acquire()
+            self._ledger_lock.acquire()
             try:
                 return self._execute_inner(**kwargs)
             except _WaitForAttempt:  # silent-ok: named best-effort path; failure is judged elsewhere
                 pass
             finally:
+                if self._ledger_lock._is_owned():  # type: ignore[attr-defined]
+                    self._ledger_lock.release()
                 if self._prepare_lock._is_owned():  # type: ignore[attr-defined]
                     self._prepare_lock.release()
             with self._condition:
@@ -1206,6 +1252,8 @@ class ToolGateway:
             return prepared
         # Reservation is durable; release the prepare lock so other
         # reservations and handlers proceed in parallel.
+        if self._ledger_lock._is_owned():  # type: ignore[attr-defined]
+            self._ledger_lock.release()
         if self._prepare_lock._is_owned():  # type: ignore[attr-defined]
             self._prepare_lock.release()
         return self._dispatch_prepared(prepared)
@@ -1330,7 +1378,8 @@ class ToolGateway:
             else:
                 raise
         finally:
-            self._active_attempts.discard(prepared.attempt.id)
+            with self._ledger_lock:
+                self._active_attempts.discard(prepared.attempt.id)
             with self._condition:
                 self._condition.notify_all()
         if outcome.raise_error is not None:
@@ -1395,18 +1444,65 @@ class ToolGateway:
         """
         self._check_handler_table()
         results: list[Any] = []
-        with self._prepare_lock:
-            with (self._store.transaction()
-                  if self._store is not None else nullcontext()):
-                for call in calls:
-                    try:
-                        results.append(self._execute_inner(
-                            _defer_dispatch=True, **call))
-                    except (PolicyDenied, ApprovalError,
-                            ValidationError, IdempotencyConflict,
-                            UnknownOutcomeBlocked,
-                            _WaitForAttempt) as exc:
-                        results.append(exc)
+        with self._prepare_lock, self._ledger_lock:
+            # H-02 (round 6): the batch is atomic in memory AND
+            # store.  Snapshot every in-memory ledger the batch
+            # can move; an unexpected failure restores all of it
+            # while the store transaction rolls back, so the two
+            # never diverge (stuck keys, audit sequence gaps).
+            audit_len = len(self.audit.events)
+            attempts_before = dict(self.attempts)
+            idempotency_before = dict(self._idempotency)
+            active_before = set(self._active_attempts)
+            cases_before = dict(self.reconciliation_cases)
+            grants_before = set(self.authority.grants)
+            grant_states = self.authority.snapshot_states(
+                list(self.authority.grants.values()))
+            approvals_before = {
+                approval_id: (approval.status, approval.consumed_at)
+                for approval_id, approval
+                in self.approvals.approvals.items()}
+            try:
+                with (self._store.transaction()
+                      if self._store is not None else nullcontext()):
+                    for call in calls:
+                        try:
+                            results.append(self._execute_inner(
+                                _defer_dispatch=True, **call))
+                        except (PolicyDenied, ApprovalError,
+                                ValidationError, IdempotencyConflict,
+                                UnknownOutcomeBlocked,
+                                _WaitForAttempt) as exc:
+                            results.append(exc)
+            except BaseException:
+                del self.audit.events[audit_len:]
+                self.attempts.clear()
+                self.attempts.update(attempts_before)
+                self._idempotency.clear()
+                self._idempotency.update(idempotency_before)
+                self._active_attempts.clear()
+                self._active_attempts.update(active_before)
+                self.reconciliation_cases.clear()
+                self.reconciliation_cases.update(cases_before)
+                for grant_id in set(self.authority.grants) - grants_before:
+                    self.authority._reserved_uncount(
+                        self.authority.grants[grant_id])
+                    self.authority.grants.pop(grant_id, None)
+                    self.authority._states.pop(grant_id, None)
+                    self.authority._digests.pop(grant_id, None)
+                self.authority.restore_states(grant_states)
+                for approval_id in list(self.approvals.approvals):
+                    if approval_id not in approvals_before:
+                        del self.approvals.approvals[approval_id]
+                for approval_id, (status, consumed_at) in \
+                        approvals_before.items():
+                    approval = self.approvals.approvals.get(approval_id)
+                    if approval is not None:
+                        approval.status = status
+                        approval.consumed_at = consumed_at
+                with self._condition:
+                    self._condition.notify_all()
+                raise
         return results
 
     def finish_many(
@@ -1441,38 +1537,40 @@ class ToolGateway:
         error: str | None = None,
         case: ReconciliationCase | None = None,
     ) -> None:
-        """Persist outcome + audit (+ reconciliation case) atomically."""
-        snapshot = (attempt.status, attempt.result, attempt.error, attempt.updated_at)
-        audit_len_before = len(self.audit.events)
-        attempt.status = status
-        if result is not None:
-            attempt.result = result
-        if error is not None:
-            attempt.error = error
-        attempt.updated_at = utcnow()
-        try:
-            with self._store.transaction() if self._store is not None else nullcontext():
-                if self._store is not None:
-                    self._store.save_attempt(attempt, scoped_key)
+        with self._ledger_lock:
+            """Persist outcome + audit (+ reconciliation case) atomically."""
+            snapshot = (attempt.status, attempt.result, attempt.error, attempt.updated_at)
+            audit_len_before = len(self.audit.events)
+            attempt.status = status
+            if result is not None:
+                attempt.result = result
+            if error is not None:
+                attempt.error = error
+            attempt.updated_at = utcnow()
+            try:
+                with self._store.transaction() if self._store is not None else nullcontext():
+                    if self._store is not None:
+                        self._store.save_attempt(attempt, scoped_key)
+                        if case is not None:
+                            self._store.save_case(case)
                     if case is not None:
-                        self._store.save_case(case)
+                        self.reconciliation_cases[case.id] = case
+                    self.audit.append(
+                        audit_event,
+                        actor=audit_actor,
+                        subject=attempt.operation_key,
+                        payload=audit_payload,
+                    )
+            except BaseException:
+                attempt.status, attempt.result, attempt.error, attempt.updated_at = snapshot
                 if case is not None:
-                    self.reconciliation_cases[case.id] = case
-                self.audit.append(
-                    audit_event,
-                    actor=audit_actor,
-                    subject=attempt.operation_key,
-                    payload=audit_payload,
-                )
-        except BaseException:
-            attempt.status, attempt.result, attempt.error, attempt.updated_at = snapshot
-            if case is not None:
-                self.reconciliation_cases.pop(case.id, None)
-            del self.audit.events[audit_len_before:]
-            raise
-        finally:
-            with self._condition:
-                self._condition.notify_all()
+                    self.reconciliation_cases.pop(case.id, None)
+                del self.audit.events[audit_len_before:]
+                raise
+            finally:
+                with self._condition:
+                    self._condition.notify_all()
+
 
     def reconcile(
         self,
@@ -1569,56 +1667,57 @@ class ToolGateway:
             else:
                 # No signed result: the caller's result is dropped.
                 result = {"reconciled": resolution}
-        case_snapshot = (case.status, case.resolution, case.evidence_refs, case.resolved_at)
-        attempt_snapshot = (attempt.status, attempt.result, attempt.updated_at)
-        audit_len_before = len(self.audit.events)
-        case.status = f"resolved_{resolution}"
-        case.resolution = resolution
-        case.evidence_refs = (*case.evidence_refs, f"{evidence.kind}:{evidence.ref}")
-        case.resolved_at = utcnow()
-        if resolution == "succeeded":
-            attempt.status = "reconciled_succeeded"
-            attempt.result = dict(scrub_value(result or {}))
-        else:
-            # reconciled_failed is terminal and never replays a result.
-            attempt.status = "reconciled_failed"
-            attempt.result = None
-        attempt.updated_at = utcnow()
-        result_digest = digest(attempt.result) if attempt.result is not None else None
-        try:
-            with self._store.transaction() if self._store is not None else nullcontext():
-                if self._store is not None:
-                    scoped_key = next(
-                        key for key, value in self._idempotency.items() if value == attempt.id
+        with self._ledger_lock:
+            case_snapshot = (case.status, case.resolution, case.evidence_refs, case.resolved_at)
+            attempt_snapshot = (attempt.status, attempt.result, attempt.updated_at)
+            audit_len_before = len(self.audit.events)
+            case.status = f"resolved_{resolution}"
+            case.resolution = resolution
+            case.evidence_refs = (*case.evidence_refs, f"{evidence.kind}:{evidence.ref}")
+            case.resolved_at = utcnow()
+            if resolution == "succeeded":
+                attempt.status = "reconciled_succeeded"
+                attempt.result = dict(scrub_value(result or {}))
+            else:
+                # reconciled_failed is terminal and never replays a result.
+                attempt.status = "reconciled_failed"
+                attempt.result = None
+            attempt.updated_at = utcnow()
+            result_digest = digest(attempt.result) if attempt.result is not None else None
+            try:
+                with self._store.transaction() if self._store is not None else nullcontext():
+                    if self._store is not None:
+                        scoped_key = next(
+                            key for key, value in self._idempotency.items() if value == attempt.id
+                        )
+                        self._store.save_attempt(attempt, scoped_key)
+                        self._store.save_case(case)
+                        if evidence.kind == "human_attestation" \
+                                and evidence.envelope is not None:
+                            # Q2: reconciliation attestation artifact.
+                            self._store.save_authority_artifact(
+                                kind="reconciliation",
+                                subject_id=case.id,
+                                envelope=evidence.envelope)
+                    self.audit.append(
+                        "tool_call.reconciled",
+                        actor=resolver_id,
+                        subject=attempt.operation_key,
+                        payload={
+                            "attempt_id": attempt.id,
+                            "reconciliation_case_id": case.id,
+                            "resolution": resolution,
+                            "evidence_kind": evidence.kind,
+                            "evidence_ref": f"{evidence.kind}:{evidence.ref}",
+                            "result_digest": result_digest,
+                        },
                     )
-                    self._store.save_attempt(attempt, scoped_key)
-                    self._store.save_case(case)
-                    if evidence.kind == "human_attestation" \
-                            and evidence.envelope is not None:
-                        # Q2: reconciliation attestation artifact.
-                        self._store.save_authority_artifact(
-                            kind="reconciliation",
-                            subject_id=case.id,
-                            envelope=evidence.envelope)
-                self.audit.append(
-                    "tool_call.reconciled",
-                    actor=resolver_id,
-                    subject=attempt.operation_key,
-                    payload={
-                        "attempt_id": attempt.id,
-                        "reconciliation_case_id": case.id,
-                        "resolution": resolution,
-                        "evidence_kind": evidence.kind,
-                        "evidence_ref": f"{evidence.kind}:{evidence.ref}",
-                        "result_digest": result_digest,
-                    },
-                )
-        except BaseException:
-            case.status, case.resolution, case.evidence_refs, case.resolved_at = case_snapshot
-            attempt.status, attempt.result, attempt.updated_at = attempt_snapshot
-            del self.audit.events[audit_len_before:]
-            raise
-        return case
+            except BaseException:
+                case.status, case.resolution, case.evidence_refs, case.resolved_at = case_snapshot
+                attempt.status, attempt.result, attempt.updated_at = attempt_snapshot
+                del self.audit.events[audit_len_before:]
+                raise
+            return case
 
     def reconcile_auto(self) -> list[str]:
         """Close open cases whose declared outcome_probe can decide."""

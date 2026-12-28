@@ -485,7 +485,7 @@
    "id": "plan-approval-digest-off",
    "killer_test": "tests.adversarial.test_round5.Round5Tests.test_e6_plan_edit_after_approval_refused",
    "mutant": "    if False:",
-   "original": "    if approval is not None and \\\n            approval.get(\"plan_definition_digest\") != \\\n            plan_definition_digest(plan):",
+   "original": "    if approval is not None and \\\n            approval.get(\"plan_definition_digest\") != \\\n            _saved_plan_definition_digest(host, plan_id):",
    "why_ar": "تجاهل مطابقة بصمة تعريف الخطة للوثيقة عند التنفيذ"
   },
   {
@@ -2447,6 +2447,54 @@
    "mutant": "    budget = tasks_per_agent",
    "killer_test": "tests.test_scale1m.MiniStageTests.test_budget_stops_exactly",
    "why_ar": "تجاهل ميزانية الوكيل يجعل الدفعة تتجاوز الميزانية فلا تتوقف عندها بالضبط"
+  },
+  {
+   "id": "m294-approval-records-unlocked",
+   "file": "src/uao/kernel_host.py",
+   "original": "    with host._lock:\n        return [copy.deepcopy(record)\n                for key, record in _approval_memory(host).items()",
+   "mutant": "    if True:\n        return [copy.deepcopy(record)\n                for key, record in _approval_memory(host).items()",
+   "killer_test": "tests.test_audit_fixes_01027.ApprovalMemoryRaceTests.test_records_iteration_never_races_inserts",
+   "why_ar": "إزالة قفل قراءة ذاكرة الاعتمادات تعيد سباق H-01"
+  },
+  {
+   "id": "m295-prepare-many-memory-not-rolled-back",
+   "file": "src/uao/gateway.py",
+   "original": "                del self.audit.events[audit_len:]",
+   "mutant": "                pass  # mutant: memory audit not rolled back",
+   "killer_test": "tests.test_audit_fixes_01027.PrepareManyAtomicityTests.test_unexpected_failure_rolls_back_memory_and_store",
+   "why_ar": "عدم تراجع تدقيق الذاكرة في prepare_many يعيد H-02"
+  },
+  {
+   "id": "m296-max-parallel-untested-cap",
+   "file": "src/uao/orchestrator.py",
+   "original": "not 1 <= plan.max_parallel <= 1000",
+   "mutant": "not 1 <= plan.max_parallel <= 100000",
+   "killer_test": "tests.test_audit_fixes_01027.OrchestratorThousandTests.test_max_parallel_capped_at_proven_1000",
+   "why_ar": "رفع سقف التوازي فوق المثبت 1000 بلا اختبار"
+  },
+  {
+   "id": "m297-sibling-reservation-ignored",
+   "file": "src/uao/security.py",
+   "original": "reserved_calls, reserved_budget = self._reserved_prune(parent.id)",
+   "mutant": "reserved_calls, reserved_budget = (0, 0)",
+   "killer_test": "tests.test_audit_core.ChildGrantTests.test_sibling_totals_cannot_exceed_parent",
+   "why_ar": "تجاهل مجموع حجوزات الأشقاء يتجاوز ميزانية الأب"
+  },
+  {
+   "id": "m298-handler-entry-check-off",
+   "file": "src/uao/gateway.py",
+   "original": "            if actual == expected:\n                return",
+   "mutant": "            if True:\n                return",
+   "killer_test": "tests.test_audit_fixes_01027.HandlerTableTamperTests.test_swapped_handler_refused_per_entry",
+   "why_ar": "تعطيل فحص مدخل المعالج المنفذ يعيد قبول معالج مبدّل بلا تسجيل مدقق"
+  },
+  {
+   "id": "m299-prepare-many-ledger-lock-off",
+   "file": "src/uao/gateway.py",
+   "original": "        with self._prepare_lock, self._ledger_lock:\n            # H-02 (round 6):",
+   "mutant": "        with self._prepare_lock:\n            # H-02 (round 6):",
+   "killer_test": "tests.test_audit_fixes_01027.PrepareManyConcurrentFinishTests.test_concurrent_finish_survives_batch_rollback",
+   "why_ar": "إسقاط قفل الدفتر عن prepare_many يعيد قصّ حدث إكمال متزامن عند تراجع الدفعة وبعث محاولته نشطة"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
@@ -2454,7 +2502,7 @@
  "security_raise_baseline": {
   "src/uao/connectors.py": 4,
   "src/uao/ed25519_verify.py": 21,
-  "src/uao/gateway.py": 18,
+  "src/uao/gateway.py": 19,
   "src/uao/human_signer.py": 3,
   "src/uao/isolation.py": 73,
   "src/uao/kernel/actor_bindings.py": 27,

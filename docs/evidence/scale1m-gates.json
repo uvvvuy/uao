@@ -1,0 +1,161 @@
+{
+ "schema": "uao-scale-gates-evidence/1",
+ "date": "2026-12-28",
+ "version": "0.10.27",
+ "environment": {
+  "python": "3.12.3",
+  "cpu_count": 4,
+  "note_ar": "مضيف واحد، حالة محاكاة موسومة، معالجات انتظار؛ S3 احتاجت TMPDIR على قرص لا tmpfs 512MB"
+ },
+ "note_ar": "بوابتا القتل -9 والميزانية على كل مرحلة S1 وS2 وS3 كما طلب التوجيه؛ شكل ميزانية S1 مهمتان لكل وكيل وميزانية واحدة لأن ميزانية دون استدعاء واحد لا تُصدر؛ مسار المراحل عبر دوال البوابة الداخلية معلن لا عبر المنسّق؛ S4 غير محقق",
+ "gates": [
+  {
+   "gate": "budget",
+   "stage": "S1",
+   "ok": true,
+   "agents": 1000,
+   "tasks_per_agent": 2,
+   "budget_per_agent": 1,
+   "tasks": 2000,
+   "calls_prepared": 1000,
+   "prepare_refused": 1000,
+   "succeeded": 1000,
+   "effects": 1000,
+   "audit_chain_valid": true,
+   "prepare_seconds": 4.138,
+   "batch_seconds": 10.589,
+   "environment": {
+    "cpu_count": 4,
+    "memory_total_kb": 8189768,
+    "ulimit_nofile": 4096,
+    "ulimit_nproc": 27881,
+    "python": "3.12.3",
+    "python_implementation": "CPython",
+    "os": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+    "nodes": 1
+   }
+  },
+  {
+   "gate": "kill",
+   "stage": "S1",
+   "ok": true,
+   "agents": 1000,
+   "tasks_per_agent": 1,
+   "effects_entered_before_kill": 1000,
+   "attempts": 1000,
+   "statuses_after_reopen": {
+    "unknown_outcome": 1000
+   },
+   "audit_events": 4000,
+   "audit_chain_valid": true,
+   "duplicate_effects": 0,
+   "note_ar": "المنقطع unknown_outcome ولا يُعاد دون مصالحة؛ الآثار بعدّاد خارجي",
+   "environment": {
+    "cpu_count": 4,
+    "memory_total_kb": 8189768,
+    "ulimit_nofile": 4096,
+    "ulimit_nproc": 27881,
+    "python": "3.12.3",
+    "python_implementation": "CPython",
+    "os": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+    "nodes": 1
+   }
+  },
+  {
+   "gate": "budget",
+   "stage": "S2",
+   "ok": true,
+   "agents": 1000,
+   "tasks_per_agent": 10,
+   "budget_per_agent": 5,
+   "tasks": 10000,
+   "calls_prepared": 5000,
+   "prepare_refused": 5000,
+   "succeeded": 5000,
+   "effects": 5000,
+   "audit_chain_valid": true,
+   "prepare_seconds": 14.13,
+   "batch_seconds": 24.174,
+   "environment": {
+    "cpu_count": 4,
+    "memory_total_kb": 8189768,
+    "ulimit_nofile": 4096,
+    "ulimit_nproc": 27881,
+    "python": "3.12.3",
+    "python_implementation": "CPython",
+    "os": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+    "nodes": 1
+   }
+  },
+  {
+   "gate": "kill",
+   "stage": "S2",
+   "ok": true,
+   "agents": 1000,
+   "tasks_per_agent": 10,
+   "effects_entered_before_kill": 10000,
+   "attempts": 10000,
+   "statuses_after_reopen": {
+    "unknown_outcome": 10000
+   },
+   "audit_events": 22000,
+   "audit_chain_valid": true,
+   "duplicate_effects": 0,
+   "note_ar": "المنقطع unknown_outcome ولا يُعاد دون مصالحة؛ الآثار بعدّاد خارجي",
+   "environment": {
+    "cpu_count": 4,
+    "memory_total_kb": 8189768,
+    "ulimit_nofile": 4096,
+    "ulimit_nproc": 27881,
+    "python": "3.12.3",
+    "python_implementation": "CPython",
+    "os": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+    "nodes": 1
+   }
+  },
+  {
+   "gate": "budget",
+   "stage": "S3",
+   "ok": true,
+   "agents": 1000,
+   "tasks_per_agent": 100,
+   "budget_per_agent": 50,
+   "tasks": 100000,
+   "calls_prepared": 50000,
+   "prepare_refused": 50000,
+   "succeeded": 50000,
+   "effects": 50000,
+   "audit_chain_valid": true,
+   "prepare_seconds": 340.994,
+   "batch_seconds": 406.453,
+   "environment": {
+    "cpu_count": 4,
+    "memory_total_kb": 8189768,
+    "ulimit_nofile": 4096,
+    "ulimit_nproc": 27881,
+    "python": "3.12.3",
+    "python_implementation": "CPython",
+    "os": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+    "nodes": 1
+   }
+  },
+  {
+   "agents": 1000,
+   "tasks_per_agent": 100,
+   "effects_entered_before_kill": 100000,
+   "attempts": 100000,
+   "statuses_after_reopen": {
+    "unknown_outcome": 100000
+   },
+   "audit_events": 202000,
+   "audit_chain_valid": true,
+   "duplicate_effects": 0,
+   "child_stderr_tail": "",
+   "note_ar": "المنقطع unknown_outcome ولا يُعاد دون مصالحة؛ الآثار بعدّاد خارجي",
+   "gate": "kill",
+   "stage": "S3",
+   "ok": true
+  }
+ ],
+ "all_ok": true
+}

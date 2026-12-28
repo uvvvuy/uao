@@ -783,37 +783,59 @@ def _issued_via(host: HostedSystem, default: str = "owner_envelope") -> str:
 
 
 def _approval_memory(host: HostedSystem) -> dict[str, dict[str, Any]]:
-    memory = getattr(host.kernel, "_plan_approvals_memory", None)
-    if memory is None:
-        memory = {}
-        host.kernel._plan_approvals_memory = memory
-    return memory
+    # H-01 (round 6): every memory-fallback dict access is under
+    # host._lock.  Iterating _approval_memory unlocked while
+    # task transitions inserted attempt_proves rows raised
+    # "dictionary changed size during iteration" and failed
+    # sound tasks at max_parallel>=64.
+    with host._lock:
+        memory = getattr(host.kernel, "_plan_approvals_memory", None)
+        if memory is None:
+            memory = {}
+            host.kernel._plan_approvals_memory = memory
+        return memory
+
+
+def _proves_memory(host: HostedSystem) -> dict[str, dict[str, Any]]:
+    """attempt_proves index rows, in their own dict (H-01):
+    approval iteration never walks a dict that grows per task."""
+    with host._lock:
+        memory = getattr(host.kernel, "_attempt_proves_memory", None)
+        if memory is None:
+            memory = {}
+            host.kernel._attempt_proves_memory = memory
+        return memory
+
+
+def _proves_put(host: HostedSystem, record: dict[str, Any]) -> None:
+    with host._lock:
+        _proves_memory(host)[str(record["id"])] = copy.deepcopy(record)
 
 
 def _approval_records(host: HostedSystem) -> list[dict[str, Any]]:
     if host._store is not None:
         return host._store.load_records("plan_approvals")
-    # Memory fallback shares the dict with attempt_proves rows
-    # (keyed "attempt_proves:<id>"); only approval documents are
-    # approvals, never attempt index rows.
-    return [copy.deepcopy(record)
-            for key, record in _approval_memory(host).items()
-            if not key.startswith("attempt_proves:")]
+    with host._lock:
+        return [copy.deepcopy(record)
+                for key, record in _approval_memory(host).items()
+                if not key.startswith("attempt_proves:")]
 
 
 def _approval_get(host: HostedSystem,
                   approval_id: str) -> dict[str, Any] | None:
     if host._store is not None:
         return host._store.load_record("plan_approvals", approval_id)
-    record = _approval_memory(host).get(approval_id)
-    return copy.deepcopy(record) if record is not None else None
+    with host._lock:
+        record = _approval_memory(host).get(approval_id)
+        return copy.deepcopy(record) if record is not None else None
 
 
 def _approval_put(host: HostedSystem, record: dict[str, Any]) -> None:
     if host._store is not None:
         host._store.save_record("plan_approvals", record)
         return
-    _approval_memory(host)[str(record["id"])] = copy.deepcopy(record)
+    with host._lock:
+        _approval_memory(host)[str(record["id"])] = copy.deepcopy(record)
 
 
 def _approvals_for_plan(host: HostedSystem,
@@ -1071,9 +1093,11 @@ def _revocation_records(
     if host._store is not None:
         return host._store.load_records(
             "plan_approval_revocations")
-    memory = getattr(
-        host.kernel, "_plan_approval_revocations_memory", None)
-    return list(memory.values()) if memory else []
+    with host._lock:
+        memory = getattr(
+            host.kernel, "_plan_approval_revocations_memory", None)
+        return [copy.deepcopy(record)
+                for record in memory.values()] if memory else []
 
 
 def _revocation_for(
@@ -1184,13 +1208,14 @@ def _handle_plan_approval_revoke(
         host._store.save_record(
             "plan_approval_revocations", revocation_record)
     else:
-        memory = getattr(
-            host.kernel,
-            "_plan_approval_revocations_memory", None)
-        if memory is None:
-            memory = {}
-            host.kernel._plan_approval_revocations_memory = memory
-        memory[envelope_digest] = revocation_record
+        with host._lock:
+            memory = getattr(
+                host.kernel,
+                "_plan_approval_revocations_memory", None)
+            if memory is None:
+                memory = {}
+                host.kernel._plan_approval_revocations_memory = memory
+            memory[envelope_digest] = copy.deepcopy(revocation_record)
     if host._store is not None:
         host._store.save_authority_artifact(
             kind="plan_approval_revoke",
@@ -2282,6 +2307,71 @@ def _orchestration_put(host: HostedSystem, kind: str,
     with host._lock:
         host._orchestration_memory[kind][str(record["id"])] = \
             copy.deepcopy(record)
+        if kind == "plans":
+            index = getattr(host, "_plan_task_index", None)
+            if index is not None:
+                index.pop(str(record["id"]), None)
+
+
+def _plan_task_lookup(
+        host: HostedSystem, plan_id: str, task_id: str,
+) -> tuple[bool, dict[str, Any] | None, str | None]:
+    """(plan_exists, task_record, definition_digest) without
+    deep-copying the whole plan per task (round 6: at 1000
+    tasks that copy made reservation O(tasks^2)).  The digest
+    is computed only when the caller asks via a bound approval;
+    here it is returned lazily as None and computed by
+    _plan_definition_digest_of when needed."""
+    if host._store is not None:
+        plan = host._store.load_record("orchestration_plans", plan_id)
+        if plan is None:
+            return False, None, None
+        task = next(
+            (item for item in plan.get("tasks", [])
+             if isinstance(item, dict) and item.get("id") == task_id),
+            None)
+        return True, copy.deepcopy(task) if task else None, None
+    with host._lock:
+        plan = host._orchestration_memory["plans"].get(plan_id)
+        if plan is None:
+            return False, None, None
+        index = getattr(host, "_plan_task_index", None)
+        if index is None:
+            index = {}
+            host._plan_task_index = index
+        tasks_by_id = index.get(plan_id)
+        if tasks_by_id is None:
+            tasks_by_id = {
+                item.get("id"): item
+                for item in plan.get("tasks", [])
+                if isinstance(item, dict)}
+            index[plan_id] = tasks_by_id
+        task = tasks_by_id.get(task_id)
+        task_copy = copy.deepcopy(task) if task else None
+    return True, task_copy, None
+
+
+def _saved_plan_definition_digest(
+        host: HostedSystem, plan_id: str) -> str | None:
+    """Digest of the saved definition, computed only when a
+    bound approval must be measured against it."""
+    if host._store is not None:
+        plan = host._store.load_record("orchestration_plans", plan_id)
+        return plan_definition_digest(plan) if plan else None
+    with host._lock:
+        plan = host._orchestration_memory["plans"].get(plan_id)
+    # Records are replaced whole, never mutated in place.
+    return plan_definition_digest(plan) if plan else None
+
+
+def _saved_plan_status(
+        host: HostedSystem, plan_id: str) -> str | None:
+    if host._store is not None:
+        plan = host._store.load_record("orchestration_plans", plan_id)
+        return str(plan.get("status") or "") if plan else None
+    with host._lock:
+        plan = host._orchestration_memory["plans"].get(plan_id)
+        return str(plan.get("status") or "") if plan else None
 
 
 def _attempt_proves_record(host: HostedSystem,
@@ -2289,7 +2379,14 @@ def _attempt_proves_record(host: HostedSystem,
     """Kernel attempt_proves index row (MAC'd in store)."""
     if host._store is not None:
         return host._store.load_record("attempt_proves", attempt_id)
-    return _approval_memory(host).get(f"attempt_proves:{attempt_id}")
+    with host._lock:
+        record = _proves_memory(host).get(attempt_id)
+        if record is None:
+            # Legacy rows written into the approval dict before
+            # the H-01 split remain readable, never writable.
+            record = _approval_memory(host).get(
+                f"attempt_proves:{attempt_id}")
+        return copy.deepcopy(record) if record is not None else None
 
 
 def _validate_attempt_evidence(host: HostedSystem, signer_id: str,
@@ -2533,8 +2630,9 @@ def _validate_plan_task_execute(
             "idempotency_key for a plan task is derived by the "
             "kernel from plan_id/task_id/attempt_no; a "
             "carrier-chosen idempotency key is refused")
-    plan = _orchestration_get(host, "plans", plan_id)
-    if plan is None:
+    plan_exists, task, _unused = _plan_task_lookup(
+        host, plan_id, task_id)
+    if not plan_exists:
         raise AuthorizationError(
             f"plan task execute for unknown plan_id {plan_id!r}; "
             "save the plan with plan_save first")
@@ -2570,16 +2668,12 @@ def _validate_plan_task_execute(
                 "execution")
     if approval is not None and \
             approval.get("plan_definition_digest") != \
-            plan_definition_digest(plan):
+            _saved_plan_definition_digest(host, plan_id):
         raise AuthorizationError(
             "plan definition digest does not match the owner's "
             f"approval {approval.get('id')!r} bound to this "
             f"session/grant for plan {plan_id!r}; refusing to "
             "execute a definition that document did not sign")
-    task = next(
-        (item for item in plan.get("tasks", [])
-         if isinstance(item, dict) and item.get("id") == task_id),
-        None)
     if task is None:
         raise AuthorizationError(
             f"task_id {task_id!r} is not a task of plan "
@@ -2813,9 +2907,9 @@ def _handle_plan_save(host: HostedSystem, signer_id: str,
     # the latest -- documents A and B may approve different
     # definitions of one plan_id).
     registered = _approvals_for_plan(host, plan_id)
+    record_digest = plan_definition_digest(record)
     if registered and not any(
-            approval.get("plan_definition_digest")
-            == plan_definition_digest(record)
+            approval.get("plan_definition_digest") == record_digest
             for approval in registered):
         raise AuthorizationError(
             "plan definition digest does not match the owner's "
@@ -2823,9 +2917,10 @@ def _handle_plan_save(host: HostedSystem, signer_id: str,
             f"{[r.get('id') for r in registered]} for "
             f"plan {plan_id!r}; the carrier cannot edit an "
             "approved plan (task, argument, resource or budget)")
-    existing = _orchestration_get(host, "plans", plan_id)
-    if existing is not None and plan_definition_digest(existing) != \
-            plan_definition_digest(record):
+    existing_status = _saved_plan_status(host, plan_id)
+    existing = existing_status is not None
+    if existing and _saved_plan_definition_digest(host, plan_id) != \
+            record_digest:
         raise AuthorizationError(
             f"plan {plan_id!r} already exists with a different "
             "definition; plan definitions are immutable in the kernel")
@@ -2848,7 +2943,7 @@ def _handle_plan_save(host: HostedSystem, signer_id: str,
                     f"task {task_id!r} is not succeeded/compensated "
                     "in the kernel task records")
     _orchestration_put(host, "plans", record)
-    if existing is None or existing.get("status") != status:
+    if not existing or existing_status != status:
         host.kernel.audit.append(
             "orchestration.plan_saved", actor=signer_id,
             subject=plan_id,
@@ -2907,15 +3002,13 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
         # The actor reference must be bound to the signing wrapper
         # (T2); identity is never taken from the payload alone.
         _resolve_actor(host, signer_id, {"actor_id": actor_id})
-    plan = _orchestration_get(host, "plans", plan_id)
-    if plan is None:
+    plan_exists, task_definition, _unused = _plan_task_lookup(
+        host, plan_id, task_id)
+    if not plan_exists:
         raise ValidationError(
             f"task_transition for unknown plan_id {plan_id!r}; "
             "save the plan with plan_save first")
-    plan_task_ids = {
-        task.get("id") for task in plan.get("tasks", [])
-        if isinstance(task, dict)}
-    if task_id not in plan_task_ids:
+    if task_definition is None:
         raise ValidationError(
             f"task_id {task_id!r} is not a task of plan {plan_id!r}")
     record_id = f"{plan_id}:{task_id}"
@@ -2985,10 +3078,7 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
                 "task_transition approval_id does not name an "
                 "approval in the kernel; it cannot be seeded "
                 "into the task record")
-    task_definition = next(
-        (item for item in plan.get("tasks", [])
-         if isinstance(item, dict) and item.get("id") == task_id),
-        {})
+    task_definition = task_definition or {}
     retries = task_definition.get("retries", 0)
     if isinstance(retries, bool) or not isinstance(retries, int) \
             or not 0 <= retries <= 10:
@@ -3188,8 +3278,7 @@ def _handle_task_transition(host: HostedSystem, signer_id: str,
         if host._store is not None:
             host._store.save_record("attempt_proves", proves_record)
         else:
-            _approval_memory(host)[
-                f"attempt_proves:{attempt.id}"] = proves_record
+            _proves_put(host, proves_record)
     host.kernel.audit.append(
         "orchestration.task_transition",
         actor=actor_id or signer_id, subject=record_id,

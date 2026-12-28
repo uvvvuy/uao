@@ -27,6 +27,7 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="uao-scale-kill-"))
     state = work / "state.db"
     effects = work / "effects.log"
+    child_err = open(work / "child.err", "w", encoding="utf-8")
     child = subprocess.Popen(
         [sys.executable, "-c", f"""
 import sys
@@ -36,9 +37,9 @@ run_stage(agents={agents}, tools={agents},
           tasks_per_agent={per_agent}, hold_seconds=60,
           state_path={str(state)!r},
           effect_log_path={str(effects)!r})
-"""], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+"""], stdout=subprocess.DEVNULL, stderr=child_err)
     target = agents * per_agent
-    deadline = time.time() + 600
+    deadline = time.time() + 3600
     entered = 0
     while time.time() < deadline:
         if effects.exists():
@@ -48,8 +49,10 @@ run_stage(agents={agents}, tools={agents},
         if child.poll() is not None:
             break
         time.sleep(0.2)
-    child.send_signal(signal.SIGKILL)
+    if child.poll() is None:
+        child.send_signal(signal.SIGKILL)
     child.wait()
+    child_err.close()
     from uao.kernel import Kernel
     from uao.storage import SQLiteStore
     store = SQLiteStore(str(state))
@@ -66,13 +69,18 @@ run_stage(agents={agents}, tools={agents},
         "audit_chain_valid": kernel.audit.verify(),
         "duplicate_effects": (
             entered - len(set(effects.read_text().splitlines()))
-            if per_agent == 1 and effects.exists() else None),
+            if effects.exists() else None),
+        "child_stderr_tail": (
+            (work / "child.err").read_text(
+                encoding="utf-8", errors="replace")[-500:]
+            if entered < target else ""),
         "note_ar": "المنقطع unknown_outcome ولا يُعاد دون مصالحة؛ "
                    "الآثار بعدّاد خارجي",
     }
     print(json.dumps(report, ensure_ascii=False))
     ok = (entered >= target
           and statuses.get("unknown_outcome", 0) == target
+          and report["duplicate_effects"] == 0
           and report["audit_chain_valid"])
     return 0 if ok else 1
 
