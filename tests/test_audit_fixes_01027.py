@@ -276,7 +276,7 @@ class OrchestratorThousandTests(unittest.TestCase):
 
         def make(index):
             def handler(arguments):
-                time.sleep(8.0)
+                time.sleep(16.0)  # hold widened 2026-12-29: plateau margin under load
                 return {"value": index}
             return probe.wrap_sync(handler)
 

@@ -37,7 +37,7 @@ def valid_manifest() -> dict:
 
 
 class JsonSchemaValidatorTests(unittest.TestCase):
-    def test_all_thirteen_contracts_load_and_meta_check(self):
+    def test_all_fourteen_contracts_load_and_meta_check(self):
         schemas = load_contract_schemas()
         self.assertEqual(len(schemas), 14)
         for name, schema in schemas.items():

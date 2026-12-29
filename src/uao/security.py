@@ -375,14 +375,16 @@ class DelegationAuthority:
             raise ValidationError("grant ttl, max_calls, budget, and depth must be positive")
         if not subject.strip() or not operations or not resources:
             raise ValidationError("grant subject, operations, and resources are required")
+        issued_at = utcnow()
         grant = DelegationGrant(
+            issued_at=issued_at,
             id=f"grant-{uuid.uuid4().hex[:16]}",
             issuer=issuer.id,
             subject=subject,
             operations=operations,
             resources=resources,
             scopes=scopes,
-            expires_at=utcnow() + timedelta(seconds=ttl_seconds),
+            expires_at=issued_at + timedelta(seconds=ttl_seconds),
             max_calls=max_calls,
             depth_remaining=depth_remaining,
             tenant_id=issuer.tenant_id,
@@ -453,9 +455,17 @@ class DelegationAuthority:
             raise AuthorizationError("child grant would widen scopes")
         if "*" not in parent.scopes and not scopes.issubset(parent.scopes):
             raise AuthorizationError("child grant would widen scopes")
-        expires_at = utcnow() + timedelta(seconds=ttl_seconds)
-        if expires_at > parent.expires_at:
+        # Narrower-or-equal TTL (docs/SECURITY.md): a child TTL equal to
+        # the parent's own TTL is allowed; its expiry is capped at the
+        # parent's expiry so it can never outlive the parent. A TTL
+        # wider than the parent's own is refused. Audit LOW on 0.10.27:
+        # equal TTL was refused because the parent was issued earlier.
+        parent_ttl = (parent.expires_at - parent.issued_at).total_seconds()
+        if ttl_seconds > parent_ttl:
             raise AuthorizationError("child grant would outlive its parent")
+        expires_at = min(
+            utcnow() + timedelta(seconds=ttl_seconds), parent.expires_at
+        )
         # Sibling reservations count against the parent: the sum of all
         # children's remaining calls/budget may never exceed what the
         # parent itself has left.  (Gateway charging of every ancestor

@@ -1,7 +1,7 @@
 """Q8/R13: linear-time schema pattern matcher.
 
 Catastrophic patterns are refused fail-closed at schema-check time;
-every pattern in the thirteen contracts (and the example strings) is
+every pattern in the fourteen contracts (and the example strings) is
 accepted and agrees with ``re`` -- ``re`` appears here only as the
 comparison oracle, never in the execution path.
 """

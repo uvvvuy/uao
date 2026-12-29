@@ -1833,8 +1833,23 @@ _SECRET_VALUES: set[str] = set()
 _SECRET_VALUES_LOCK = threading.RLock()
 _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(r"(?i)\b(?:authorization|cookie|set-cookie|x-api-key|api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|session(?:id)?|password|passwd|secret|private[-_ ]?key)\s*[:=](?!//)\s*[^\s,;]+"),
-    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b"),
+    # Free-text key=value / key: value for every common secret key name,
+    # bare or segmented (token, client_secret, auth-token, apiKey, ...),
+    # quoted or not. Segment boundaries keep ordinary words (author,
+    # secretary) intact. Audit MEDIUM on 0.10.27: token= and
+    # client_secret: leaked an unregistered secret into the handler
+    # error, the audit payload and the result.
+    re.compile(
+        r"(?i)\b[a-z0-9_-]*?"
+        r"(?:token|secret|password|passwd|passphrase|pwd|credentials?"
+        r"|api[-_]?key|access[-_]?key|secret[-_]?key|private[-_]?key"
+        r"|client[-_]?secret|session(?:[-_]?id)?|cookie|authorization"
+        r"|auth(?:[-_]?(?:token|key|secret))?)s?[0-9]*"
+        r"(?:[-_][a-z0-9]+){0,3}"
+        r"[\"']?\s*[:=](?!//)\s*"
+        r"(?:\"[^\"]*\"|'[^']*'|[^\s,;&)\]}>\"']+)"
+    ),
+    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16})\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
 )

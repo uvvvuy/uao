@@ -2495,6 +2495,22 @@
    "mutant": "        with self._prepare_lock:\n            # H-02 (round 6):",
    "killer_test": "tests.test_audit_fixes_01027.PrepareManyConcurrentFinishTests.test_concurrent_finish_survives_batch_rollback",
    "why_ar": "إسقاط قفل الدفتر عن prepare_many يعيد قصّ حدث إكمال متزامن عند تراجع الدفعة وبعث محاولته نشطة"
+  },
+  {
+   "id": "m300-scrub-bare-token-off",
+   "file": "src/uao/canonical.py",
+   "original": "r\"(?:token|secret|password|passwd|passphrase|pwd|credentials?\"",
+   "mutant": "r\"(?:secret|password|passwd|passphrase|pwd|credentials?\"",
+   "killer_test": "tests.test_audit_fixes_01028.FreeTextScrubTests.test_every_secret_key_form_is_scrubbed",
+   "why_ar": "حذف token المجردة من حجب النص الحر يعيد تسرب token= إلى الخطأ والتدقيق والنتيجة"
+  },
+  {
+   "id": "m301-equal-ttl-child-refused",
+   "file": "src/uao/security.py",
+   "original": "if ttl_seconds > parent_ttl:",
+   "mutant": "if ttl_seconds >= parent_ttl:",
+   "killer_test": "tests.test_audit_fixes_01028.EqualTtlChildGrantTests.test_equal_ttl_child_is_allowed_and_never_outlives_parent",
+   "why_ar": "رفض المساواة في عمر المنحة الفرعية يخالف سياسة أضيق أو مساوٍ"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

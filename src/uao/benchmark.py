@@ -90,7 +90,7 @@ REFERENCE_TASKS: tuple[ReferenceTask, ...] = (
     ReferenceTask(
         id="contract_and_inbox_validation",
         title_ar="تحقق عقد وبيان inbox ثابت",
-        description_ar="التحقق من أمثلة العقود الثلاثة عشر ومن بيان قدرة inbox دون تنفيذ أي كود وارد.",
+        description_ar="التحقق من أمثلة العقود الأربعة عشر ومن بيان قدرة inbox دون تنفيذ أي كود وارد.",
         expected="all_contracts_valid",
     ),
 )

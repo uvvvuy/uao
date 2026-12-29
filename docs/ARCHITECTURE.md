@@ -11,7 +11,7 @@
 | `uao.security` | التفويض المضيّق، محرك السياسة Fail Closed، الموافقات المرتبطة بالبصمة، سجل التدقيق Hash Chain |
 | `uao.gateway` | بوابة الأدوات: قصد قبل الأثر، idempotency، نتيجة مجهولة ومصالحة |
 | `uao.inbox` | اكتشاف manifest وحجره، تحقق دلالي، وخط فحص/اختبار/اعتماد/تفعيل دون تنفيذ وارد |
-| `uao.schema_validation` | مدقق JSON Schema محلي للعقود الثلاثة عشر بأخطاء بمسار الحقل ورفض fail-closed |
+| `uao.schema_validation` | مدقق JSON Schema محلي للعقود الأربعة عشر بأخطاء بمسار الحقل ورفض fail-closed |
 | `uao.demo` | وكيل تجريبي + أداة قراءة + أداة كتابة قابلة للتراجع |
 | `uao.storage` | مخزن SQLite أحادي الكاتب بإصدار مخطط، معاملات ذرية، تحقق سلامة وتدقيق |
 | `uao.cli` | أوامر demo/status/validate/list/scan-inbox وخط inbox مع رسائل عربية |

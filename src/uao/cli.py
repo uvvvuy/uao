@@ -2229,7 +2229,7 @@ def main(argv: list[str] | None = None) -> int:
                         for name, schema in sorted(schemas.items())
                     ],
                     "count": len(schemas),
-                    "message_ar": "هذه هي عقود UAO الثلاثة عشر التي يتحقق منها المدقق المحلي.",
+                    "message_ar": "هذه هي عقود UAO الأربعة عشر التي يتحقق منها المدقق المحلي.",
                 }
             )
             return 0 if len(schemas) == 13 else 1

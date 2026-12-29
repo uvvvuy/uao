@@ -1,7 +1,7 @@
 {
- "abi": 32,
+ "abi": 33,
  "files": {
-  "src/uao/canonical.py": "c1c84034a7528e842283e62832617027dbaf8dbd3189b8f7532eadaae94a7865",
+  "src/uao/canonical.py": "46a74934825465c3142abb1dfd05762507de2b573013cca13226e42205c8ab51",
   "src/uao/errors.py": "7f092307ec87b86c41b2b2e8ba71316beeea90587720e63110d4598807c2978b",
   "src/uao/gateway.py": "1132624adc3b762ac625d2a031ff3089836220348757bcd385ef042e05be40e4",
   "src/uao/kernel/__init__.py": "fe15037ab142396757e722bb3a73d5eb534278674ba20afd9962573b27aaeb72",
@@ -17,6 +17,6 @@
   "src/uao/kernel/server.py": "2f160680bcbe76bad018ada6b188deb481010d4b21ac9eefda2108be75c8b99e",
   "src/uao/models.py": "2384668d81c82796c33483b0561d7355458c14e8ed9db6d0f3719e0bbca99c3a",
   "src/uao/registry.py": "54296e26a890f5825e8d4aab23f738c162c07f97cd7b7d65b09784ccd386c7e9",
-  "src/uao/security.py": "371fab6aab16b2555a7b4a8b5c6ae25a04d3c8a8dec54eb31b9b34771cf97e9b"
+  "src/uao/security.py": "9217a6bc09699007ea45bd5fcc7c3c75954346eaaf013a7d136814b056dd6243"
  }
 }
