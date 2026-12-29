@@ -42,7 +42,26 @@ def is_secret_field_name(key: Any) -> bool:
         return False
     if any(word in _SECRET_WORDS for word in words):
         return True
+    # A signing/encryption/master *_key field is a secret name
+    # (signing_key, encryptionKey). The generic *_key suffix is
+    # claimed only in free text (see _SECRET_PATTERNS): in structured
+    # data this codebase's *_key fields are mostly identifiers
+    # (operation_key, idempotency_key), and redacting those in audit
+    # payloads broke external verification. A bare "key" field is
+    # likewise too common to claim, and "monkey" is one word.
+    if len(words) > 1 and words[-1] == "key" and any(
+        word in {"signing", "encryption", "master"} for word in words[:-1]
+    ):
+        return True
+    # otp/pin/salt/jwt/passcode only as an edge segment: a middle
+    # segment is usually prose in an identifier
+    # (state_classification_pin_mac_invalid is a pinned class).
+    if words[0] in {"otp", "pin", "salt", "jwt", "passcode"} or \
+            words[-1] in {"otp", "pin", "salt", "jwt", "passcode"}:
+        return True
     joined = "".join(words)
+    if joined == "verificationcode":
+        return True
     return any(marker in joined for marker in _SECRET_JOINED)
 
 
@@ -1831,39 +1850,130 @@ def contains_secret_field(value: Any, _depth: int = 0) -> bool:
 
 _SECRET_VALUES: set[str] = set()
 _SECRET_VALUES_LOCK = threading.RLock()
+# A bracketed value is matched whole, closing bracket included, and
+# may contain spaces: scrubbing must be idempotent and never mangle
+# its own placeholder -- ``Authorization: Bearer ...`` first becomes
+# ``Authorization: [REDACTED]``, and a value class allowing ``[`` but
+# not ``]`` turned that into ``[REDACTED]]`` (LOW-03 on 0.10.28).
+# Quoted values are escape-aware so an escaped quote cannot end them
+# early. An unquoted value continues across a comma/semicolon only
+# when the next chunk is not another ``name=`` field, so
+# ``token=abc,<secret>`` cannot leak its tail.
+_SCRUB_VALUE = (
+    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
+    r"|\[[^\]\n]*?\]|\{[^}\n]*?\}|\([^)\n]*?\)|<[^>\n]*?>"
+    r"|[^\s,;&)\]}>\"']+(?:[,;](?![a-z0-9_-]+=)[^\s,;&=)\]}>\"']+)*)"
+)
+# Separators between a secret name and its value, sibling forms
+# included: =>, :=, ->, fullwidth colon/equals, percent-encoded
+# =/ :. The prose form "the token is ..." is its own
+# pattern below, without a segment suffix.
+_SCRUB_SEP = r"\s*(?:=>|:=|->|[:=：＝]|%3[da])(?!//)\s*"
 _SECRET_PATTERNS = (
     # PEM first: a key=value pass ahead of it would consume
     # ``api_key: -----BEGIN`` and leave the key body behind
-    # (sibling of LOW-03 on 0.10.28).
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
-    re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
-    # Free-text key=value / key: value for every common secret key name,
-    # bare or segmented (token, client_secret, auth-token, apiKey, ...),
-    # quoted or not. Segment boundaries keep ordinary words (author,
-    # secretary) intact. Audit MEDIUM on 0.10.27: token= and
-    # client_secret: leaked an unregistered secret into the handler
-    # error, the audit payload and the result.
-    re.compile(
-        r"(?i)\b[a-z0-9_-]*?"
+    # (sibling of LOW-03 on 0.10.28). The class covers PGP and
+    # OPENSSH blocks, any case, and a truncated block with no END
+    # (which redacts to end of text: a cut-off private key has no
+    # safe tail to preserve).
+    (re.compile(
+        r"(?is)-----BEGIN [A-Z0-9 ]*?PRIVATE KEY(?: BLOCK)?-----"
+        r".*?(?:-----END [A-Z0-9 ]*?PRIVATE KEY(?: BLOCK)?-----|\Z)"),
+     "[REDACTED]"),
+    # Credentials embedded in a connection URL have no key name:
+    # postgres://user:<secret>@db leaked whole (0.10.29 attack).
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]*:[^\s/]*@"),
+     r"\1[REDACTED]@"),
+    # A Cookie/Set-Cookie header carries every pair on the line, not
+    # just the first: "Cookie: a=1; sid2=<secret>" leaked sid2.
+    (re.compile(r"(?i)\b(?:set-)?cookie\s*[:=]\s*[^\r\n]+"), "[REDACTED]"),
+    # Digest parameters: response= is the credential proof; the
+    # generic pass alone redacted only the word "Digest".
+    (re.compile(
+        r"(?i)\bdigest\s+(?:[a-z][a-z0-9_-]*="
+        r"(?:\"(?:\\.|[^\"\\])*\"|[^\s,]+)(?:\s*,\s*)?)+"),
+     "[REDACTED]"),
+    (re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
+     "[REDACTED]"),
+    # XML element / secret-named tag with attributes: no = or :
+    # separator exists for the generic pass to anchor on.
+    (re.compile(
+        r"(?is)<([a-z0-9_-]*?(?:token|secret|password|passwd|passphrase"
+        r"|credentials?|api[-_]?key|private[-_]?key|client[-_]?secret"
+        r"|session|cookie|authorization|otp|pin|salt|signature|jwt"
+        r"|bearer|private|(?:[a-z0-9]+[-_])?key))>(?:.*?)</\1\s*>"),
+     "[REDACTED]"),
+    (re.compile(
+        r"(?i)<[a-z0-9_-]*?(?:token|secret|password|passwd|passphrase"
+        r"|credentials?|api[-_]?key|private[-_]?key|client[-_]?secret"
+        r"|session|cookie|authorization|otp|pin|salt|signature|jwt"
+        r"|bearer|private|(?:[a-z0-9]+[-_])?key)\s[^>]*>"),
+     "[REDACTED]"),
+    # A passphrase is multi-word by nature: "password: correct horse
+    # <secret> staple" leaked every word after the first, so a
+    # password/passphrase value runs to end of line.
+    (re.compile(
+        r"(?i)\b[a-z0-9_-]*?(?:password|passphrase|passwd)s?[0-9]*"
+        r"(?:[-_][a-z0-9]+){0,3}[\"'\]]?\s*[:：]\s*[^\r\n]+"),
+     "[REDACTED]"),
+    # Prose form "the token is <secret>", with no segment suffix:
+    # a suffixed name plus "is" ate identifiers in prose
+    # ("session-forged is unbacked").
+    (re.compile(
+        r"(?i)\b[a-z0-9_-]*?(?:token|secret|password|passphrase"
+        r"|api[-_ ]?key|client[-_]?secret|authorization|cookie"
+        r"|session|credentials?)s?\s+is\s+" + _SCRUB_VALUE),
+     "[REDACTED]"),
+    # Free-text key=value / key: value for every common secret key
+    # name, bare or segmented (token, client_secret, auth-token,
+    # apiKey, ...), quoted or not. Segment boundaries keep ordinary
+    # words (author, secretary) intact. Audit MEDIUM on 0.10.27:
+    # token= and client_secret: leaked an unregistered secret into
+    # the handler error, the audit payload and the result.
+    (re.compile(
+        r"(?i)[\[\"']?\b[a-z0-9_-]*?"
         r"(?:token|secret|password|passwd|passphrase|pwd|credentials?"
-        r"|api[-_]?key|access[-_]?key|secret[-_]?key|private[-_]?key"
+        r"|api[-_ ]?key|access[-_]?key|secret[-_]?key|private[-_]?key"
         r"|client[-_]?secret|session(?:[-_]?id)?|cookie|authorization"
-        r"|auth(?:[-_]?(?:token|key|secret))?)s?[0-9]*"
+        r"|auth(?:[-_]?(?:token|key|secret))?"
+        r"|verification[-_ ]?code|otp|pin|salt|signature|jwt|bearer|passcode"
+        r"|private)s?[0-9]*"
         r"(?:[-_][a-z0-9]+){0,3}"
-        r"[\"']?\s*[:=](?!//)\s*"
-        # A bracketed value is matched whole, closing bracket
-        # included: scrubbing must be idempotent and never mangle
-        # its own placeholder -- ``Authorization: Bearer ...``
-        # first becomes ``Authorization: [REDACTED]``, and a value
-        # class allowing ``[`` but not ``]`` turned that into
-        # ``[REDACTED]]`` (LOW-03 on 0.10.28). Quoted values are
-        # escape-aware so an escaped quote cannot end them early.
-        r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
-        r"|\[[^\]\s]*\]|\{[^}\s]*\}|\([^)\s]*\)|<[^>\s]*>"
-        r"|[^\s,;&)\]}>\"']+)"
-    ),
-    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16})\b"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+        r"[\"'\]]?" + _SCRUB_SEP + _SCRUB_VALUE),
+     "[REDACTED]"),
+    # The generic *_key suffix (signing_key, encryption-key,
+    # "api key", signingKey, bare key=), anchored at a word boundary
+    # with a separator or camel hump so "monkey=" survives.
+    (re.compile(
+        r"(?i)[\[\"']?\b(?:[a-z0-9]+[-_ ])?keys?[0-9]*"
+        r"(?:[-_][a-z0-9]+){0,3}[\"'\]]?" + _SCRUB_SEP + _SCRUB_VALUE),
+     "[REDACTED]"),
+    (re.compile(
+        r"(?-i:\b[a-z0-9]+Keys?[0-9]*)" + r"(?i:[\"'\]]?" + _SCRUB_SEP
+        + _SCRUB_VALUE + r")"),
+     "[REDACTED]"),
+    # Bare space separator, only before a long mixed alphanumeric
+    # value so prose ("token count is public", "secret ingredient")
+    # survives: "token <secret>" leaked.
+    (re.compile(
+        r"(?i)\b[a-z0-9_-]*?(?:token|secret|password|passphrase"
+        r"|api[-_ ]?key|client[-_]?secret|authorization)\s+"
+        r"(?=[A-Za-z0-9._~+/=-]*\d)(?=[A-Za-z0-9._~+/=-]*[A-Za-z])"
+        r"[A-Za-z0-9._~+/=-]{12,}"),
+     "[REDACTED]"),
+    # Known provider token prefixes, bare in free text.
+    (re.compile(
+        r"\b(?:sk-[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9]{8,}"
+        r"|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}"
+        r"|glpat-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}"
+        r"|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{10,}"
+        r"|npm_[A-Za-z0-9]{8,}|SG\.[A-Za-z0-9_-]{8,}"
+        r"(?:\.[A-Za-z0-9_-]{8,})?|hf_[A-Za-z0-9]{8,}"
+        r"|pypi-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9]{8,}"
+        r"|gsk_[A-Za-z0-9]{8,})\b"),
+     "[REDACTED]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+     "[REDACTED]"),
 )
 
 
@@ -1880,8 +1990,8 @@ def scrub_text(value: str) -> str:
         values = sorted(_SECRET_VALUES, key=len, reverse=True)
     for secret in values:
         out = out.replace(secret, "[REDACTED]")
-    for pattern in _SECRET_PATTERNS:
-        out = pattern.sub("[REDACTED]", out)
+    for pattern, replacement in _SECRET_PATTERNS:
+        out = pattern.sub(replacement, out)
     return out
 
 

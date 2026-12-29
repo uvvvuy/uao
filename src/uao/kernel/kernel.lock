@@ -1,7 +1,7 @@
 {
- "abi": 34,
+ "abi": 35,
  "files": {
-  "src/uao/canonical.py": "eaf76876b5f91606967a7fc0ad5181ddd13fd9787089614993cfcc7e9e547d8a",
+  "src/uao/canonical.py": "108808afcfdf87c642fe5f881700132b24b5bf866a76531b9d1a7b51232f4080",
   "src/uao/errors.py": "7f092307ec87b86c41b2b2e8ba71316beeea90587720e63110d4598807c2978b",
   "src/uao/gateway.py": "1132624adc3b762ac625d2a031ff3089836220348757bcd385ef042e05be40e4",
   "src/uao/kernel/__init__.py": "fe15037ab142396757e722bb3a73d5eb534278674ba20afd9962573b27aaeb72",

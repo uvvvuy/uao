@@ -2515,7 +2515,7 @@
   {
    "id": "m302-scrub-bracketed-value-off",
    "file": "src/uao/canonical.py",
-   "original": "r\"|\\[[^\\]\\s]*\\]|\\{[^}\\s]*\\}|\\([^)\\s]*\\)|<[^>\\s]*>\"",
+   "original": "r\"|\\[[^\\]\\n]*?\\]|\\{[^}\\n]*?\\}|\\([^)\\n]*?\\)|<[^>\\n]*?>\"",
    "mutant": "r\"\"",
    "killer_test": "tests.test_audit_fixes_01029.IdempotentScrubTests.test_authorization_and_placeholder_forms_scrub_cleanly",
    "why_ar": "حذف مطابقة القيمة المحاطة بأقواس كاملة يعيد قوس [REDACTED]] الزائد عند Authorization: Bearer وكل صيغ key=[REDACTED]"
@@ -2523,10 +2523,58 @@
   {
    "id": "m303-scrub-pem-pattern-off",
    "file": "src/uao/canonical.py",
-   "original": "    re.compile(r\"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----\", re.S),\n",
+   "original": "    (re.compile(\n        r\"(?is)-----BEGIN [A-Z0-9 ]*?PRIVATE KEY(?: BLOCK)?-----\"\n        r\".*?(?:-----END [A-Z0-9 ]*?PRIVATE KEY(?: BLOCK)?-----|\\Z)\"),\n     \"[REDACTED]\"),\n",
    "mutant": "",
    "killer_test": "tests.test_audit_fixes_01029.IdempotentScrubTests.test_authorization_and_placeholder_forms_scrub_cleanly",
    "why_ar": "حذف نمط PEM يعيد تسرب جسم المفتاح الخاص بعد اسم مفتاح سري مثل api_key:"
+  },
+  {
+   "id": "m304-scrub-url-userinfo-off",
+   "file": "src/uao/canonical.py",
+   "original": "    (re.compile(r\"(?i)\\b([a-z][a-z0-9+.-]*://)[^\\s/@:]*:[^\\s/]*@\"),\n     r\"\\1[REDACTED]@\"),\n",
+   "mutant": "",
+   "killer_test": "tests.test_audit_fixes_01030.SiblingScrubTests.test_no_sibling_form_leaks",
+   "why_ar": "حذف حجب بيانات اعتماد رابط الاتصال يعيد تسرب كلمة سر postgres://user:...@db"
+  },
+  {
+   "id": "m305-scrub-cookie-header-off",
+   "file": "src/uao/canonical.py",
+   "original": "    (re.compile(r\"(?i)\\b(?:set-)?cookie\\s*[:=]\\s*[^\\r\\n]+\"), \"[REDACTED]\"),\n",
+   "mutant": "",
+   "killer_test": "tests.test_audit_fixes_01030.SiblingScrubTests.test_no_sibling_form_leaks",
+   "why_ar": "حذف حجب سطر الكوكيز كاملًا يعيد تسرب الكوكي الثاني بعد الفاصلة المنقوطة"
+  },
+  {
+   "id": "m306-scrub-key-suffix-off",
+   "file": "src/uao/canonical.py",
+   "original": "        r\"(?i)[\\[\\\"']?\\b(?:[a-z0-9]+[-_ ])?keys?[0-9]*\"",
+   "mutant": "        r\"(?i)[\\[\\\"']?\\b(?:[a-z0-9]+[-_ ])?zzzs?[0-9]*\"",
+   "killer_test": "tests.test_audit_fixes_01030.SiblingScrubTests.test_no_sibling_form_leaks",
+   "why_ar": "تعطيل لاحقة _key العامة يعيد تسرب signing_key وencryption_key وkey وحدها"
+  },
+  {
+   "id": "m307-scrub-xml-element-off",
+   "file": "src/uao/canonical.py",
+   "original": "        r\"|bearer|private|(?:[a-z0-9]+[-_])?key))>(?:.*?)</\\1\\s*>\"),",
+   "mutant": "        r\"|bearer|private|(?:[a-z0-9]+[-_])?key))>(?:.*?)</zzz\\s*>\"),",
+   "killer_test": "tests.test_audit_fixes_01030.SiblingScrubTests.test_no_sibling_form_leaks",
+   "why_ar": "تعطيل عنصر XML السري يعيد تسرب <token>...</token>"
+  },
+  {
+   "id": "m308-scrub-pem-sibling-forms-off",
+   "file": "src/uao/canonical.py",
+   "original": "        r\"(?is)-----BEGIN [A-Z0-9 ]*?PRIVATE KEY(?: BLOCK)?-----\"",
+   "mutant": "        r\"-----BEGIN [A-Z ]*PRIVATE KEY-----\"",
+   "killer_test": "tests.test_audit_fixes_01030.SiblingScrubTests.test_no_sibling_form_leaks",
+   "why_ar": "تضييق نمط PEM لصيغته الأصلية يعيد تسرب PGP والمقطوع والأحرف الصغيرة"
+  },
+  {
+   "id": "m309-scrub-digest-off",
+   "file": "src/uao/canonical.py",
+   "original": "        r\"(?i)\\bdigest\\s+(?:[a-z][a-z0-9_-]*=\"",
+   "mutant": "        r\"(?i)\\bzzzgst\\s+(?:[a-z][a-z0-9_-]*=\"",
+   "killer_test": "tests.test_audit_fixes_01030.SiblingScrubTests.test_no_sibling_form_leaks",
+   "why_ar": "تعطيل حجب Digest يعيد تسرب response= في ترويسة المصادقة"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",
