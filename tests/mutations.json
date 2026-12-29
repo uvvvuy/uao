@@ -2511,6 +2511,22 @@
    "mutant": "if ttl_seconds >= parent_ttl:",
    "killer_test": "tests.test_audit_fixes_01028.EqualTtlChildGrantTests.test_equal_ttl_child_is_allowed_and_never_outlives_parent",
    "why_ar": "رفض المساواة في عمر المنحة الفرعية يخالف سياسة أضيق أو مساوٍ"
+  },
+  {
+   "id": "m302-scrub-bracketed-value-off",
+   "file": "src/uao/canonical.py",
+   "original": "r\"|\\[[^\\]\\s]*\\]|\\{[^}\\s]*\\}|\\([^)\\s]*\\)|<[^>\\s]*>\"",
+   "mutant": "r\"\"",
+   "killer_test": "tests.test_audit_fixes_01029.IdempotentScrubTests.test_authorization_and_placeholder_forms_scrub_cleanly",
+   "why_ar": "حذف مطابقة القيمة المحاطة بأقواس كاملة يعيد قوس [REDACTED]] الزائد عند Authorization: Bearer وكل صيغ key=[REDACTED]"
+  },
+  {
+   "id": "m303-scrub-pem-pattern-off",
+   "file": "src/uao/canonical.py",
+   "original": "    re.compile(r\"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----\", re.S),\n",
+   "mutant": "",
+   "killer_test": "tests.test_audit_fixes_01029.IdempotentScrubTests.test_authorization_and_placeholder_forms_scrub_cleanly",
+   "why_ar": "حذف نمط PEM يعيد تسرب جسم المفتاح الخاص بعد اسم مفتاح سري مثل api_key:"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

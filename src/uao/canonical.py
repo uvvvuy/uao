@@ -1832,6 +1832,10 @@ def contains_secret_field(value: Any, _depth: int = 0) -> bool:
 _SECRET_VALUES: set[str] = set()
 _SECRET_VALUES_LOCK = threading.RLock()
 _SECRET_PATTERNS = (
+    # PEM first: a key=value pass ahead of it would consume
+    # ``api_key: -----BEGIN`` and leave the key body behind
+    # (sibling of LOW-03 on 0.10.28).
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
     # Free-text key=value / key: value for every common secret key name,
     # bare or segmented (token, client_secret, auth-token, apiKey, ...),
@@ -1847,11 +1851,19 @@ _SECRET_PATTERNS = (
         r"|auth(?:[-_]?(?:token|key|secret))?)s?[0-9]*"
         r"(?:[-_][a-z0-9]+){0,3}"
         r"[\"']?\s*[:=](?!//)\s*"
-        r"(?:\"[^\"]*\"|'[^']*'|[^\s,;&)\]}>\"']+)"
+        # A bracketed value is matched whole, closing bracket
+        # included: scrubbing must be idempotent and never mangle
+        # its own placeholder -- ``Authorization: Bearer ...``
+        # first becomes ``Authorization: [REDACTED]``, and a value
+        # class allowing ``[`` but not ``]`` turned that into
+        # ``[REDACTED]]`` (LOW-03 on 0.10.28). Quoted values are
+        # escape-aware so an escaped quote cannot end them early.
+        r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
+        r"|\[[^\]\s]*\]|\{[^}\s]*\}|\([^)\s]*\)|<[^>\s]*>"
+        r"|[^\s,;&)\]}>\"']+)"
     ),
     re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16})\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
 )
 
 
