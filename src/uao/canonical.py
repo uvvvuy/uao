@@ -1859,8 +1859,13 @@ _SECRET_VALUES_LOCK = threading.RLock()
 # early. An unquoted value continues across a comma/semicolon only
 # when the next chunk is not another ``name=`` field, so
 # ``token=abc,<secret>`` cannot leak its tail.
+# Python string prefixes (f/r/b/u, doubled) belong to the value:
+# ``api_key=f"<secret>"`` read the value as bare ``f`` and leaked the
+# quoted tail whole (LOW-01 on 0.10.30). Triple-quoted forms first.
 _SCRUB_VALUE = (
-    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"
+    r"(?:[fFrRbBuU]{0,2}(?:\"\"\"(?:\\.|[^\"\\]|\"(?!\"\"))*\"\"\""
+    r"|'''(?:\\.|[^'\\]|'(?!''))*'''"
+    r"|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"
     r"|\[[^\]\n]*?\]|\{[^}\n]*?\}|\([^)\n]*?\)|<[^>\n]*?>"
     r"|[^\s,;&)\]}>\"']+(?:[,;](?![a-z0-9_-]+=)[^\s,;&=)\]}>\"']+)*)"
 )
@@ -1909,12 +1914,42 @@ _SECRET_PATTERNS = (
         r"|session|cookie|authorization|otp|pin|salt|signature|jwt"
         r"|bearer|private|(?:[a-z0-9]+[-_])?key)\s[^>]*>"),
      "[REDACTED]"),
-    # A passphrase is multi-word by nature: "password: correct horse
-    # <secret> staple" leaked every word after the first, so a
-    # password/passphrase value runs to end of line.
+    # A secret value after a colon-family separator is multi-word
+    # by nature: "password: correct horse <secret> staple" leaked
+    # every word after the first, and the same held for every other
+    # secret name ("api_key: <secret> PART2" leaked PART2, LOW-01
+    # on 0.10.30), so the value runs to end of line for the whole
+    # class, *_key included. A quoted/bracketed value is left to
+    # the generic pass below, which matches it whole, so structured
+    # text after it survives. Plain "=" keeps single-token values:
+    # env-style chains carry the next assignment after a space.
     (re.compile(
-        r"(?i)\b[a-z0-9_-]*?(?:password|passphrase|passwd)s?[0-9]*"
-        r"(?:[-_][a-z0-9]+){0,3}[\"'\]]?\s*[:：]\s*[^\r\n]+"),
+        r"(?i)[\[\"']?\b(?:[a-z0-9_-]*?"
+        r"(?:token|secret|password|passwd|passphrase|pwd|credentials?"
+        r"|api[-_ ]?key|access[-_]?key|secret[-_]?key|private[-_]?key"
+        r"|client[-_]?secret|session(?:[-_]?id)?|cookie|authorization"
+        r"|auth(?:[-_]?(?:token|key|secret))?"
+        r"|verification[-_ ]?code|otp|pin|salt|signature|jwt|bearer"
+        r"|passcode|private)"
+        r"|(?:[a-z0-9]+[-_ ])?key"
+        r"|(?-i:[a-z0-9]+Keys?[0-9]*))s?[0-9]*"
+        r"(?:[-_][a-z0-9]+){0,3}[\"'\]]?"
+        r"\s*(?:=>|:=|->|[:：])(?!//)\s*"
+        r"(?![\"'\[\{(<]|[fFrRbBuU]{1,2}[\"'])"
+        # First value char is never whitespace/quote/bracket, so
+        # backtracking the separator spaces cannot turn a quoted
+        # value (JSON) into an end-of-line match.
+        r"[^\s\"'\[\{(<]"
+        # ...but stop before a following secret field on the same
+        # line ("Authorization: Bearer x and token=y" keeps both
+        # redactions separate); that field is matched by this same
+        # pass as scanning continues, or by the generic pass.
+        r"(?:(?![\s,;]+(?:and\s+)?[a-z0-9_-]*?"
+        r"(?:token|secret|password|passwd|passphrase|pwd|credentials?"
+        r"|api[-_ ]?key|client[-_]?secret|authorization|cookie"
+        r"|session|otp|pin|salt|signature|jwt|bearer|passcode"
+        r"|private|key)s?[0-9]*(?:[-_][a-z0-9]+){0,3}"
+        r"\s*(?:=>|:=|->|[:=]))[^\r\n])*"),
      "[REDACTED]"),
     # Prose form "the token is <secret>", with no segment suffix:
     # a suffixed name plus "is" ate identifiers in prose

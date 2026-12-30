@@ -123,11 +123,12 @@ SQLite المشترك الذي جعل أخضر 0.10.3 غير حتمي)
 <!-- GENERATED:BEGIN -->
 ## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)
 
-- إصدار الحزمة: 0.10.30
+- إصدار الحزمة: 0.10.31
 - نتيجة release-check: pass (ok=true)
-- توليد التقرير: 2026-12-29T19:53:56.904276+00:00
-- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 1032
-- بوابة الطفرات: mutations=322, survived=0 (قائمة طفرات مختارة؛ كل طفرة ضد اختبارها القاتل المسمّى فقط، لا الحزمة كاملة ولا طفرات خارج القائمة)
+- runtime: CPython 3.12.3 / Linux-7.0.0-58-generic-x86_64-with-glibc2.39 (الحكم مقيد ببيئة إنتاجه؛ لا يُعمَّم على مفسّر أو منصة أخرى دون إعادة تشغيل)
+- توليد التقرير: 2026-12-30T04:08:33.087396+00:00
+- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 1039
+- بوابة الطفرات: mutations=324, survived=0 (قائمة طفرات مختارة؛ كل طفرة ضد اختبارها القاتل المسمّى فقط، لا الحزمة كاملة ولا طفرات خارج القائمة)
 - نطاق الفحص: local-single-host
 - trust_model: kernel_fully_trusted_hmac
 - approval_independence: simulated
@@ -140,6 +141,6 @@ SQLite المشترك الذي جعل أخضر 0.10.3 غير حتمي)
 - authority_fields_unattacked: 0
 - gate_state_classification: simulated — بوابة release-check على حالة محاكاة موسومة؛ لا تثبت مسار الموافقات البشرية الحقيقي
 - human_path_proven: false
-- tree_fingerprint: sha256:fc9e324bf5bbe3d48152e32950709f2214f6637bd3b415e235a270ed34a0e999 (267 ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)
-- release_digest: sha256:2885a42397978938809321e82e86e6082e436425a0c43dc4c264930257105859 (بصمة ذاتية على محتوى release.json القانوني باستثناء digest وgenerated_at؛ يتحقق منها gen-status وcheck-status-truth، والعبث اليدوي يفشل بالاسم؛ ليست توقيعًا)
+- tree_fingerprint: sha256:719bfc442eaf0c8906d200efb1ff351d40cf576c5d544f1a1949bff6f0987eab (268 ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)
+- release_digest: sha256:f881df3d588ccd6f58fdf9ecce3178b65bd6314aae4f5ea6152bdb24711a92bb (بصمة ذاتية على محتوى release.json القانوني باستثناء digest وgenerated_at؛ يتحقق منها gen-status وcheck-status-truth، والعبث اليدوي يفشل بالاسم؛ ليست توقيعًا)
 <!-- GENERATED:END -->

@@ -129,6 +129,9 @@ def generated_block(root: Path, release_path: Path) -> str:
                        # tree fingerprint, generated not written.
                        "gate_state_classification",
                        "human_path_proven",
+                       # LOW-02 (0.10.30): the verdict is scoped
+                       # to its producing runtime, in STATUS too.
+                       "runtime",
                        "tree_fingerprint"):
         if report.get(field_name) is None:
             raise SystemExit(
@@ -141,6 +144,12 @@ def generated_block(root: Path, release_path: Path) -> str:
         f"- إصدار الحزمة: {report['version']}",
         f"- نتيجة release-check: {report['verdict']} "
         f"(ok={str(report['ok']).lower()})",
+        "- runtime: "
+        + f"{report['runtime'].get('python_implementation')} "
+          f"{report['runtime'].get('python_version')} / "
+          f"{report['runtime'].get('platform')}"
+        + " (الحكم مقيد ببيئة إنتاجه؛ لا يُعمَّم على مفسّر أو "
+          "منصة أخرى دون إعادة تشغيل)",
         "- توليد التقرير: "
         + str(report.get("generated_at") or "غير مسجل في release.json"),
         "- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): "

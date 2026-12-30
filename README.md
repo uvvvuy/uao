@@ -2,8 +2,17 @@
 
 **Universal Adaptive Orchestrator**
 
-الإصدار الحالي 0.10.30 (محلي، مضيف واحد ضمن النطاق المختبر). ما يلي في هذه الفقرة سرد تاريخي لنشأة المشروع لا وصف للإصدار الحالي: هذه نواة UAO التنفيذية المحلية بدأت Walking Skeleton كبر إلى محولات شاملة ومنسق DAG وخزنة أسرار محلية وهوية موقعة وعزل تنفيذ وموصلات قالبية ومخطط أهداف وتشغيل/نسخ احتياطي وإثبات حجم محلي (1000 وكيل + 1000 أداة مسجلة ومعتمدة ومفعّلة في عملية واحدة)، ثم خدمة API محلية موقعة وواجهة ويب عربية وعمال متعددو العمليات على مضيف واحد واكتشاف ثابت للمشاريع المجهولة وتقييم جودة ذهبي/عدائي، ثم إصدار محلي مصلّب 0.2.0: TLS وRBAC أدق ومرساة تدقيق خارجية وسلسلة إمداد SBOM/تراخيص/ثغرات وفوضى/حمل وحزمة إصدار، ثم 0.3.0: بروتوكول توزيع متعدد العقد (عقد موقعة وعمال بعيدون وتجزئة وحصص مزود ومحول حاوية اختياري) مختبر بعمليات ومنافذ منفصلة على مضيف واحد. ليست إنتاجًا موزعًا، ولا تدّعي أن أي نظام خارجي يعمل قبل ربطه واعتماده ومنحه صلاحية.
+الإصدار الحالي 0.10.31 (محلي، مضيف واحد ضمن النطاق المختبر). ما يلي في هذه الفقرة سرد تاريخي لنشأة المشروع لا وصف للإصدار الحالي: هذه نواة UAO التنفيذية المحلية بدأت Walking Skeleton كبر إلى محولات شاملة ومنسق DAG وخزنة أسرار محلية وهوية موقعة وعزل تنفيذ وموصلات قالبية ومخطط أهداف وتشغيل/نسخ احتياطي وإثبات حجم محلي (1000 وكيل + 1000 أداة مسجلة ومعتمدة ومفعّلة في عملية واحدة)، ثم خدمة API محلية موقعة وواجهة ويب عربية وعمال متعددو العمليات على مضيف واحد واكتشاف ثابت للمشاريع المجهولة وتقييم جودة ذهبي/عدائي، ثم إصدار محلي مصلّب 0.2.0: TLS وRBAC أدق ومرساة تدقيق خارجية وسلسلة إمداد SBOM/تراخيص/ثغرات وفوضى/حمل وحزمة إصدار، ثم 0.3.0: بروتوكول توزيع متعدد العقد (عقد موقعة وعمال بعيدون وتجزئة وحصص مزود ومحول حاوية اختياري) مختبر بعمليات ومنافذ منفصلة على مضيف واحد. ليست إنتاجًا موزعًا، ولا تدّعي أن أي نظام خارجي يعمل قبل ربطه واعتماده ومنحه صلاحية.
 
+
+## إصدار 0.10.31 — تدقيق 0.10.30: قاتل m299 حتمي وسكربتات قابلة للتنفيذ (محلي، مضيف واحد)
+
+- **HIGH/MEDIUM-01**: release-check على استنساخ نظيف عند المدقق انتهى فاشلًا بطفرة ناجية m299 لأن اختبارها القاتل اعتمد `time.sleep(0.25)` فاختفت نافذة التنازع تحت الحمل، وادعاء survived=0 سقط للمرة الثانية. الآن حاجز تنازع حقيقي بلا نوم يقرر النافذة: الدفعة تُجمَّد داخل prepare_many بعد لقطتها باعتراض إلحاقات تدقيقها، ثم يُحرَّر المعالج، وقفل دفتر مُجهَّز يعلن لحظة حجب الإنهاء المتزامن أو إلحاقه داخل نافذة الدفعة؛ m299 قُتلت مرارًا تحت حمل معالج متعمد والاختبار الصحيح مرّ مرارًا تحت الحمل نفسه.
+- اختبار تداخل المنسّق عند 1000 صار بحاجز دخول حتمي أيضًا (كل معالج ينتظر دخول الألف ثم يمسك ثانيتين) بعد أن أعطى الإمساك الثابت ذروة 987 تحت الحمل؛ الذروة مفروضة بالحاجز لا بالتوقيت.
+- **MEDIUM-02**: سكربتات scripts/ كلها قابلة للتنفيذ، وخطوات التشغيل الموثقة تستدعيها بـ`sh scripts/...` فلا تعتمد على بقاء بت التنفيذ بعد الاستنساخ، واختبار يستخرج خطوة غير التقني الأولى من README ويشغّلها حرفيًا.
+- **LOW-01**: قيمة سر متعددة الكلمات بعد فواصل النقطتين تُحجب لنهاية السطر لصنف أسماء الأسرار كله ولاحقة key لا password وحده، مع التوقف قبل حقل سري تالٍ على السطر نفسه، وبادئات سلاسل Python (f/r/b/u ومضاعفاتها والثلاثية) جزء من القيمة فلا يسرّب `api_key=f"..."`. حد صريح: بعض الصيغ المشروعة تُحجب احتياطًا لنهاية السطر، والحجب كشف أنماط وأسماء معروفة لا برهان التقاط كل سر في نص حر.
+- **LOW-02**: كتلة STATUS المولدة تحمل سطر runtime يقيّد حكم release-check ببيئة إنتاجه، ويتحقق منه check-status-truth مقابل release.json.
+- اختبارات قبول في `tests/test_audit_fixes_01031.py` وطفرتا m310–m311 مع إعادة تثبيت m300 وصيغ قتل m305/m309. ABI 36 (canonical المقفل). حدود: محلي مضيف واحد، لا إنتاج موزع ولا KMS/HSM/IdP ولا إغلاق S0-013، و`admin_join` على HMAC معلن، وبوابة الإصدار على حالة محاكاة (`human_path_proven=false`)، وS4 غير محقق بسقفه المعلن. الترخيص قرار مالك لم يُحسم ولم يُخترع `LICENSE`.
 
 ## إصدار 0.10.30 — هجوم استباقي على سطح حجب 0.10.29: أبواب شقيقة (محلي، مضيف واحد)
 
@@ -407,8 +416,8 @@ UAO_VAULT_PW='...' PYTHONPATH=src python3 -m uao vault list --vault /tmp/uao-vau
 PYTHONPATH=src python3 -m uao backup --state /tmp/uao-universal.db --out /tmp/uao-backup.db
 PYTHONPATH=src python3 -m uao health --state /tmp/uao-universal.db
 PYTHONPATH=src python3 -m uao gate-report --state /tmp/uao-universal.db
-UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh  # ملف 0600؛ لا مفاتيح في سطر الأوامر/سجل shell
-scripts/worker.sh
+UAO_API_IDENTITIES_FILE=~/.uao/identities.json sh scripts/run-local.sh  # ملف 0600؛ لا مفاتيح في سطر الأوامر/سجل shell
+sh scripts/worker.sh
 PYTHONPATH=src python3 -m uao discover /path/to/project --quarantine /tmp/uao-quarantine
 PYTHONPATH=src python3 -m uao evaluate
 PYTHONPATH=src python3 -m uao chaos
@@ -416,7 +425,7 @@ PYTHONPATH=src python3 -m uao anchor keygen --key-file ~/.uao/anchor.key
 PYTHONPATH=src python3 -m uao anchor create --state uao-state.db --dir ~/.uao/anchors --key-file ~/.uao/anchor.key
 PYTHONPATH=src python3 -m uao anchor verify --state uao-state.db --dir ~/.uao/anchors --key-file ~/.uao/anchor.key
 PYTHONPATH=src python3 -m uao supply-chain --components components.json --sbom-dir /tmp/uao-sbom
-scripts/release-check.sh
+sh scripts/release-check.sh
 PYTHONPATH=src python3 -m uao cluster test --tasks 60 --nodes 3
 PYTHONPATH=src python3 -m uao cluster container-check
 UAO_CLUSTER_NODES='node-1:key-...' UAO_CLUSTER_OPERATOR_KEY='...' \
@@ -527,11 +536,11 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 - حفظ مراسٍ ونسخ خارج الجهاز، مراقبة/تنبيه موزع، SLO إنتاجي، وبوابات حمل 100/500/1000+ بتوافر وتكلفة معلنة ومراجعة بوابة مستقلة خارجيًا. لا يُغلق S0-013 بهذا الإصدار.
 
 ### خطة تشغيل حقيقية لغير التقني
-1. ثبّت Python 3.11+ وانسخ المشروع؛ شغّل `scripts/release-check.sh` وتأكد أنه أخضر قبل أي استخدام.
+1. ثبّت Python 3.11+ وانسخ المشروع؛ شغّل `sh scripts/release-check.sh` وتأكد أنه أخضر قبل أي استخدام.
 2. أنشئ `~/.uao/identities.json` بصلاحيات 0600 ومفاتيح عشوائية طويلة مختلفة لكل دور (operator/approver/human/company)؛ لا مفاتيح في سطر الأوامر.
 3. هيّئ الحالة وسجّل البشر قبل أي خدمة — النواة لا تخترع مالكًا وترفض البدء بـ`NoOwnerEnrolled` بدونه: أنشئ مفاتيحك (0600، 32 بايت فأكثر) ثم `uao init --state <state.db> --admin <أنت> --controller <أنت> --key-file <مفتاحك> --kernel-key-file <خارج مجلد الحالة>`، وسجّل معتمِدًا ومشغّلًا بـ`uao principal enroll` لكلٍّ بمفتاحه، ووقّع bootstrap كلٌّ بمفتاحه (`uao bootstrap sign --owner ... --approver ... --out <state.db>.bootstrap.json`). التسلسل الحرفي القابل للتنفيذ من الصفر في قسم «خط اعتماد قدرة من inbox» أعلاه، ويشغّله اختبار آلي.
-4. شغّل الخدمة محليًا على الحالة المهيأة نفسها من الصدفة نفسها التي صدّرت `UAO_KERNEL_KEY_FILE` و`UAO_WRAPPER_KEY_DIR` في الخطوة 3 (التسلسل يسجّل أيضًا `runtime:service` الذي تحتاجه الخدمة): `UAO_STATE=<state.db> UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh` وافتح `http://127.0.0.1:8765/ui`؛ لا تعرّضها للإنترنت.
-5. شغّل عاملًا أو أكثر على الجهاز نفسه (`scripts/worker.sh`).
+4. شغّل الخدمة محليًا على الحالة المهيأة نفسها من الصدفة نفسها التي صدّرت `UAO_KERNEL_KEY_FILE` و`UAO_WRAPPER_KEY_DIR` في الخطوة 3 (التسلسل يسجّل أيضًا `runtime:service` الذي تحتاجه الخدمة): `UAO_STATE=<state.db> UAO_API_IDENTITIES_FILE=~/.uao/identities.json sh scripts/run-local.sh` وافتح `http://127.0.0.1:8765/ui`؛ لا تعرّضها للإنترنت.
+5. شغّل عاملًا أو أكثر على الجهاز نفسه (`sh scripts/worker.sh`).
 6. اربط قدرة واحدة في كل مرة: ضع manifest في `capabilities/inbox/` أو اكتشف مشروعًا بـ`discover --quarantine`، ثم فحص واختبار واعتماد من شخص مختلف وتفعيل منفصل. ابدأ بأداة قراءة فقط.
 7. ضع مفاتيح المزودين في الخزنة فقط كمراجع `secret://` بمنح مقيدة، وجرّب بحصة صغيرة وميزانية خطة قبل أي أثر مالي.
 8. راجع كل هدف قبل التنفيذ من الواجهة (القدرة والبدائل والتكلفة والموافقات)، واجعل الموافقة من شخص مختلف عن الطالب.

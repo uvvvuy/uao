@@ -43,6 +43,11 @@ LEAK_FORMS = [
     f"token＝{SECRET}",
     f"password: correct horse {SECRET} staple",
     f'Authorization: Digest username="u", response="{SECRET}"',
+    # Bare Digest / Cookie= forms: no colon-family secret name
+    # ahead of them, so only their own patterns can catch them
+    # (keeps m305/m309 killable after the 0.10.31 EOL widening).
+    f'Digest username="u", response="{SECRET}"',
+    f"Cookie=a=1; sid2={SECRET}",
     f"Cookie: a=1; sid2={SECRET}",
     f"Set-Cookie: pref=dark; remember={SECRET}; Path=/",
     f"-----BEGIN PGP PRIVATE KEY BLOCK-----\n{SECRET}\n"

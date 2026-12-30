@@ -170,7 +170,7 @@ class PrepareManyConcurrentFinishTests(unittest.TestCase):
 
         def handler(arguments):
             if arguments.get("value") == "block":
-                release.wait(10)
+                release.wait(60)
             return {"value": arguments.get("value")}
 
         kernel = Kernel(simulated=True)
@@ -205,31 +205,110 @@ class PrepareManyConcurrentFinishTests(unittest.TestCase):
             return entry
 
         gw = kernel.gateway
+        # Deterministic contention barrier (audit 0.10.30, MEDIUM-01):
+        # the old test slept 0.25s hoping the batch was mid-flight,
+        # so under load the handler finished before the snapshot and
+        # m299 (ledger lock dropped from prepare_many) survived.
+        # Now the batch is frozen *inside* prepare_many, after its
+        # snapshot, by intercepting its audit appends; the handler
+        # is then released; and an instrumented ledger lock reports
+        # the exact moment the concurrent finish either blocks on
+        # the lock (correct) or appends its completion event while
+        # the batch is still frozen (mutant). No fixed sleep decides
+        # the race window; deadlines only fail a hung test.
+        batch_inside = threading.Event()
+        batch_release = threading.Event()
+        finish_blocked = threading.Event()
+        finish_appended = threading.Event()
+        batch_ident: dict[str, int] = {}
+        intent_count = [0]
+        real_append = kernel.audit.append
+
+        def gated_append(event_type, **kwargs):
+            if threading.get_ident() == batch_ident.get("id"):
+                if event_type == "tool_call.intent_recorded":
+                    intent_count[0] += 1
+                    if intent_count[0] == 10:
+                        batch_inside.set()
+                        batch_release.wait(60)
+            result = real_append(event_type, **kwargs)
+            if event_type == "tool_call.succeeded":
+                finish_appended.set()
+            return result
+
+        kernel.audit.append = gated_append
+
+        class SignallingRLock:
+            """RLock delegate that reports a contended acquire."""
+
+            def __init__(self, inner):
+                self._inner = inner
+
+            def acquire(self, blocking=True, timeout=-1):
+                if self._inner._is_owned():
+                    return self._inner.acquire(blocking, timeout)
+                if self._inner.acquire(blocking=False):
+                    return True
+                if batch_inside.is_set():
+                    finish_blocked.set()
+                return self._inner.acquire(blocking, timeout)
+
+            def release(self):
+                self._inner.release()
+
+            def _is_owned(self):
+                return self._inner._is_owned()
+
+            def __enter__(self):
+                self.acquire()
+                return self
+
+            def __exit__(self, *exc):
+                self.release()
+                return False
+
+        gw._ledger_lock = SignallingRLock(gw._ledger_lock)
         result_box = {}
         t_exec = threading.Thread(target=lambda: result_box.setdefault(
             "r", gw.execute(**call("k-block", "block"))))
         t_exec.start()
-        deadline = time.time() + 10
+        deadline = time.time() + 60
         while not gw._active_attempts and time.time() < deadline:
-            time.sleep(0.01)
+            time.sleep(0.001)
         self.assertEqual(len(gw._active_attempts), 1)
         blocked_id = next(iter(gw._active_attempts))
         batch_error = {}
 
         def run_batch():
+            batch_ident["id"] = threading.get_ident()
             try:
                 gw.prepare_many(
-                    [call(f"b{i}") for i in range(1500)]
+                    [call(f"b{i}") for i in range(50)]
                     + [call("boom", bogus_kwarg=True)])
             except BaseException as exc:  # noqa: BLE001
                 batch_error["e"] = exc
 
         t_batch = threading.Thread(target=run_batch)
         t_batch.start()
-        time.sleep(0.25)
+        # Batch frozen after its snapshot, holding whatever locks
+        # prepare_many takes. Only now let the handler finish.
+        self.assertTrue(batch_inside.wait(60), "batch never froze")
         release.set()
-        t_exec.join(30)
-        t_batch.join(30)
+        # Exactly one of these must happen while the batch is
+        # frozen: the finish blocks on the ledger lock (correct),
+        # or it appends its completion event inside the batch
+        # window (m299 mutant: rollback then deletes it).
+        deadline = time.time() + 60
+        while not (finish_blocked.is_set()
+                   or finish_appended.is_set()):
+            if time.time() > deadline:
+                self.fail("finish neither blocked nor appended")
+            time.sleep(0.001)
+        batch_release.set()
+        t_exec.join(60)
+        t_batch.join(60)
+        self.assertFalse(t_exec.is_alive())
+        self.assertFalse(t_batch.is_alive())
         self.assertIsInstance(batch_error.get("e"), TypeError)
         self.assertEqual(result_box["r"].status, "succeeded")
         self.assertNotIn(blocked_id, gw._active_attempts)
@@ -274,9 +353,23 @@ class OrchestratorThousandTests(unittest.TestCase):
             kernel.registry, kernel.gateway, simulated=True)
         probe = ConcurrencyProbe()
 
+        # Deterministic overlap barrier (audit 0.10.30 follow-up):
+        # a fixed 16s hold still let early handlers exit before
+        # late ones dispatched under load (peak 987), so handlers
+        # now wait until all 1000 have entered, then hold 2s for
+        # the plateau sample. Peak is forced, not timed.
+        entered = [0]
+        entered_lock = threading.Lock()
+        all_entered = threading.Event()
+
         def make(index):
             def handler(arguments):
-                time.sleep(16.0)  # hold widened 2026-12-29: plateau margin under load
+                with entered_lock:
+                    entered[0] += 1
+                    if entered[0] == count:
+                        all_entered.set()
+                all_entered.wait(120)
+                time.sleep(2.0)
                 return {"value": index}
             return probe.wrap_sync(handler)
 

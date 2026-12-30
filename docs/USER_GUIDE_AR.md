@@ -18,7 +18,7 @@ mkdir -p ~/.uao && chmod 700 ~/.uao
 # حرّر ~/.uao/identities.json بهوياتك ومفاتيحك العشوائية، ثم:
 chmod 600 ~/.uao/identities.json
 # من جذر المستودع (المجلد الذي فيه pyproject.toml)
-UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh
+UAO_API_IDENTITIES_FILE=~/.uao/identities.json sh scripts/run-local.sh
 ```
 
 ثم افتح في المتصفح: `http://127.0.0.1:8765/ui`
@@ -30,7 +30,7 @@ UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh
 في نافذة ثانية شغّل عاملًا ينفذ الخطط المدرجة في الطابور:
 
 ```bash
-scripts/worker.sh
+sh scripts/worker.sh
 ```
 
 يمكن تشغيل أكثر من عامل على الجهاز نفسه؛ عقود الإيجار وبصمات
@@ -78,7 +78,7 @@ PYTHONPATH=src python3 -m uao queue --queue uao-queue.db
 PYTHONPATH=src python3 -m uao health --state uao-state.db
 PYTHONPATH=src python3 -m uao backup --state uao-state.db --out /tmp/uao-backup.db
 PYTHONPATH=src python3 -m uao chaos
-scripts/release-check.sh
+sh scripts/release-check.sh
 ```
 
 ## العنقود متعدد العقد (محلي)
@@ -108,7 +108,7 @@ PYTHONPATH=src python3 -m uao cluster container-check
 
 ## خطة التشغيل خطوة بخطوة (ملخص تنفيذي)
 
-1. شغّل `scripts/release-check.sh` وتأكد أنه أخضر.
+1. شغّل `sh scripts/release-check.sh` وتأكد أنه أخضر.
 2. أنشئ ملف هويات 0600 بمفاتيح عشوائية مختلفة لكل دور؛ لا مفاتيح في سطر الأوامر.
 3. شغّل الخدمة محليًا وافتح الواجهة العربية؛ لا تعرّضها للإنترنت كما هي.
 4. شغّل عاملًا على الجهاز نفسه.

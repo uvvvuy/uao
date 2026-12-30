@@ -268,6 +268,23 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
         problems.append(
             f"STATUS release-check {verdict!r} != release.json "
             f"{expected_verdict!r}")
+    # LOW-02 (0.10.30): STATUS must scope the verdict to the
+    # runtime that produced it, matching release.json exactly.
+    runtime = report.get("runtime")
+    if not isinstance(runtime, dict) or not runtime.get(
+            "python_version"):
+        problems.append(
+            "release.json has no runtime; rerun release-check")
+    else:
+        expected_runtime = (
+            f"{runtime.get('python_implementation')} "
+            f"{runtime.get('python_version')} / "
+            f"{runtime.get('platform')}")
+        status_runtime = _field(block, "runtime") or ""
+        if not status_runtime.startswith(expected_runtime):
+            problems.append(
+                f"STATUS runtime {status_runtime!r} != "
+                f"release.json {expected_runtime!r}")
     stages = {stage.get("name"): stage.get("report") or {}
               for stage in report.get("stages", [])
               if isinstance(stage, dict)}
