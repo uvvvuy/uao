@@ -2,7 +2,7 @@
 # Q0 (directive 6), classification hardened by directive 7
 # P0.2: reproducible red proof, red for the right reason.
 #
-# Usage: scripts/red-proof.sh [b7e5093-use|7use|b7e5093|7|
+# Usage: sh scripts/red-proof.sh [b7e5093-use|7use|b7e5093|7|
 #                              2620021|6|3a059d1|5]
 #   scale1m: owner scale directive baseline (caps + measured
 #       scale-test + actual overlap 2); evidence
@@ -86,7 +86,7 @@
 # file does so).
 #
 # Internal test hook (classifier unit checks):
-#   scripts/red-proof.sh --classify OUTPUT_FILE EXIT_STATUS
+#   sh scripts/red-proof.sh --classify OUTPUT_FILE EXIT_STATUS
 # prints the verdict for a captured unittest run.
 set -eu
 
@@ -207,7 +207,7 @@ E4:test_e4_kernel_resolves_references"
         ;;
     *)
         echo "red-proof: unknown base/round '$ARG'" >&2
-        echo "usage: scripts/red-proof.sh [b7e5093-use|7use|b7e5093|2620021|3a059d1|7|6|5]" >&2
+        echo "usage: sh scripts/red-proof.sh [b7e5093-use|7use|b7e5093|2620021|3a059d1|7|6|5]" >&2
         exit 2
         ;;
 esac
@@ -286,7 +286,7 @@ mkdir -p "$ROOT/docs/evidence"
     echo "round$ROUND red proof (Q0/P0.2: red for the right reason)"
     echo "base: $BASE"
     echo "mode: $MODE"
-    echo "command: scripts/red-proof.sh $ARG"
+    echo "command: sh scripts/red-proof.sh $ARG"
     echo "declared-setup-error: ${DECLARED:-none}"
     echo "expected-absent: ${EXPECTED_ABSENT:-none}"
     echo "---"

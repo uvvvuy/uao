@@ -1,6 +1,6 @@
 """Scale-directive acceptance tests at miniature size.
 
-Full stages run via scripts/concurrency-probe.py; these keep
+Full stages run via python3 scripts/concurrency-probe.py; these keep
 the gates (overlap, audit formula, budget, negative, matrix
 contract) in the regular suite at small scale.
 """

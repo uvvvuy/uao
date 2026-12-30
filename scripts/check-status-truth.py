@@ -242,7 +242,7 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
         re.escape(BEGIN) + r"(.*?)" + re.escape(END), text, re.DOTALL)
     if not match:
         return ["STATUS.md has no generated block; run "
-                "scripts/gen-status.py --write"]
+                "python3 scripts/gen-status.py --write"]
     block = match.group(1)
     problems.extend(scan_publication_claims(root))
 

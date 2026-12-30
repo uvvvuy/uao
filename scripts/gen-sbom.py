@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         if not target.is_file() or \
                 target.read_text(encoding="utf-8") != rendered:
             print("sbom.cdx.json does not match regeneration; "
-                  "run scripts/gen-sbom.py --write", file=sys.stderr)
+                  "run python3 scripts/gen-sbom.py --write", file=sys.stderr)
             return 1
         print("sbom.cdx.json matches deterministic regeneration")
         return 0

@@ -3,7 +3,7 @@
 # never from this script. Generate a long random key per identity
 # (e.g. `openssl rand -hex 32` or python3 -c 'import secrets;
 # print(secrets.token_hex(32))'), put them in a 0600 identities file,
-# and run: UAO_API_IDENTITIES_FILE=~/.uao/identities.json scripts/run-local.sh
+# and run: UAO_API_IDENTITIES_FILE=~/.uao/identities.json sh scripts/run-local.sh
 # Placeholder/sample keys are refused by the service (F-03).
 set -eu
 cd "$(dirname "$0")/.."

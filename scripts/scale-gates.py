@@ -8,7 +8,7 @@ runs, for one stage (or all of S1..S3):
 - budget: each agent's budget is half its tasks; exactly half
   the calls are prepared and succeed, the rest are refused at
   reservation -- never over budget by one.
-- kill: scripts/scale-kill-check.py at the stage's full size;
+- kill: python3 scripts/scale-kill-check.py at the stage's full size;
   kill -9 mid-batch, reopen, every interrupted attempt is
   unknown_outcome, audit chain valid, zero duplicate effects
   by the external effect log.

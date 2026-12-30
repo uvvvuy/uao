@@ -1,7 +1,7 @@
 """Round-7 adversarial acceptance tests (self-audit of 0.9.0).
 
 Written first and run red against the pristine 0.9.0 src/
-before any fix; scripts/red-proof.sh 7 reproduces the red
+before any fix; sh scripts/red-proof.sh 7 reproduces the red
 run and the record lives in docs/evidence/round7-red.txt.
 This is a self-audit by the implementer, not an owner or
 independent-auditor directive (docs/HARDENING_DIRECTIVE_7.md

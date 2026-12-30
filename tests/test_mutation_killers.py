@@ -125,7 +125,7 @@ class MutationKillerTests(unittest.TestCase):
 class Q7MutationKillerTests(unittest.TestCase):
     """Killers for the Q7 mutations (directive 2, R12).
 
-    Each test pins one security check; scripts/mutation-gate.py
+    Each test pins one security check; python3 scripts/mutation-gate.py
     proves the named mutation makes exactly this test fail.
     """
 

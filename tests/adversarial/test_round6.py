@@ -1,7 +1,7 @@
 """Round-6 adversarial acceptance tests (directive 6, section 2: F1-F12).
 
 Written first (Q0) and run red against 0.8.0 (2620021)
-before any Q1-Q8 fix; scripts/red-proof.sh 2620021
+before any Q1-Q8 fix; sh scripts/red-proof.sh 2620021
 reproduces the red run and the record lives in
 docs/evidence/round6-red.txt.  Every kernel case goes
 through a real kernel process on universal-service with the
