@@ -123,11 +123,11 @@ SQLite المشترك الذي جعل أخضر 0.10.3 غير حتمي)
 <!-- GENERATED:BEGIN -->
 ## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)
 
-- إصدار الحزمة: 0.10.35
+- إصدار الحزمة: 0.10.36
 - نتيجة release-check: pass (ok=true)
 - runtime: CPython 3.12.3 / Linux-7.0.0-58-generic-x86_64-with-glibc2.39 (الحكم مقيد ببيئة إنتاجه؛ لا يُعمَّم على مفسّر أو منصة أخرى دون إعادة تشغيل)
-- توليد التقرير: 2026-12-31T05:03:14.020182+00:00
-- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 1063
+- توليد التقرير: 2026-12-31T14:28:46.436663+00:00
+- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 1073
 - بوابة الطفرات: mutations=324, survived=0 (قائمة طفرات مختارة؛ كل طفرة ضد اختبارها القاتل المسمّى فقط، لا الحزمة كاملة ولا طفرات خارج القائمة)
 - نطاق الفحص: local-single-host
 - trust_model: kernel_fully_trusted_hmac
@@ -141,6 +141,6 @@ SQLite المشترك الذي جعل أخضر 0.10.3 غير حتمي)
 - authority_fields_unattacked: 0
 - gate_state_classification: simulated — بوابة release-check على حالة محاكاة موسومة؛ لا تثبت مسار الموافقات البشرية الحقيقي
 - human_path_proven: false
-- tree_fingerprint: sha256:14b121a9cdd5380563eaacde006df0a41bc14129c7bfb73d8b6c334c90450c5c (272 ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)
-- release_digest: sha256:e610121d8192527f8cd2aecfb603e165306ab80f5b2671177890e14a8791a77e (بصمة ذاتية على محتوى release.json القانوني باستثناء digest وgenerated_at؛ يتحقق منها gen-status وcheck-status-truth، والعبث اليدوي يفشل بالاسم؛ ليست توقيعًا)
+- tree_fingerprint: sha256:c499aa14f108b5d36ff3c280d15142f08d551b0b14170f0316ca05ce313dcc21 (273 ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)
+- release_digest: sha256:7090c9cd342c553c8d46957054e32e383359df2ca8953b693fcb9356782d77e2 (بصمة ذاتية على محتوى release.json القانوني باستثناء digest وgenerated_at وحقول القياس المتقلبة؛ يتحقق منها gen-status وcheck-status-truth، والعبث اليدوي يفشل بالاسم؛ ليست توقيعًا)
 <!-- GENERATED:END -->

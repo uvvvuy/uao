@@ -170,10 +170,8 @@ class DirectExecutionSiblingTests(unittest.TestCase):
                 "volta run scripts/run-local.sh",
                 "npx scripts/run-local.sh",
                 "cargo run -- scripts/run-local.sh",
-                "make -C . scripts/run-local.sh",
-                "just scripts/run-local.sh",
-                "task scripts/run-local.sh",
-                "fab scripts/run-local.sh",
+                # make/just/task/fab removed as wrappers in 0.10.36
+                # (0.10.35 audit INFO-02 false positives).
                 "salt '*' cmd.run 'scripts/run-local.sh'",
                 "vagrant ssh -c 'scripts/run-local.sh'",
                 "multipass exec vm -- scripts/run-local.sh",

@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -254,25 +255,61 @@ def _stage(name: str, fn: Any, **expected: Any) -> dict[str, Any]:
         }
 
 
+# Volatile measurement fields (0.10.35 audit INFO-04): timings,
+# latencies, throughput, memory, and observed maxima legitimately
+# differ between two runs on the same tree, so they are
+# canonicalised to null inside the digest.  Every verdict, count,
+# fingerprint, and configuration field stays inside it.
+_VOLATILE_KEY = re.compile(
+    r"_ms(?:_|$)|_per_sec$|_mb$|_observed$")
+# Per-run identifiers and digests of volatile sub-reports, nested
+# timestamps, measurement-bearing prose, and snapshot counts that
+# legitimately differ between runs on the same tree.
+_VOLATILE_KEYS = {
+    "generated_at", "run_id", "report_digest", "evidence_digests",
+    "saturation_signal_ar", "active_components", "epoch",
+    "used_seconds", "killed_node"}
+
+
+def _digest_canonical(value: Any, key: str = "",
+                      parent: str = "") -> Any:
+    if key in _VOLATILE_KEYS or (key == "events"
+                                 and parent == "audit"):
+        return None
+    if _VOLATILE_KEY.search(key) and isinstance(
+            value, (int, float, dict)):
+        return None
+    if isinstance(value, str) and value.startswith("/tmp/"):
+        return None
+    if isinstance(value, dict):
+        return {k: _digest_canonical(v, k, key)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [_digest_canonical(item, "", key) for item in value]
+    return value
+
+
 def release_report_digest(report: dict[str, Any]) -> str:
     """Self-digest of a release report (L-04, 0.10.22).
 
     sha256 over the canonical JSON of the whole report except
-    the ``digest`` field itself and ``generated_at`` (the one
-    field that legitimately differs between two runs of the
-    same check on the same tree).  release.json sits outside
-    the tree fingerprint by construction, so before this a
-    hand edit to any number in it was undetectable; now
-    gen-status and check-status-truth recompute this digest
-    and refuse a mismatch by name.  It is a tamper-evidence
-    checksum, not a signature: whoever can rewrite the file
-    can recompute it, which is why the tree fingerprint and
-    the numbers are still cross-checked against the tree.
+    the ``digest`` field itself, ``generated_at``, and volatile
+    measurement fields (timings/latencies/throughput/memory/
+    observed maxima, canonicalised to null), so two runs on the
+    same tree produce the same digest (0.10.35 audit INFO-04).
+    release.json sits outside the tree fingerprint by
+    construction, so before this a hand edit to any verdict or
+    count in it was undetectable; now gen-status and
+    check-status-truth recompute this digest and refuse a
+    mismatch by name.  It is a tamper-evidence checksum, not a
+    signature: whoever can rewrite the file can recompute it,
+    which is why the tree fingerprint and the numbers are still
+    cross-checked against the tree.
     """
-    content = {
+    content = _digest_canonical({
         key: value for key, value in report.items()
         if key not in {"digest", "generated_at"}
-    }
+    })
     canonical = json.dumps(
         content, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"))
@@ -294,7 +331,8 @@ def release_report_digest_problem(
         return (
             "release.json digest mismatch: stored "
             f"{stored} != computed {computed} over the canonical "
-            "report content (excluding digest and generated_at); "
+            "report content (excluding digest, generated_at, and "
+            "volatile measurements); "
             "the report was hand-edited or is stale, rerun "
             "release-check")
     return None
@@ -830,7 +868,7 @@ def format_release_ar(report: dict[str, Any]) -> str:
         lines.append(
             "- release_digest: " + str(report["digest"])
             + " (بصمة ذاتية على محتوى التقرير القانوني باستثناء "
-              "digest وgenerated_at؛ عبث يدوي بـrelease.json "
+              "digest وgenerated_at وحقول القياس المتقلبة؛ عبث يدوي بـrelease.json "
               "يفشل التحقق بالاسم، وليست توقيعًا)")
     sod = report.get("sod_independence") or {}
     if sod.get("status") == "warn":

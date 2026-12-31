@@ -19,6 +19,7 @@ backticked path on a line carrying an imperative verb, and
 literals split across lines).
 """
 import re
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -32,7 +33,8 @@ HISTORICAL = re.compile(
 SELF = {"tests/test_audit_fixes_01032.py",
         "tests/test_audit_fixes_01033.py",
         "tests/test_audit_fixes_01034.py",
-        "tests/test_audit_fixes_01035.py"}
+        "tests/test_audit_fixes_01035.py",
+        "tests/test_audit_fixes_01036.py"}
 
 # A script path with any prefix (./, ../, $PWD/, /srv/uao/) and any
 # executable-script extension, not only this tree's sh/py.
@@ -53,15 +55,17 @@ _OPT = (r"(?:\s+(?:-\w+(?:\{\})?|--[\w-]+)"
 _WRAPPER = (
     r"(?:sudo" + _OPT + r"*|doas" + _OPT + r"*|time|nohup|"
     r"setsid(?:\s+(?:-\w+|--[\w-]+))*|command|exec|eval|"
-    r"xargs(?:\s+(?:-\w+(?:\{\})?(?:\s+\S+)?|--[\w-]+(?:=\S+)?))*|"
-    r"watch(?:\s+(?:-\w+|--[\w-]+)(?:=\S+|\s+\d+)?)*|"
-    r"env(?:\s+(?:-\w+(?:\s+\S+)?|--[\w-]+(?:=\S+)?|\w+=\S+))*|"
-    r"timeout(?:\s+(?:-\w+(?:\s+\d+)?|--[\w-]+(?:=\S+)?))*"
-    r"\s+\d+(?:\.\d+)?[smhd]?|"
-    r"nice(?:\s+(?:-n\s+\d+|--[\w-]+(?:=\S+)?|-\w+))*|"
-    r"ionice(?:\s+-\w+(?:\s+\d+)?)*|stdbuf(?:\s+-\w+)*|"
-    r"flock(?:\s+-\w+)*\s+\S+|"
-    r"systemd-run(?:\s+--[\w-]+(?:=\S+)?)*|"
+    r"xargs" + _OPT + r"*|"
+    r"watch" + _OPT + r"*|"
+    r"env(?:\s+\w+=\S+|" + _OPT + r")*|"
+    # 0.10.35 audit INFO-01: timeout options carry values
+    # (-s KILL, --signal KILL) before the duration; the class is
+    # option-with-value for every wrapper, via _OPT above.
+    r"timeout" + _OPT + r"*(?:\s+--)?\s+\d+(?:\.\d+)?[smhd]?|"
+    r"nice" + _OPT + r"*|"
+    r"ionice" + _OPT + r"*|stdbuf" + _OPT + r"*|"
+    r"flock" + _OPT + r"*\s+\S+|"
+    r"systemd-run" + _OPT + r"*|"
     r"ssh" + _OPT + r"*\s+\S+|"
     r"docker\s+exec" + _OPT + r"*\s+\S+|"
     r"podman\s+exec" + _OPT + r"*\s+\S+|"
@@ -105,15 +109,22 @@ _WRAPPER = (
     r"nix\s+run\s+\S+(?:\s+--)?|guix\s+shell" + _OPT + r"*(?:\s+--)?|"
     r"(?:mise|asdf|volta)\s+(?:exec|run)(?:\s+--)?|"
     r"npx" + _OPT + r"*|cargo\s+run(?:\s+--)?|"
-    r"(?:make|just|task|fab|cap)" + _OPT + r"*|"
+    # 0.10.35 audit INFO-02: make/just/task/fab/cap name a target or
+    # recipe, they do not execute a script path; not wrappers.
     r"salt\s+\S+\s+cmd\.run|"
     r"vagrant\s+ssh" + _OPT + r"*\s+-c|"
     r"multipass\s+exec\s+\S+(?:\s+--)?|limactl\s+shell\s+\S+|"
     r"colima\s+ssh(?:\s+--)?|orbctl\s+run|wsl" + _OPT + r"*|"
     r"wezterm(?:\s+start)?" + _OPT + r"*(?:\s+--)?|"
-    r"(?:gnome-terminal|konsole|alacritty|foot|kitty|xterm|"
-    r"st|dbus-run-session|xvfb-run|vncserver|open)" + _OPT
+    # INFO-02: terminals that only execute after -e/--command/--;
+    # a bare name before a script is prose, not execution.
+    r"(?:gnome-terminal|konsole|alacritty|xterm|st)"
+    r"(?:\s+(?:-e|--command|--))|"
+    # Positional-command terminals and session runners do execute.
+    r"(?:foot|kitty|dbus-run-session|xvfb-run|vncserver)" + _OPT
     + r"*(?:\s+--)?|"
+    # open only executes via an application; bare open reads/opens.
+    r"open\s+(?:-a\s+\S+|--application(?:=\S+|\s+\S+))|"
     r"entr|nodemon|pm2\s+start)")
 _DESCRIPTIVE = (r"(?!\s+(?:is|are|was|were|takes|contains|documents|"
                 r"verifies|shows|means)\b)")
@@ -183,8 +194,7 @@ def _join_split_strings(text):
 
 def _command_position(line):
     """Strip decorations that can precede a command on a line."""
-    s = line.strip()
-    s = re.sub(r"^(?:#+\s*|[-*>]\s+|\d+[.)]\s+)+", "", s)
+    s = _strip_decorations(line)
     s = re.sub(r"""^echo\s+["']""", "", s)
     s = re.sub(r"^(?:usage|command|run|kill|budget|and run)\s*:\s*",
                "", s, flags=re.IGNORECASE)
@@ -192,24 +202,56 @@ def _command_position(line):
     return s.strip("`\"' ")
 
 
-_DECORATION = re.compile(
-    r"^(?:#{1,6}\s+|[-+*>•–—]\s+|\d+[.)]\s+|[٠-٩]+[.)]\s+|"
-    r"\[[ xX]\]\s+|\|\s*|//\s*|<!--\s*|%\s+)")
+_HTML_TAG = re.compile(r"</?[A-Za-z][^>]*>\s*")
+_HTML_ENTITY = re.compile(r"&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z]+);\s*")
+_CHECKBOX = re.compile(r"\[[ xX]\]\s+")
+_BRACKET_LABEL = re.compile(
+    r"[\(\[\{][^\s\(\)\[\]\{\}/]{1,12}[\)\]\}]\s*[:.)-]?\s+")
+_NUMBERING = re.compile(
+    r"(?:\d+|[٠-٩]+|[۰-۹]+|[०-९]+|[ivxlcdmIVXLCDM]{1,6}|[A-Za-z])"
+    r"\s*[.)-]\s+")
+_KEYCAP = re.compile(r"(?:\d|#|\*)\uFE0F?\u20E3\s*")
 
 
 def _strip_decorations(line):
-    """Strip Markdown/list/comment decorations before a command.
+    """Strip line-position decorations before a command, by category.
 
     0.10.34 audit LOW-01: a wrapper inside a list item escaped the
-    wrapper rule.  The class is every decoration a document puts
-    before a command, repeatedly (``> - [ ] ...``).
+    wrapper rule.  0.10.35 audit LOW-01: the decoration set was a
+    closed symbol list, so typographic bullets, HTML tags, and
+    parenthesised numbering passed.  The class is now categorical:
+    HTML tags/entities, checkboxes, bracketed/lettered/numbered
+    labels in any digit script, keycap sequences, and any leading
+    run of Unicode punctuation/symbol characters (bullets, arrows,
+    dingbats, comment markers, table pipes, prompts), repeatedly
+    (``> ‣ [ ] ...``).  Quotes and backticks are not decorations:
+    they carry the noun/command distinction the other rules decide.
     """
     s = line.strip()
-    while True:
-        stripped = _DECORATION.sub("", s, count=1)
-        if stripped == s:
-            return s
-        s = stripped.strip()
+    while s:
+        for pattern in (_HTML_TAG, _HTML_ENTITY, _CHECKBOX,
+                        _BRACKET_LABEL, _NUMBERING, _KEYCAP):
+            match = pattern.match(s)
+            if match:
+                s = s[match.end():].strip()
+                break
+        else:
+            i = 0
+            while i < len(s) and s[i] not in "`\"'":
+                category = unicodedata.category(s[i])
+                if category[0] in "PS" or category in ("Mn", "Me"):
+                    i += 1
+                else:
+                    break
+            if not i:
+                return s
+            if i < len(s) and s[i] in "`\"'":
+                # A symbol glued to a quoted span ("(`scripts/x`)")
+                # is prose punctuation around a mention, not a
+                # decoration before a command.
+                return s
+            s = s[i:].strip()
+    return s
 
 
 def direct_invocations(text):
@@ -393,6 +435,15 @@ def direct_invocations(text):
                 continue
             prev = re.search(r"([\w.-]+)$", before)
             if prev and prev.group(1).lower() in _NON_EXEC_PREFIX:
+                continue
+            # 0.10.35 audit INFO-03: the package-runner exception
+            # (uv/deno/poetry/... run <script>) must hold with
+            # arguments too, not only for the bare form.
+            if re.search(
+                    r"\b(?:deno|bun|uv|poetry|pipenv|hatch|pdm|rye|"
+                    r"go|npm|yarn|pnpm)\b[^\n]*?\brun"
+                    r"(?:\s+--[\w-]+(?:=\S+|\s+\S+)?)*\s*$",
+                    before, re.IGNORECASE):
                 continue
             hits.append((lineno, raw.strip()))
     # De-duplicate, keep order.

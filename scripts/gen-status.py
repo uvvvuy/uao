@@ -201,7 +201,7 @@ def generated_block(root: Path, release_path: Path) -> str:
         "- release_digest: "
         + str(report["digest"])
         + " (بصمة ذاتية على محتوى release.json القانوني "
-          "باستثناء digest وgenerated_at؛ يتحقق منها "
+          "باستثناء digest وgenerated_at وحقول القياس المتقلبة؛ يتحقق منها "
           "gen-status وcheck-status-truth، والعبث اليدوي "
           "يفشل بالاسم؛ ليست توقيعًا)",
     ]

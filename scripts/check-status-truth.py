@@ -146,12 +146,41 @@ def scan_publication_claims(root: Path) -> list[str]:
     return problems
 
 
+_VOLATILE_KEY = re.compile(r"_ms(?:_|$)|_per_sec$|_mb$|_observed$")
+_VOLATILE_KEYS = {
+    "generated_at", "run_id", "report_digest", "evidence_digests",
+    "saturation_signal_ar", "active_components", "epoch",
+    "used_seconds", "killed_node"}
+
+
+def _digest_canonical(value, key="", parent=""):
+    if key in _VOLATILE_KEYS or (key == "events"
+                                 and parent == "audit"):
+        return None
+    if _VOLATILE_KEY.search(key) and isinstance(
+            value, (int, float, dict)):
+        return None
+    if isinstance(value, str) and value.startswith("/tmp/"):
+        return None
+    if isinstance(value, dict):
+        return {k: _digest_canonical(v, k, key)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [_digest_canonical(item, "", key) for item in value]
+    return value
+
+
 def release_report_digest(report: dict) -> str:
-    """Same algorithm as uao.release.release_report_digest (L-04)."""
-    content = {
+    """Same algorithm as uao.release.release_report_digest (L-04).
+
+    Volatile measurement fields are canonicalised to null so two
+    runs on the same tree produce the same digest (0.10.35 audit
+    INFO-04); verdicts, counts, and fingerprints stay inside.
+    """
+    content = _digest_canonical({
         key: value for key, value in report.items()
         if key not in {"digest", "generated_at"}
-    }
+    })
     canonical = json.dumps(
         content, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"))
@@ -172,7 +201,8 @@ def release_report_digest_problem(report) -> str | None:
         return (
             "release.json digest mismatch: stored "
             f"{stored} != computed {computed} over the canonical "
-            "report content (excluding digest and generated_at); "
+            "report content (excluding digest, generated_at, and "
+            "volatile measurements); "
             "the report was hand-edited or is stale, rerun "
             "release-check")
     return None
