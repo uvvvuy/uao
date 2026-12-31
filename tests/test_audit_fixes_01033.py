@@ -30,14 +30,95 @@ HISTORICAL = re.compile(
     r"CHANGELOG\.md)$")
 # The guard tests themselves carry the forbidden phrases as literals.
 SELF = {"tests/test_audit_fixes_01032.py",
-        "tests/test_audit_fixes_01033.py"}
+        "tests/test_audit_fixes_01033.py",
+        "tests/test_audit_fixes_01034.py"}
 
-SCRIPT = r"(?:\./)?scripts/[\w.-]+\.(?:sh|py)\b"
+# A script path with any prefix (./, ../, $PWD/, /srv/uao/) and any
+# executable-script extension, not only this tree's sh/py.
+SCRIPT = (r"(?:[^\s`\"'()\[\]{}|;&<>]*/)?scripts/[\w.-]+"
+          r"\.(?:sh|py|ps1|bat|cmd|rb|pl|js)\b")
+SCRIPT_WIN = r"(?:\.\\)?scripts\\[\w.-]+\.(?:ps1|bat|cmd|sh|py)\b"
+# Command wrappers: the script after one of these is executed, and no
+# interpreter intervenes.  Ambiguous English words (time/command/
+# exec/watch) are included; a descriptive verb after the script
+# ("time scripts/x takes minutes") is excluded by _DESCRIPTIVE.
+_OPT = r"(?:\s+(?:-\w+(?:\{\})?|--[\w-]+)(?:=\S+|\s+(?!scripts/)\S+)?)"
+_WRAPPER = (
+    r"(?:sudo" + _OPT + r"*|doas" + _OPT + r"*|time|nohup|"
+    r"setsid(?:\s+(?:-\w+|--[\w-]+))*|command|exec|eval|"
+    r"xargs(?:\s+(?:-\w+(?:\{\})?(?:\s+\S+)?|--[\w-]+(?:=\S+)?))*|"
+    r"watch(?:\s+(?:-\w+|--[\w-]+)(?:=\S+|\s+\d+)?)*|"
+    r"env(?:\s+(?:-\w+(?:\s+\S+)?|--[\w-]+(?:=\S+)?|\w+=\S+))*|"
+    r"timeout(?:\s+(?:-\w+(?:\s+\d+)?|--[\w-]+(?:=\S+)?))*"
+    r"\s+\d+(?:\.\d+)?[smhd]?|"
+    r"nice(?:\s+(?:-n\s+\d+|--[\w-]+(?:=\S+)?|-\w+))*|"
+    r"ionice(?:\s+-\w+(?:\s+\d+)?)*|stdbuf(?:\s+-\w+)*|"
+    r"flock(?:\s+-\w+)*\s+\S+|"
+    r"systemd-run(?:\s+--[\w-]+(?:=\S+)?)*|"
+    r"ssh" + _OPT + r"*\s+\S+|"
+    r"docker\s+exec" + _OPT + r"*\s+\S+|"
+    r"podman\s+exec" + _OPT + r"*\s+\S+|"
+    r"kubectl\s+exec" + _OPT + r"*\s+\S+(?:\s+--)?|"
+    r"chroot\s+\S+|unshare(?:\s+-\w+)*|parallel|entr|nodemon|"
+    r"pm2\s+start)")
+_DESCRIPTIVE = (r"(?!\s+(?:is|are|was|were|takes|contains|documents|"
+                r"verifies|shows|means)\b)")
+# Argument-like token after a bare script path: flags, placeholders,
+# numbers, brackets -- a command, not a noun followed by prose.
+_ARG_LIKE = r"(?:--[\w-]+|-\w\b|\[|<|\$\w|\d|[A-Z][A-Z0-9_]{2,}\b)"
+# Words after which a script path is read/mentioned, not executed, and
+# interpreters whose presence makes the invocation bit-independent.
+_NON_EXEC_PREFIX = {
+    "sh", "bash", "zsh", "dash", "ksh", "python", "python3", "perl",
+    "ruby", "node", "source", ".", "cat", "less", "more", "head",
+    "tail", "grep", "rg", "ls", "file", "stat", "chmod", "chown",
+    "cp", "mv", "rm", "touch", "open", "code", "vim", "nano"}
 # Standalone imperative tokens only: descriptive يشغّل/ينفّذ (third
-# person, "it runs") is a noun mention, not an instruction.
+# person, "it runs") is a noun mention, not an instruction, and a verb
+# joined into a filename or identifier (run-local, run_local,
+# execute-check.py, شغل-محلي) is part of a name, not an imperative
+# (0.10.33 audit LOW-01).  Joiners are word characters, slash, hyphen,
+# and a dot followed by a word character (an extension).
 IMPERATIVE = re.compile(
-    r"(?<![\u0621-\u064A])(?:شغّل|شغل|استدعِ|نفّذ)(?![\u0621-\u064A])"
-    r"|\b(?:run|execute|invoke)\b", re.IGNORECASE)
+    r"(?<![\u0621-\u064A\w./-])(?:شغّل|شغل|استدعِ|نفّذ)"
+    r"(?![\u0621-\u064A\w/-]|\.(?=\w))"
+    r"|(?<![\w./-])(?:run|execute|invoke)(?![\w/-]|\.(?=\w))",
+    re.IGNORECASE)
+_VERB_SUBSTRING = re.compile(
+    r"run|execute|invoke|شغّل|شغل|استدعِ|نفّذ", re.IGNORECASE)
+# Descriptive noun uses of "run" ("the run finished", "run output").
+_RUN_NOUN = re.compile(
+    r"\b(?:the|a|an|this|that|each|every|last|next|first|second|"
+    r"previous|current|latest)\s+run\b"
+    r"|\brun\s+(?:finished|failed|passed|output|log|id|number|time|"
+    r"duration|mode|status|of)\b", re.IGNORECASE)
+
+
+def _imperative_in_line(line):
+    """True if *line* carries a standalone imperative verb.
+
+    Script paths, filename/path tokens, and compound identifiers
+    containing a verb are masked first, so a verb that is merely part
+    of a name never counts; descriptive noun "run" is masked too.
+    """
+    # A verb mentioned as a word in backticks (`run`) is a noun too.
+    masked = re.sub(
+        r"`\s*(?:run|execute|invoke|شغّل|شغل|استدعِ|نفّذ)\s*`",
+        " ", line, flags=re.IGNORECASE)
+    masked = re.sub(SCRIPT, " ", masked)
+
+    def _mask_token(match):
+        token = match.group(0)
+        core = token.strip("`\"'()[]{}<>,;:!?")
+        if "/" in core or re.search(r"\w\.\w", core):
+            return " "
+        if ("-" in core or "_" in core) and _VERB_SUBSTRING.search(core):
+            return " "
+        return token
+
+    masked = re.sub(r"\S+", _mask_token, masked)
+    masked = _RUN_NOUN.sub(" ", masked)
+    return bool(IMPERATIVE.search(masked))
 # Adjacent string-literal joins: "run " <newline> "scripts/x.py --write"
 STRING_JOIN = re.compile(r"""(["'])\s*\n\s*\1""")
 
@@ -71,7 +152,10 @@ def direct_invocations(text):
             if not m:
                 continue
             rest = stripped[m.end():].strip()
-            if rest or IMPERATIVE.search(line):
+            # An env assignment before the script is command position
+            # by itself, imperative or not.
+            env_prefix = stripped[:m.start(1)].strip()
+            if rest or env_prefix or _imperative_in_line(line):
                 hits.append((lineno, raw.strip()))
         # Command position at line start (comments, usage, docstrings).
         # A bare backticked path opening a line is a noun mention
@@ -81,7 +165,8 @@ def direct_invocations(text):
         bare_backtick = re.match(rf"`{SCRIPT}`(?P<rest>\s+\S.*)?$", line)
         prose_continuation = bare_backtick and not re.match(
             r"\s+(?:--|\[|\d)", bare_backtick.group("rest") or "")
-        if re.match(rf"{SCRIPT}", pos) and not prose_continuation:
+        if (re.match(rf"{SCRIPT}{_DESCRIPTIVE}", pos)
+                and not prose_continuation):
             hits.append((lineno, raw.strip()))
         # Imperative prose / error strings: "run scripts/x.py --write"
         # (but not "run via scripts/..." noun, nor after an interpreter).
@@ -90,6 +175,126 @@ def direct_invocations(text):
             hits.append((lineno, raw.strip()))
         if re.search(rf"(?<![\u0621-\u064A])(?:شغّل|شغل)\s+`?{SCRIPT}",
                      line):
+            hits.append((lineno, raw.strip()))
+        # Wrapper prefixes and shell chaining (0.10.33 audit INFO-01
+        # five forms plus generated siblings, owner direction
+        # 2026-12-31): sudo/time/env/timeout/... before the script,
+        # &&/||/;/|/$(...) before it, shell keywords, redirections,
+        # find -exec, and shell -c strings.  An interpreter between
+        # wrapper and script (sudo sh scripts/x) stays allowed
+        # because the script must follow the wrapper directly.
+        if re.search(
+                rf"(?:^|[`(\"';&|{{]\s*|:\s+|\b(?:then|do|else|and|"
+                rf"please|run|execute|invoke)\s+)"
+                rf"(?:\w+=\S+\s+)*(?:{_WRAPPER}\s+)+(?:\w+=\S+\s+)*{SCRIPT}"
+                rf"{_DESCRIPTIVE}", line, re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"(?:&&|\|\||\$\()\s*(?:{_WRAPPER}\s+)*"
+                rf"(?:\w+=\S+\s+)*{SCRIPT}{_DESCRIPTIVE}",
+                line, re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"(?:;|\|)\s*(?:{_WRAPPER}\s+)*(?:\w+=\S+\s+)*"
+                rf"{SCRIPT}{_DESCRIPTIVE}", line, re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"\b(?:if|while|until|then|do|else|elif)\s+(?:!\s+)?"
+                rf"(?:{_WRAPPER}\s+)*{SCRIPT}{_DESCRIPTIVE}",
+                line, re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"(?:^|[\s`(\"';&|])!\s+{SCRIPT}", line):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"\(\s*{SCRIPT}\s+{_ARG_LIKE}", line):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"{{\s*{SCRIPT}\s*(?:;|\}}|\s+{_ARG_LIKE})",
+                     line):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"(?:^|[;&|]\s*)(?:\d*>>?\S+\s+|\d*>&\d\s+)+{SCRIPT}",
+                line):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"-exec\s+(?:{_WRAPPER}\s+)*{SCRIPT}",
+                     line, re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"\b(?:sh|bash|zsh|dash|ksh)(?:\s+-\w+)*\s+-\w*c\w*\s+[\"']\s*"
+                rf"(?:{_WRAPPER}\s+)*(?:\w+=\S+\s+)*{SCRIPT}",
+                line, re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        # Exec APIs in Python/JS/Go/Ruby shapes: script as first
+        # list element or first string argument.  Interpreter-first
+        # lists (["sh", "scripts/x"], [sys.executable, ...]) pass
+        # because the script is not in first position.
+        if re.search(
+                rf"\b(?:subprocess\.(?:run|Popen|call|check_call|"
+                rf"check_output|getoutput|getstatusoutput)|Popen|"
+                rf"check_call|check_output|os\.system|os\.popen|"
+                rf"os\.exec\w*|os\.spawn\w*|os\.posix_spawn|commands\.getoutput|"
+                rf"pty\.spawn|asyncio\.create_subprocess_exec|"
+                rf"execSync|execFileSync|execFile|spawnSync|spawn|"
+                rf"exec\.Command|system|exec)"
+                rf"\s*\(\s*\[?\s*[\"'`]{SCRIPT}[\"'`]",
+                line) or re.search(
+                rf"exec\.CommandContext\s*\(\s*[\w.]+\s*,\s*"
+                rf"[\"']{SCRIPT}[\"']", line):
+            hits.append((lineno, raw.strip()))
+        # Config labels: CI run/command/entrypoint, Dockerfile
+        # RUN/CMD/ENTRYPOINT, systemd ExecStart, cron lines.
+        if re.search(
+                rf"^\s*-?\s*(?:run|command|entrypoint|exec|shell|"
+                rf"script)\s*:\s*\[?\s*[\"']?{SCRIPT}",
+                line, re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"^\s*(?:RUN|CMD|ENTRYPOINT)\s+\[?\s*[\"']?{SCRIPT}",
+                line):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"\bExecStart(?:Pre|Post)?\s*=\s*[-+!@]*\s*{SCRIPT}",
+                line):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"^\s*(?:[\d\*/,-]+\s+){{5}}{SCRIPT}", line):
+            hits.append((lineno, raw.strip()))
+        # Windows backslash paths in command position.
+        if re.search(
+                rf"(?:^|[`(\"';&|]\s*|\b(?:sudo|run|execute|invoke)\s+)"
+                rf"{SCRIPT_WIN}", line, re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"\balias\s+\w+=[\"']{SCRIPT}", line):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"^\s*@(?:daily|reboot|hourly|weekly|monthly|"
+                rf"yearly|annually|midnight)\s+{SCRIPT}", line):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"^\s*command\s*=\s*{SCRIPT}", line,
+                     re.IGNORECASE):
+            hits.append((lineno, raw.strip()))
+        if re.search(
+                rf"\b(?:echo|printf)\s+[\"']?{SCRIPT}[\"']?\s*\|\s*"
+                rf"(?:sh|bash|zsh|dash)\b", line):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"%x[({{]\s*{SCRIPT}", line):
+            hits.append((lineno, raw.strip()))
+        if re.search(rf"\bsystem\s+[\"']{SCRIPT}[\"']", line):
+            hits.append((lineno, raw.strip()))
+        # Bare script path followed by argument-like tokens anywhere
+        # (quoted command strings, mid-line prose commands), unless
+        # an interpreter or reading/mention word precedes it.
+        for m in re.finditer(SCRIPT, line):
+            if not re.match(rf"\s+{_ARG_LIKE}", line[m.end():]):
+                continue
+            before = line[:m.start()].rstrip()
+            if before.endswith(("`", '"', "'")):
+                # Backticked spans are decided above; a quoted
+                # command string starting with the script flags.
+                if before.endswith(("`",)):
+                    continue
+                hits.append((lineno, raw.strip()))
+                continue
+            prev = re.search(r"([\w.-]+)$", before)
+            if prev and prev.group(1).lower() in _NON_EXEC_PREFIX:
+                continue
             hits.append((lineno, raw.strip()))
     # De-duplicate, keep order.
     seen, out = set(), []
