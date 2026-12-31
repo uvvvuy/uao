@@ -4,15 +4,15 @@
   "dependencies": [
     {
       "dependsOn": [],
-      "ref": "pkg:generic/uao@0.10.36"
+      "ref": "pkg:generic/uao@0.10.37"
     }
   ],
   "metadata": {
     "component": {
-      "bom-ref": "pkg:generic/uao@0.10.36",
+      "bom-ref": "pkg:generic/uao@0.10.37",
       "name": "uao",
       "type": "application",
-      "version": "0.10.36"
+      "version": "0.10.37"
     },
     "properties": [
       {
@@ -37,7 +37,7 @@
       }
     ]
   },
-  "serialNumber": "urn:uuid:2825f279-a223-54c4-91ed-ae1e3b78c773",
+  "serialNumber": "urn:uuid:c10ea95e-e59e-55ce-bd57-418337469a0c",
   "specVersion": "1.5",
   "version": 1
 }

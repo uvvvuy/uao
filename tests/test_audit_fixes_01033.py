@@ -34,12 +34,13 @@ SELF = {"tests/test_audit_fixes_01032.py",
         "tests/test_audit_fixes_01033.py",
         "tests/test_audit_fixes_01034.py",
         "tests/test_audit_fixes_01035.py",
-        "tests/test_audit_fixes_01036.py"}
+        "tests/test_audit_fixes_01036.py",
+        "tests/test_audit_fixes_01037.py"}
 
 # A script path with any prefix (./, ../, $PWD/, /srv/uao/) and any
 # executable-script extension, not only this tree's sh/py.
 SCRIPT = (r"(?:[^\s`\"'()\[\]{}|;&<>]*/)?scripts/[\w.-]+"
-          r"\.(?:sh|py|ps1|bat|cmd|rb|pl|js)\b")
+          r"\.(?:sh|bash|zsh|fish|py|ps1|bat|cmd|rb|pl|js|ts|php|lua|R|jl|groovy)\b")
 SCRIPT_WIN = r"(?:\.\\)?scripts\\[\w.-]+\.(?:ps1|bat|cmd|sh|py)\b"
 # Command wrappers: the script after one of these is executed, and no
 # interpreter intervenes.  Ambiguous English words (time/command/
@@ -53,8 +54,20 @@ _NOT_SCRIPT = (r"(?!['\"`]?(?:\./)?scripts/|['\"]?(?:sh|bash|zsh|"
 _OPT = (r"(?:\s+(?:-\w+(?:\{\})?|--[\w-]+)"
         r"(?:=\S+|\s+" + _NOT_SCRIPT + r"\S+)?)")
 _WRAPPER = (
-    r"(?:sudo" + _OPT + r"*|doas" + _OPT + r"*|time|nohup|"
-    r"setsid(?:\s+(?:-\w+|--[\w-]+))*|command|exec|eval|"
+    r"(?:(?:/[\w.-]+)*/)?"
+    r"(?:sudo" + _OPT + r"*|doas" + _OPT + r"*|time" + _OPT + r"*|nohup|"
+    r"setsid(?:\s+(?:-\w+|--[\w-]+))*|"
+    r"command(?:\s+(?:-p|--))?|exec" + _OPT + r"*|eval|"
+    r"coproc(?:\s+(?!(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|"
+    r"node)\s)[A-Za-z_]\w*)?|pkexec" + _OPT + r"*|"
+    r"run0" + _OPT + r"*|numactl" + _OPT + r"*|"
+    r"(?:mpirun|mpiexec|orterun|srun|aprun|jsrun|prun)" + _OPT + r"*|"
+    r"chpst" + _OPT + r"*|(?:setuidgid|envuidgid)\s+\S+|"
+    r"softlimit" + _OPT + r"*|fakechroot" + _OPT + r"*|"
+    r"schroot" + _OPT + r"*(?:\s+--)?|systemd-nspawn" + _OPT + r"*|"
+    r"(?:incus|lxc)\s+exec" + _OPT + r"*\s+\S+(?:\s+--)?|"
+    r"bpftrace" + _OPT + r"*|truss" + _OPT + r"*|dtruss" + _OPT + r"*|"
+    r"noglob|nocorrect|"
     r"xargs" + _OPT + r"*|"
     r"watch" + _OPT + r"*|"
     r"env(?:\s+\w+=\S+|" + _OPT + r")*|"
@@ -64,6 +77,8 @@ _WRAPPER = (
     r"timeout" + _OPT + r"*(?:\s+--)?\s+\d+(?:\.\d+)?[smhd]?|"
     r"nice" + _OPT + r"*|"
     r"ionice" + _OPT + r"*|stdbuf" + _OPT + r"*|"
+    r"flock(?:\s+--?[\w-]+(?:=\S+|\s+" + _NOT_SCRIPT + r"\S+)?)*"
+    r"\s+\S+\s+(?:-c|--command)|"
     r"flock" + _OPT + r"*\s+\S+|"
     r"systemd-run" + _OPT + r"*|"
     r"ssh" + _OPT + r"*\s+\S+|"
@@ -145,12 +160,14 @@ _NON_EXEC_PREFIX = {
 # (0.10.33 audit LOW-01).  Joiners are word characters, slash, hyphen,
 # and a dot followed by a word character (an extension).
 IMPERATIVE = re.compile(
-    r"(?<![\u0621-\u064A\w./-])(?:شغّل|شغل|استدعِ|نفّذ)"
+    r"(?<![\u0621-\u064A\w./-])"
+    r"(?:شغّلوا|شغلوا|شغّلي|شغلي|شغّل|شغل|نفّذوا|نفذوا|نفّذي|نفذي|نفّذ|نفذ|استدعوا|استدعي|استدعِ|استدع)"
     r"(?![\u0621-\u064A\w/-]|\.(?=\w))"
     r"|(?<![\w./-])(?:run|execute|invoke)(?![\w/-]|\.(?=\w))",
     re.IGNORECASE)
 _VERB_SUBSTRING = re.compile(
-    r"run|execute|invoke|شغّل|شغل|استدعِ|نفّذ", re.IGNORECASE)
+    r"run|execute|invoke|شغّلي|شغلي|شغّل|شغل|نفّذي|نفذي|نفّذ|نفذ|"
+    r"استدعي|استدعِ|استدع", re.IGNORECASE)
 # Descriptive noun uses of "run" ("the run finished", "run output").
 _RUN_NOUN = re.compile(
     r"\b(?:the|a|an|this|that|each|every|last|next|first|second|"
@@ -168,7 +185,8 @@ def _imperative_in_line(line):
     """
     # A verb mentioned as a word in backticks (`run`) is a noun too.
     masked = re.sub(
-        r"`\s*(?:run|execute|invoke|شغّل|شغل|استدعِ|نفّذ)\s*`",
+        r"`\s*(?:run|execute|invoke|شغّلوا|شغلوا|شغّلي|شغلي|شغّل|شغل|نفّذوا|نفذوا|نفّذي|نفذي|"
+        r"نفّذ|نفذ|استدعوا|استدعي|استدعِ|استدع)\s*`",
         " ", line, flags=re.IGNORECASE)
     masked = re.sub(SCRIPT, " ", masked)
 
@@ -196,20 +214,26 @@ def _command_position(line):
     """Strip decorations that can precede a command on a line."""
     s = _strip_decorations(line)
     s = re.sub(r"""^echo\s+["']""", "", s)
-    s = re.sub(r"^(?:usage|command|run|kill|budget|and run)\s*:\s*",
+    s = re.sub(r"^(?:usage|command|run|execute|invoke|kill|budget|"
+               r"and run|(?:run|execute|invoke)\s+(?:this|it|the "
+               r"following)|step\s+\S+|الأمر|التنفيذ|التشغيل|شغّل|شغل|"
+               r"نفّذ|نفذ|الخطوة\s+\S+)\s*:\s*",
                "", s, flags=re.IGNORECASE)
     s = re.sub(r"^(?:\w+=\S+\s+)+", "", s)  # env assignments
     return s.strip("`\"' ")
 
 
+_HTML_COMMENT = re.compile(r"<!--.*?-->\s*")
+_HTML_LABEL_ELEMENT = re.compile(
+    r"<([A-Za-z][\w-]*)[^>]*>(?:(?!scripts/)[^<]){0,60}</\1>\s*[:.)-]?\s*")
 _HTML_TAG = re.compile(r"</?[A-Za-z][^>]*>\s*")
 _HTML_ENTITY = re.compile(r"&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z]+);\s*")
 _CHECKBOX = re.compile(r"\[[ xX]\]\s+")
 _BRACKET_LABEL = re.compile(
     r"[\(\[\{][^\s\(\)\[\]\{\}/]{1,12}[\)\]\}]\s*[:.)-]?\s+")
 _NUMBERING = re.compile(
-    r"(?:\d+|[٠-٩]+|[۰-۹]+|[०-९]+|[ivxlcdmIVXLCDM]{1,6}|[A-Za-z])"
-    r"\s*[.)-]\s+")
+    r"(?:\d+|[٠-٩]+|[۰-۹]+|[०-९]+|[ivxlcdmIVXLCDM]{1,6}|[^\W\d_])"
+    r"\s*[.):-]\s+")
 _KEYCAP = re.compile(r"(?:\d|#|\*)\uFE0F?\u20E3\s*")
 
 
@@ -229,8 +253,13 @@ def _strip_decorations(line):
     """
     s = line.strip()
     while s:
-        for pattern in (_HTML_TAG, _HTML_ENTITY, _CHECKBOX,
-                        _BRACKET_LABEL, _NUMBERING, _KEYCAP):
+        if re.match(r"\.\s+(?:\./)?scripts/", s):
+            # Dot-sourcing reads the file in this shell; the dot is
+            # the act itself, not a decoration before a command.
+            return s
+        for pattern in (_HTML_COMMENT, _HTML_LABEL_ELEMENT, _HTML_TAG,
+                        _HTML_ENTITY, _CHECKBOX, _BRACKET_LABEL,
+                        _NUMBERING, _KEYCAP):
             match = pattern.match(s)
             if match:
                 s = s[match.end():].strip()
@@ -239,7 +268,7 @@ def _strip_decorations(line):
             i = 0
             while i < len(s) and s[i] not in "`\"'":
                 category = unicodedata.category(s[i])
-                if category[0] in "PS" or category in ("Mn", "Me"):
+                if category[0] in "PSN" or category in ("Mn", "Me"):
                     i += 1
                 else:
                     break
@@ -303,7 +332,10 @@ def direct_invocations(text):
                     "pdm", "rye", "go", "npm", "yarn", "pnpm"}:
                 continue
             hits.append((lineno, raw.strip()))
-        if re.search(rf"(?<![\u0621-\u064A])(?:شغّل|شغل)\s+`?{SCRIPT}",
+        if re.search(
+                rf"(?<![\u0621-\u064A])"
+                rf"(?:شغّلوا|شغلوا|شغّلي|شغلي|شغّل|شغل|نفّذوا|نفذوا|نفّذي|نفذي|نفّذ|نفذ|"
+                rf"استدعوا|استدعي|استدعِ|استدع)\s+`?{SCRIPT}",
                      line):
             hits.append((lineno, raw.strip()))
         # Wrapper prefixes and shell chaining (0.10.33 audit INFO-01
@@ -348,8 +380,14 @@ def direct_invocations(text):
                      line, re.IGNORECASE):
             hits.append((lineno, raw.strip()))
         if re.search(
-                rf"\b(?:sh|bash|zsh|dash|ksh)(?:\s+-\w+)*\s+-\w*c\w*\s+[\"']\s*"
+                rf"\b(?:sh|bash|zsh|dash|ksh|python3?)(?:\s+--?[\w-]+)*"
+                rf"\s+-\w*c\w*\s+[\"']?\s*"
                 rf"(?:{_WRAPPER}\s+)*(?:\w+=\S+\s+)*{SCRIPT}",
+                line, re.IGNORECASE) or re.search(
+                rf"\b(?:perl|ruby|node|bun|lua|Rscript|julia)"
+                rf"(?:\s+--?[\w-]+)*\s+-\w*e\w*\s+[\"']?\s*{SCRIPT}"
+                rf"|\bphp(?:\s+--?[\w-]+)*\s+-\w*r\w*\s+[\"']?\s*"
+                rf"{SCRIPT}|\bdeno\s+eval\s+[\"']?\s*{SCRIPT}",
                 line, re.IGNORECASE):
             hits.append((lineno, raw.strip()))
         # Exec APIs in Python/JS/Go/Ruby shapes: script as first
@@ -372,8 +410,9 @@ def direct_invocations(text):
         # Config labels: CI run/command/entrypoint, Dockerfile
         # RUN/CMD/ENTRYPOINT, systemd ExecStart, cron lines.
         if re.search(
-                rf"^\s*-?\s*(?:run|command|entrypoint|exec|shell|"
-                rf"script)\s*:\s*\[?\s*[\"']?(?:{_WRAPPER}\s+)?"
+                rf"^\s*-?\s*(?:run|command|entrypoint|exec|execute|"
+                rf"invoke|shell|script|الأمر|التنفيذ|التشغيل)"
+                rf"\s*:\s*\[?\s*[\"']?(?:{_WRAPPER}\s+)?"
                 rf"[\"']?{SCRIPT}",
                 line, re.IGNORECASE):
             hits.append((lineno, raw.strip()))
@@ -435,6 +474,20 @@ def direct_invocations(text):
                 continue
             prev = re.search(r"([\w.-]+)$", before)
             if prev and prev.group(1).lower() in _NON_EXEC_PREFIX:
+                continue
+            # An interpreter carrying options (python3 -u, node
+            # --flag=v, ruby -I lib) is bit-independent like the
+            # bare interpreter; -c is excluded because it takes a
+            # command string, not a file.  command -v/-V only
+            # prints the path.
+            if re.search(
+                    r"\b(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|"
+                    r"node|deno|bun|php|lua|tclsh|Rscript|julia|pwsh|"
+                    r"powershell)(?:\s+--?(?![a-z]*c(?:\s|=|$))"
+                    r"[\w-]+(?:=\S+|\s+(?!['\"`]?(?:\./)?scripts/)"
+                    r"\S+)?)*\s*$", before, re.IGNORECASE):
+                continue
+            if re.search(r"\bcommand\s+-[vV]\s*$", before):
                 continue
             # 0.10.35 audit INFO-03: the package-runner exception
             # (uv/deno/poetry/... run <script>) must hold with
