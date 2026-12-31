@@ -28,9 +28,21 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from uao.supply_chain import generate_cyclonedx  # noqa: E402
 
-# Release date of the version this SBOM describes; bump together
-# with __version__ when regenerating for a new release.
-RELEASE_DATE = datetime(2026, 12, 27, tzinfo=timezone.utc)
+def release_date(version: str) -> datetime:
+    """Date of *version* from its CHANGELOG entry.
+
+    Derived, not a fixed constant: a hardcoded date went stale
+    (0.10.34 audit INFO-04: SBOM dated 2026-12-27 for a release
+    dated 2026-12-31).
+    """
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    match = re.search(
+        rf"^## {re.escape(version)} — .* \((\d{{4}}-\d{{2}}-\d{{2}})\)",
+        text, re.M)
+    if not match:
+        raise SystemExit(f"no dated CHANGELOG entry for {version}")
+    return datetime.strptime(
+        match.group(1), "%Y-%m-%d").replace(tzinfo=timezone.utc)
 
 
 def package_version() -> str:
@@ -52,7 +64,7 @@ def render() -> str:
         root_version=version,
         root_license=None,  # NOASSERTION: owner decision, not invented
         serial_number=f"urn:uuid:{serial}",
-        now=RELEASE_DATE,
+        now=release_date(version),
     )
     document["metadata"]["properties"].append({
         "name": "uao:dependencies",

@@ -4,15 +4,15 @@
   "dependencies": [
     {
       "dependsOn": [],
-      "ref": "pkg:generic/uao@0.10.34"
+      "ref": "pkg:generic/uao@0.10.35"
     }
   ],
   "metadata": {
     "component": {
-      "bom-ref": "pkg:generic/uao@0.10.34",
+      "bom-ref": "pkg:generic/uao@0.10.35",
       "name": "uao",
       "type": "application",
-      "version": "0.10.34"
+      "version": "0.10.35"
     },
     "properties": [
       {
@@ -28,7 +28,7 @@
         "value": "NOASSERTION: licence is an owner decision that has not been made; no LICENSE is invented here"
       }
     ],
-    "timestamp": "2026-12-27T00:00:00Z",
+    "timestamp": "2026-12-31T00:00:00Z",
     "tools": [
       {
         "name": "uao-supply-chain",
@@ -37,7 +37,7 @@
       }
     ]
   },
-  "serialNumber": "urn:uuid:56e974e0-0f6c-53dc-ab2a-39f64827d1bf",
+  "serialNumber": "urn:uuid:1e4a49a9-28ac-5c91-bbd2-a38e1d9aa0b7",
   "specVersion": "1.5",
   "version": 1
 }
