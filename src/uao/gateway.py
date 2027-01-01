@@ -458,13 +458,18 @@ class ToolGateway:
             parameter.kind is inspect.Parameter.VAR_KEYWORD
             for parameter in parameters.values())
 
-        def guarded(arguments: dict[str, Any], *,
-                    resource: str | None = None) -> dict[str, Any]:
+        def guarded(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            # HIGH-01 (0.10.38): accept every call shape so the
+            # refusal + audit happen before argument binding;
+            # a kwargs call used to die in TypeError pre-guard
+            # with no audit event, falsifying the documented
+            # "refused and recorded" claim for that shape.
             if (token, operation_key) not in _DISPATCH_TOKENS.get():
+                candidate = args[0] if args else kwargs.get("arguments")
                 try:
                     arguments_digest = (
-                        digest(arguments)
-                        if isinstance(arguments, dict) else None)
+                        digest(candidate)
+                        if isinstance(candidate, dict) else None)
                 except Exception:  # silent-ok: digest is audit detail only
                     arguments_digest = None
                 try:
@@ -490,6 +495,12 @@ class ToolGateway:
                     f"{operation_key}: handlers run only inside "
                     "gateway dispatch (no effect outside the "
                     "gateway)")
+            arguments = args[0] if args else kwargs.pop("arguments", None)
+            resource = kwargs.pop("resource", None)
+            if len(args) > 1 or kwargs or not isinstance(arguments, dict):
+                raise TypeError(
+                    "handler takes one arguments dict and an "
+                    "optional resource keyword")
             if accepts_resource:
                 return handler(arguments, resource=resource)
             return handler(arguments)

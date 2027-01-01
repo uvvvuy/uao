@@ -342,7 +342,14 @@ def _host_is_private(host: str) -> bool:
     Metadata/local names are private by name; numeric forms --
     standard or inet_aton-loose -- are judged by the explicit
     prefix policy above, translation forms refused outright,
-    never unwrapped to the embedded IPv4.
+    never unwrapped to the embedded IPv4.  LOW-02 (0.10.38):
+    a DNS name embedding an IP literal in its labels
+    (127.0.0.1.nip.io, 127-0-0-1.sslip.io, a bare integer or
+    hex label) is judged by that embedded address too.  This
+    name layer is advisory defense-in-depth; the final word
+    is resolve_host_checked, which resolves once and pins
+    the checked address for the connection (no DNS-rebinding
+    gap between check and connect).
     """
     lowered = host.strip().lower().rstrip(".").strip("[]")
     if (
@@ -353,9 +360,30 @@ def _host_is_private(host: str) -> bool:
     ):
         return True
     address = _parse_ip_loose(lowered)
-    if address is None:
-        return False
-    return _ip_is_private(str(address))
+    if address is not None:
+        return _ip_is_private(str(address))
+    labels = lowered.split(".")
+    # Embedded dotted quad anywhere in the label sequence.
+    for i in range(len(labels) - 3):
+        quad = ".".join(labels[i:i + 4])
+        parsed = _parse_ip_loose(quad)
+        if parsed is not None and all(
+                part.isdigit() for part in labels[i:i + 4]):
+            return _ip_is_private(str(parsed))
+    for label in labels:
+        # Dashed quad label: 127-0-0-1
+        parts = label.split("-")
+        if len(parts) == 4 and all(part.isdigit() for part in parts):
+            parsed = _parse_ip_loose(".".join(parts))
+            if parsed is not None:
+                return _ip_is_private(str(parsed))
+        # Bare integer / hex label: 2130706433, 0x7f000001
+        if label.isdigit() or (
+                label.startswith("0x") and len(label) > 2):
+            parsed = _parse_ip_loose(label)
+            if parsed is not None:
+                return _ip_is_private(str(parsed))
+    return False
 
 
 def resolve_host_checked(

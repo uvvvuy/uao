@@ -959,6 +959,17 @@ def verify_external(allowed_signers_path: str, export_path: str,
             "plan": (plans, "id"),
         }
         if kind == "audit_event":
+            # LOW-01 sibling (0.10.38): unknown keys on an
+            # exported audit row fail by name, never silently
+            # ignored by the external verifier either.
+            if set(row) != {"row", "sequence", "event_type",
+                            "actor", "subject", "payload",
+                            "event_digest", "previous_digest",
+                            "occurred_at"}:
+                failures.append(
+                    f"line {line_number}: audit_event row has "
+                    "unknown/missing keys; chain validity covers "
+                    "the whole row")
             events.append(row)
         elif kind in identity_tables:
             table, id_field = identity_tables[kind]

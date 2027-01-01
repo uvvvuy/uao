@@ -4180,6 +4180,13 @@ class SQLiteStore:
         )
         for row_sequence, row_digest, payload_json in rows:
             data = _loads(payload_json, what="audit event")
+            # LOW-01 (0.10.38): unknown top-level keys fail
+            # closed; chain validity covers the whole stored
+            # object, not only the signed fields.
+            if set(data) != {"sequence", "event_type", "actor",
+                             "subject", "payload", "previous_digest",
+                             "event_digest", "occurred_at"}:
+                raise _bad("audit event", "unknown/missing keys")
             try:
                 sequence = _req_int(data, "sequence", "audit event")
                 if sequence != row_sequence or data.get("event_digest") != row_digest:
