@@ -26,7 +26,6 @@ from __future__ import annotations
 import copy
 import ipaddress
 import socket
-import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +33,9 @@ from typing import Any
 
 from urllib.parse import urlsplit
 
-from .canonical import canonical_json, digest, is_secret_field_name, scrub_text
+from .canonical import (
+    StrictJSONError, canonical_json, digest, is_secret_field_name,
+    scrub_text, strict_json_loads)
 from .isolation import _host_is_private
 from .errors import IdentityError, LifecycleError, RegistryError, ValidationError
 from .models import Component, ComponentKind, Identity, LifecycleState, Operation, SideEffect, utcnow
@@ -235,15 +236,10 @@ def load_manifest(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     suffix = path.suffix.lower()
     if suffix == ".json":
-        def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-            obj: dict[str, Any] = {}
-            for key, value in pairs:
-                if key in obj:
-                    raise ValidationError(f"duplicate JSON key: {key}")
-                obj[key] = value
-            return obj
-
-        data = json.loads(text, object_pairs_hook=_no_duplicates)
+        try:
+            data = strict_json_loads(text)
+        except StrictJSONError as exc:
+            raise ValidationError(str(exc)) from exc
     elif suffix in {".yaml", ".yml"}:
         data = parse_simple_yaml(text)
     else:
@@ -894,7 +890,7 @@ def load_sod_policy(path: Path | None = None) -> dict[str, Any]:
     """
     source = path or _SOD_PATH
     try:
-        policy = json.loads(source.read_text(encoding="utf-8"))
+        policy = strict_json_loads(source.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ValidationError(
             f"separation-of-duties policy unreadable ({source}): {exc}"

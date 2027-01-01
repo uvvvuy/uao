@@ -18,6 +18,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from .canonical import strict_json_loads
+
 try:  # Python 3.11+; fall back to a tiny textual scan if unavailable.
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover
@@ -681,7 +683,7 @@ def discover_project(
         if primary:
             node_info["package_json"] = rel
         try:
-            package = json.loads(texts.get(rel, "{}"))
+            package = strict_json_loads(texts.get(rel, "{}"))
             if not isinstance(package, dict):
                 raise ValueError("not an object")
         except Exception:
@@ -804,7 +806,7 @@ def discover_project(
         paths: dict[str, list[str]] = {}
         if base.endswith(".json"):
             try:
-                doc = json.loads(text)
+                doc = strict_json_loads(text)
             except Exception:
                 doc = {}
             if isinstance(doc, dict):

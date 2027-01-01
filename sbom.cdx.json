@@ -4,15 +4,15 @@
   "dependencies": [
     {
       "dependsOn": [],
-      "ref": "pkg:generic/uao@0.10.38"
+      "ref": "pkg:generic/uao@0.10.39"
     }
   ],
   "metadata": {
     "component": {
-      "bom-ref": "pkg:generic/uao@0.10.38",
+      "bom-ref": "pkg:generic/uao@0.10.39",
       "name": "uao",
       "type": "application",
-      "version": "0.10.38"
+      "version": "0.10.39"
     },
     "properties": [
       {
@@ -25,7 +25,7 @@
       },
       {
         "name": "uao:license_note",
-        "value": "NOASSERTION: licence is an owner decision that has not been made; no LICENSE is invented here"
+        "value": "NOASSERTION: owner decided 2027-01-01 no licence currently; no LICENSE is invented here"
       }
     ],
     "timestamp": "2027-01-01T00:00:00Z",
@@ -37,7 +37,7 @@
       }
     ]
   },
-  "serialNumber": "urn:uuid:cf8551b6-8a5c-59d7-ade0-ec38381d3253",
+  "serialNumber": "urn:uuid:76dde3ee-de16-5e21-8932-079160954c49",
   "specVersion": "1.5",
   "version": 1
 }

@@ -45,6 +45,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from ..canonical import strict_json_loads
 from ..errors import (
     IdentityError, NoOwnerEnrolled, StorageError, ValidationError)
 from ..vault import key_file_bytes
@@ -357,7 +358,7 @@ class KernelServer:
                         b' "error": "frame too large"}\n')
                     return
                 try:
-                    envelope = json.loads(raw.decode("utf-8"))
+                    envelope = strict_json_loads(raw.decode("utf-8"))
                     reply = outer.handle(
                         envelope,
                         peer_uid=_peer_uid(self.connection))

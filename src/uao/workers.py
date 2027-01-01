@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .canonical import canonical_json, digest, redact, scrub_text
+from .canonical import canonical_json, digest, redact, scrub_text, strict_json_loads
 from .errors import UAOError
 
 
@@ -118,7 +118,7 @@ def _row_job(row: sqlite3.Row) -> Job:
     return Job(
         id=row["id"],
         kind=row["kind"],
-        payload=json.loads(row["payload_json"]),
+        payload=strict_json_loads(row["payload_json"]),
         idempotency_key=row["idempotency_key"],
         status=row["status"],
         attempts=int(row["attempts"]),
@@ -127,7 +127,7 @@ def _row_job(row: sqlite3.Row) -> Job:
         lease_expires_at=row["lease_expires_at"],
         heartbeat_at=row["heartbeat_at"],
         fencing_token=int(row["fencing_token"]),
-        result=json.loads(row["result_json"]) if row["result_json"] else None,
+        result=strict_json_loads(row["result_json"]) if row["result_json"] else None,
         error=row["error"],
         created_at=float(row["created_at"]),
         updated_at=float(row["updated_at"]),
@@ -209,7 +209,7 @@ class JobQueue:
                 if row is not None:
                     existing_digest = digest({
                         "kind": row["kind"],
-                        "payload": json.loads(row["payload_json"]),
+                        "payload": strict_json_loads(row["payload_json"]),
                         "max_attempts": int(row["max_attempts"]),
                     })
                     if existing_digest != payload_digest:
@@ -618,7 +618,7 @@ def plan_run_handler(payload: dict[str, Any], ctx: JobContext) -> dict[str, Any]
             os.environ.get("UAO_PLAN_APPROVAL_FILE")
         if approval_file:
             import json as _json
-            plan_approval = _json.loads(
+            plan_approval = strict_json_loads(
                 Path(approval_file).read_text(encoding="utf-8"))
         orchestrator = client_orchestrator(
             kernel_process.client, simulated=False,

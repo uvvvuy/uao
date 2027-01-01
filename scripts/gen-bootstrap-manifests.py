@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from uao.audit import export_audit  # noqa: E402
+from uao.canonical import strict_json_loads  # noqa: E402
 from uao.demo import build_demo_system  # noqa: E402
 from uao.models import component_manifest_digest  # noqa: E402
 from uao.scenarios import build_universal_system  # noqa: E402
@@ -37,7 +38,7 @@ def manifest_rows() -> list[dict]:
             out = Path(tmp) / "audit.jsonl"
             export_audit(str(state), str(out))
             rows.extend(
-                json.loads(line)
+                strict_json_loads(line)
                 for line in out.read_text(
                     encoding="utf-8").splitlines()
                 if line.strip())
@@ -55,7 +56,7 @@ def main() -> int:
         for component_id, rows in sorted(by_component.items())
     }
     path = ROOT / "src" / "uao" / "data" / "bootstrap.signed.json"
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = strict_json_loads(path.read_text(encoding="utf-8"))
     document["payload"]["manifests"] = manifests
     document["payload"]["components"] = sorted(manifests)
     path.write_text(

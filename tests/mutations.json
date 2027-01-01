@@ -2355,10 +2355,10 @@
   {
    "file": "src/uao/isolation.py",
    "id": "m282-loose-numeric-host-parse-off",
-   "killer_test": "tests.test_audit_fixes_01023.LooseNumericHostTests.test_loose_forms_private_in_both_readers",
+   "killer_test": "tests.test_audit_fixes_01039.Audit01039.test_numeric_subdomain_is_not_an_embedded_address",
    "mutant": "    if False and re.fullmatch(r\"[0-9a-fA-FxX.]+\", text) and any(",
    "original": "    if re.fullmatch(r\"[0-9a-fA-FxX.]+\", text) and any(",
-   "why_ar": "تعطيل تحليل صيغ inet_aton المرنة يقبل 2852039166 (ميتاداتا) و2130706433 (loopback) عند بناء HttpAdapter (شقيق N-01؛ هجوم استباقي قبل دفع 0.10.23)"
+   "why_ar": "تعطيل تحليل صيغ inet_aton المرنة يقبل مضيفًا رقميًا مجردًا مثل 127 (0.0.0.127) و0x7f بوصفه اسمًا عامًا؛ الصيغ المضمّنة في اسم ذي نطاق أب يحكمها مرشحو التضمين، والمجرد لا يحكمه إلا المحلّل المرن"
   },
   {
    "file": "src/uao/isolation.py",
@@ -2591,6 +2591,30 @@
    "mutant": "    r\"(?:[fFrRbBuU]{0,0}(?:\\\"\\\"\\\"",
    "killer_test": "tests.test_audit_fixes_01031.MultiWordScrubTests.test_no_multiword_or_fstring_form_leaks",
    "why_ar": "إسقاط بادئات سلاسل Python من قيمة الحجب يعيد تسرب api_key=f-string كاملًا"
+  },
+  {
+   "id": "m312-duplicate-json-key-off",
+   "file": "src/uao/canonical.py",
+   "original": "            if key in obj:\n                raise StrictJSONError(f\"duplicate JSON key: {key}\")",
+   "mutant": "            if False:\n                raise StrictJSONError(f\"duplicate JSON key: {key}\")",
+   "killer_test": "tests.test_audit_fixes_01039.Audit01039.test_strict_parser_rejects_duplicates_and_constants",
+   "why_ar": "تعطيل رفض المفتاح المكرر يعيد آخر-قيمة-تفوز فيحمل النص المخزن ما لا تراه السلسلة"
+  },
+  {
+   "id": "m313-numeric-subdomain-threshold-off",
+   "file": "src/uao/isolation.py",
+   "original": "        if 0x01000000 <= value <= 0xFFFFFFFF:",
+   "mutant": "        if 0 <= value <= 0xFFFFFFFF:",
+   "killer_test": "tests.test_audit_fixes_01039.Audit01039.test_numeric_subdomain_is_not_an_embedded_address",
+   "why_ar": "إسقاط عتبة العدد الكامل يعيد قراءة وسم رقمي صغير عنوانًا في 0.0.0.0/8 ورفض مضيف مشروع"
+  },
+  {
+   "id": "m314-embedded-any-private-first-only",
+   "file": "src/uao/isolation.py",
+   "original": "    return any(\n        _ip_is_private(str(candidate))\n        for candidate in _embedded_candidates(lowered.split(\".\")))",
+   "mutant": "    _cands = _embedded_candidates(lowered.split(\".\"))\n    return bool(_cands) and _ip_is_private(str(_cands[0]))",
+   "killer_test": "tests.test_audit_fixes_01039.Audit01039.test_embedded_private_every_spelling_and_any_position",
+   "why_ar": "الحكم بأول مضمّن فقط يعيد حجب خاص بعد عام في الاسم نفسه"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

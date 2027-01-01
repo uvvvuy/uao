@@ -4,8 +4,8 @@
 UAO has no third-party dependencies (pyproject ``dependencies =
 []``, standard library only), so the honest SBOM is the root
 component alone with zero external components and license
-NOASSERTION: the licence is an owner decision that has not been
-made, and this script does not invent one (F-06).  Output is
+NOASSERTION: the owner decided on 2027-01-01 that there is
+no licence currently, and this script does not invent one.  Output is
 deterministic for a given package version (fixed serial derived
 from name+version, fixed timestamp of the release date below), so
 ``--check`` can prove the committed file matches regeneration.
@@ -73,8 +73,8 @@ def render() -> str:
     })
     document["metadata"]["properties"].append({
         "name": "uao:license_note",
-        "value": "NOASSERTION: licence is an owner decision that "
-                 "has not been made; no LICENSE is invented here",
+        "value": "NOASSERTION: owner decided 2027-01-01 no licence "
+                 "currently; no LICENSE is invented here",
     })
     return json.dumps(document, ensure_ascii=False, indent=2,
                       sort_keys=True) + "\n"

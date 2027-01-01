@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import os
 import re
 import sqlite3
@@ -57,7 +56,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .canonical import canonical_json, digest
+from .canonical import canonical_json, digest, strict_json_loads
 from .errors import IdentityError, UAOError
 from .models import Identity
 from .vault import IdentityKeyring, key_file_bytes
@@ -126,7 +125,7 @@ def registered_principal(
         for (payload_json,) in conn.execute(
                 "SELECT payload_json FROM principals"):
             try:
-                record = json.loads(payload_json)
+                record = strict_json_loads(payload_json)
             except ValueError:  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             if isinstance(record, dict) \

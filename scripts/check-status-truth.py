@@ -57,6 +57,16 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+def _strict_json_loads(text):
+    """canonical.strict_json_loads, loaded by path (no package import)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "uao_canonical", ROOT / "src" / "uao" / "canonical.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.strict_json_loads(text)
+
 BEGIN = "<!-- GENERATED:BEGIN -->"
 END = "<!-- GENERATED:END -->"
 
@@ -256,7 +266,7 @@ def check(status_path: Path, release_path: Path, root: Path) -> list[str]:
         return [f"release.json missing: {release_path}; run "
                 "release-check first"]
     try:
-        report = json.loads(release_path.read_text(encoding="utf-8"))
+        report = _strict_json_loads(release_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return [f"release.json unreadable: {exc}"]
     if not isinstance(report, dict) \

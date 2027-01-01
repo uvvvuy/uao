@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .canonical import digest, redact
+from .canonical import digest, redact, strict_json_loads
 from .errors import StorageError, ValidationError
 from .models import utcnow
 from .storage import (
@@ -144,7 +144,7 @@ def restore_state(
     digest_verified = False
     if manifest_path.is_file():
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest = strict_json_loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise StorageError(f"backup manifest is malformed: {exc}") from exc
         if not isinstance(manifest, dict) or manifest.get("kind") != "uao-state-backup":

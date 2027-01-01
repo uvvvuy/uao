@@ -24,7 +24,7 @@ from typing import Any, Callable
 from urllib.parse import quote, urlparse
 
 from .adapters import Adapter, AdapterSpec, HumanTaskService
-from .canonical import canonical_json, digest, redact, scrub_text
+from .canonical import canonical_json, digest, redact, scrub_text, strict_json_loads
 from .errors import AdapterError, IdentityError, ValidationError
 from .isolation import (
     FilePolicy,
@@ -396,7 +396,7 @@ class WebhookReceiver:
         if not isinstance(signature, str) or not hmac.compare_digest(expected, signature):
             raise IdentityError("webhook signature invalid")
         try:
-            event = json.loads(body.decode("utf-8"))
+            event = strict_json_loads(body.decode("utf-8"))
         except ValueError as exc:
             raise ValidationError("webhook body is not JSON") from exc
         if not isinstance(event, dict) or str(event.get("id", "")) != event_id:
@@ -657,7 +657,7 @@ def make_human_task_http_server(
                     self._send(401, {"error": "nonce replay"}); return
                 seen_nonces[(principal, nonce)] = now
             try:
-                body = json.loads(raw.decode("utf-8") or "{}")
+                body = strict_json_loads(raw.decode("utf-8") or "{}")
                 if not isinstance(body, dict):
                     raise ValidationError("JSON object required")
                 parts = [p for p in path.split("/") if p]

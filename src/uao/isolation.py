@@ -22,13 +22,14 @@ import socket
 import ssl
 import subprocess
 import threading
+import unicodedata
 import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .canonical import scrub_text
+from .canonical import scrub_text, strict_json_loads
 from .errors import UnknownOutcomeError, IsolationError, ValidationError
 
 
@@ -336,22 +337,200 @@ _METADATA_HOSTS = {
 }
 
 
+def _normalize_host_name(host: str) -> str:
+    """Fold digit/dot spellings another reader may honour.
+
+    Arabic-Indic and full-width digits, and ideographic/full-width
+    label dots, name the same embedded address as ASCII digits
+    and dots to some resolver or provider; classification must
+    not depend on which spelling the caller chose.
+    """
+    text = host.strip().lower()
+    for _ in range(3):
+        decoded = urllib.parse.unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    folded = unicodedata.normalize("NFKC", text)
+    labels = []
+    for label in folded.split("."):
+        if label.startswith("xn--"):
+            try:
+                label = label.encode("ascii").decode("idna")
+            except (UnicodeError, ValueError):  # silent-ok: probe
+                pass
+        labels.append(label)
+    folded = unicodedata.normalize("NFKC", ".".join(labels))
+    out = []
+    for ch in folded:
+        decimal = unicodedata.decimal(ch, None)
+        if decimal is not None:
+            out.append(str(decimal))
+        elif ch in {"\u3002", "\uff61", "\u2024"}:
+            out.append(".")
+        else:
+            out.append(ch)
+    return "".join(out).rstrip(".").strip("[]")
+
+
+def _numeric_token_value(token: str) -> int | None:
+    """One inet_aton component: decimal, octal or hex, else None."""
+    if not token or len(token) > 20:
+        return None
+    try:
+        if token.startswith("0x"):
+            return int(token, 16) if len(token) > 2 else None
+        if len(token) > 1 and token.startswith("0") and token.isdigit():
+            if any(ch in "89" for ch in token):
+                return None
+            return int(token, 8)
+        return int(token, 10) if token.isdigit() else None
+    except ValueError:  # silent-ok: parse probe; caller handles None
+        return None
+
+
+def _embedded_ipv4(values: list[int]) -> Any:
+    """inet_aton shorthand: 127.1 and 127.0.1 are 127.0.0.1/127.0.0.1
+    forms; the last component fills the remaining bytes."""
+    if not 2 <= len(values) <= 4:
+        return None
+    if any(value > 255 for value in values[:-1]):
+        return None
+    tail_bytes = 5 - len(values)
+    if values[-1] >= 256 ** tail_bytes:
+        return None
+    raw = bytes(values[:-1]) + values[-1].to_bytes(tail_bytes, "big")
+    return ipaddress.IPv4Address(raw)
+
+
+def _numeric_run_candidates(values: list[int]) -> list[Any]:
+    """Embedded IPv4 candidates from one maximal numeric run.
+
+    A single small number is an ordinary numeric subdomain
+    (123.example.com), not an address: only a full 32-bit
+    integer/hex/octal label with a non-zero first octet counts.
+    A run of 2-4 is judged whole (so a date-like 2027-01-01,
+    whose head cannot be an octet, is not re-read as a shorter
+    shorthand); a longer run is scanned at every window so a
+    public embedded address cannot hide a private one after it.
+    """
+    if len(values) == 1:
+        value = values[0]
+        if 0x01000000 <= value <= 0xFFFFFFFF:
+            return [ipaddress.IPv4Address(value)]
+        return []
+    if len(values) <= 4:
+        candidate = _embedded_ipv4(values)
+        return [candidate] if candidate is not None else []
+    out = []
+    for size in (4, 3, 2):
+        for i in range(len(values) - size + 1):
+            candidate = _embedded_ipv4(values[i:i + size])
+            if candidate is not None:
+                out.append(candidate)
+    return out
+
+
+def _dashed_ipv6_candidate(label: str) -> Any:
+    """sslip-style IPv6 in one label: fd00--1, 0-0-...-1, fd00__1.
+
+    A run of two or more separators (``--``, ``__``, ``-_``,
+    ``---``) is the ``::`` compression; a dashed IPv4 tail
+    (``--ffff-8-8-8-8``) is rebuilt as the dotted tail it names.
+    """
+    segments = re.split(r"[-_]+", label)
+    separators = re.findall(r"[-_]+", label)
+    if not separators:
+        return None
+    if not any(len(sep) >= 2 for sep in separators) and \
+            sum(len(sep) for sep in separators) < 7:
+        return None
+
+    def join(parts: list[str], seps: list[str]) -> str:
+        text = parts[0]
+        for sep, part in zip(seps, parts[1:]):
+            text += ("::" if len(sep) >= 2 else ":") + part
+        return text
+
+    texts = [join(segments, separators)]
+    if len(segments) >= 5:
+        tail = [_numeric_token_value(part) for part in segments[-4:]]
+        if all(value is not None and value <= 255 for value in tail):
+            head = segments[:-4]
+            boundary = separators[len(head) - 1] if head else "--"
+            texts.append(
+                join(head, separators[:len(head) - 1])
+                + ("::" if len(boundary) >= 2 else ":")
+                + ".".join(str(value) for value in tail))
+    for text in texts:
+        try:
+            candidate = ipaddress.IPv6Address(text)
+        except ValueError:  # silent-ok: parse probe
+            continue
+        # An ordinary double-hyphen name (a--b, dead--beef)
+        # also parses as an address outside every allocated
+        # range; only a global, translation or special-purpose
+        # prefix is an embedded address worth judging.
+        if candidate in _GLOBAL_UNICAST_V6 or any(
+                candidate in network
+                for network in _TRANSLATION_NETWORKS
+                + _SPECIAL_V6_NETWORKS):
+            return candidate
+    return None
+
+def _embedded_candidates(labels: list[str]) -> list[Any]:
+    candidates: list[Any] = []
+    # Dotted numeric runs across labels.
+    run: list[int] = []
+    for label in labels + [""]:
+        value = _numeric_token_value(label)
+        if value is None:
+            candidates.extend(_numeric_run_candidates(run))
+            run = []
+        else:
+            run.append(value)
+    for label in labels:
+        # A literal IPv6 label, or the dashed sslip spelling.
+        for candidate in (_dashed_ipv6_candidate(label),):
+            if candidate is not None:
+                candidates.append(candidate)
+        if ":" in label:
+            try:
+                candidates.append(ipaddress.ip_address(label))
+            except ValueError:  # silent-ok: parse probe
+                pass
+        # Dashed/underscored numeric runs inside one label:
+        # 127-0-0-1, 127-1, 0x7f-0-0-1, ip-10-0-0-5.
+        run = []
+        for token in re.split(r"[-_]", label) + [""]:
+            value = _numeric_token_value(token)
+            if value is None:
+                candidates.extend(_numeric_run_candidates(run))
+                run = []
+            else:
+                run.append(value)
+    return candidates
+
+
 def _host_is_private(host: str) -> bool:
     """One host reader for adapters, inbox and the resolver.
 
     Metadata/local names are private by name; numeric forms --
     standard or inet_aton-loose -- are judged by the explicit
     prefix policy above, translation forms refused outright,
-    never unwrapped to the embedded IPv4.  LOW-02 (0.10.38):
-    a DNS name embedding an IP literal in its labels
-    (127.0.0.1.nip.io, 127-0-0-1.sslip.io, a bare integer or
-    hex label) is judged by that embedded address too.  This
-    name layer is advisory defense-in-depth; the final word
-    is resolve_host_checked, which resolves once and pins
-    the checked address for the connection (no DNS-rebinding
-    gap between check and connect).
+    never unwrapped to the embedded IPv4.  A DNS name embedding
+    an IP literal in its labels is judged by every embedded
+    address it carries, in dotted, dashed, underscored, integer,
+    hex, octal, shorthand, IPv6-dashed and non-ASCII-digit
+    spellings: any private embedded address makes the name
+    private, so a public one first cannot hide it, while an
+    ordinary small numeric subdomain (123.example.com) is not
+    an embedded address at all.  This name layer is advisory
+    defense-in-depth; the final word is resolve_host_checked,
+    which resolves once and pins the checked address for the
+    connection (no DNS-rebinding gap between check and connect).
     """
-    lowered = host.strip().lower().rstrip(".").strip("[]")
+    lowered = _normalize_host_name(host)
     if (
         lowered in _METADATA_HOSTS
         or lowered == "localhost"
@@ -362,29 +541,9 @@ def _host_is_private(host: str) -> bool:
     address = _parse_ip_loose(lowered)
     if address is not None:
         return _ip_is_private(str(address))
-    labels = lowered.split(".")
-    # Embedded dotted quad anywhere in the label sequence.
-    for i in range(len(labels) - 3):
-        quad = ".".join(labels[i:i + 4])
-        parsed = _parse_ip_loose(quad)
-        if parsed is not None and all(
-                part.isdigit() for part in labels[i:i + 4]):
-            return _ip_is_private(str(parsed))
-    for label in labels:
-        # Dashed quad label: 127-0-0-1
-        parts = label.split("-")
-        if len(parts) == 4 and all(part.isdigit() for part in parts):
-            parsed = _parse_ip_loose(".".join(parts))
-            if parsed is not None:
-                return _ip_is_private(str(parsed))
-        # Bare integer / hex label: 2130706433, 0x7f000001
-        if label.isdigit() or (
-                label.startswith("0x") and len(label) > 2):
-            parsed = _parse_ip_loose(label)
-            if parsed is not None:
-                return _ip_is_private(str(parsed))
-    return False
-
+    return any(
+        _ip_is_private(str(candidate))
+        for candidate in _embedded_candidates(lowered.split(".")))
 
 def resolve_host_checked(
     host: str, port: int, *, allow_private: bool, timeout_seconds: float = 5.0
@@ -661,7 +820,7 @@ class SafeHttpClient:
                         + raw.decode("utf-8", "replace")[:300]
                     ))
                 try:
-                    result = json.loads(raw.decode("utf-8") or "{}")
+                    result = strict_json_loads(raw.decode("utf-8") or "{}")
                 except ValueError as exc:
                     raise IsolationError("HTTP response is not JSON") from exc
                 if not isinstance(result, dict):
@@ -877,7 +1036,7 @@ def run_restricted_subprocess(
             f"subprocess exited {returncode}: " + stderr.decode("utf-8", "replace")[:500]
         ))
     try:
-        result = json.loads(stdout.decode("utf-8") or "{}")
+        result = strict_json_loads(stdout.decode("utf-8") or "{}")
     except ValueError as exc:
         raise IsolationError("subprocess stdout is not JSON") from exc
     if not isinstance(result, dict):
@@ -906,7 +1065,7 @@ def run_jsonrpc_subprocess(
         if not line.strip():
             continue
         try:
-            value = json.loads(line)
+            value = strict_json_loads(line)
         except ValueError as exc:
             raise IsolationError("JSON-RPC subprocess stdout is not JSON lines") from exc
         if not isinstance(value, dict):

@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .canonical import redact, scrub_text
+from .canonical import redact, scrub_text, strict_json_loads
 from .demo import DemoAgent, DemoSystem, build_demo_system
 from .errors import PolicyDenied, ValidationError
 from .inbox import load_manifest, validate_manifest
@@ -185,12 +185,10 @@ class _ReferenceRunner:
         # Contract fixtures are loaded once during setup so the timed task
         # measures validation, not fixture file reads.  The manifest itself
         # is re-read and fully revalidated on every iteration.
-        import json
-
         from .schema_validation import load_contract_schemas
 
         self._schemas = load_contract_schemas()
-        self._valid_examples: dict[str, Any] = json.loads(
+        self._valid_examples: dict[str, Any] = strict_json_loads(
             VALID_CONTRACT_EXAMPLES.read_text(encoding="utf-8")
         )
 

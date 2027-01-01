@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapters import Adapter, AdapterSpec
-from .canonical import scrub_text, scrub_value
+from .canonical import scrub_text, scrub_value, strict_json_loads
 from .errors import AdapterError, ValidationError
 
 _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._\-/:@]{0,255}$")
@@ -352,7 +352,7 @@ class ContainerRuntime:
         }
         text = bytes(stdout).decode("utf-8", errors="replace").strip()
         try:
-            parsed = json.loads(text) if text else {}
+            parsed = strict_json_loads(text) if text else {}
             result["output"] = parsed if isinstance(parsed, dict) else {"value": parsed}
         except json.JSONDecodeError:
             result["output"] = {"text": scrub_text(text)}

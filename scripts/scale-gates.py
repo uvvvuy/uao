@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from uao.canonical import strict_json_loads
 from uao.concurrency import environment_spec
 from uao.scale1m import STAGES, run_stage
 
@@ -69,7 +70,7 @@ def kill_gate(stage: str) -> dict:
         [sys.executable, str(ROOT / "scripts" / "scale-kill-check.py"),
          str(spec["agents"]), str(spec["tasks_per_agent"])],
         capture_output=True, text=True, timeout=3600)
-    report = json.loads(proc.stdout.strip().splitlines()[-1])
+    report = strict_json_loads(proc.stdout.strip().splitlines()[-1])
     return {
         "gate": "kill", "stage": stage,
         "ok": proc.returncode == 0,

@@ -35,7 +35,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .canonical import canonical_json, digest, register_secret_value, scrub_text
+from .canonical import canonical_json, digest, register_secret_value, scrub_text, strict_json_loads
 from .errors import IdentityError, SecretError, ValidationError
 from .models import Identity, utcnow
 
@@ -366,7 +366,7 @@ class SecretBroker:
         if mode & 0o077:
             raise SecretError(f"vault file permissions {oct(mode)} are too open; use 0600")
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = strict_json_loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise SecretError("vault file is unreadable or corrupt") from exc
         if not isinstance(data, dict) or data.get("kind") != "uao-local-vault":
@@ -376,7 +376,7 @@ class SecretBroker:
                 self._password, data.get("state", {}), aad=b"uao-vault-state-v2"
             )
             try:
-                state = json.loads(plaintext.decode("utf-8"))
+                state = strict_json_loads(plaintext.decode("utf-8"))
                 secrets = state["secrets"]
                 grants = state["grants"]
                 if not isinstance(secrets, dict) or not isinstance(grants, dict):

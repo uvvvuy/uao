@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .canonical import canonical_json, digest, jsonable
+from .canonical import canonical_json, digest, jsonable, strict_json_loads
 from .errors import StorageError
 from .models import (
     CapabilityClaim,
@@ -715,7 +715,7 @@ def _marker_tables_conn(conn):
             "SELECT payload_json FROM kernel_config "
             "WHERE id='legacy_mac_migration_pending'"):
         try:
-            marker = json.loads(payload_json)
+            marker = strict_json_loads(payload_json)
         except (ValueError, TypeError):  # silent-ok: unparseable marker grants no eligibility
             continue
         if not isinstance(marker, dict):
@@ -761,7 +761,7 @@ def _principals_anchor_absent_conn(conn, execute=None):
         for (payload_json,) in _exec(
                 "SELECT payload_json FROM principals"):
             try:
-                record = json.loads(payload_json)
+                record = strict_json_loads(payload_json)
             except (ValueError, TypeError):  # silent-ok: unparseable row judged by MAC verification
                 continue
             if isinstance(record, dict) \
@@ -774,7 +774,7 @@ def _principals_anchor_absent_conn(conn, execute=None):
                 "SELECT payload_json FROM kernel_config "
                 "WHERE id='state_classification'"):
             try:
-                pin = json.loads(payload_json)
+                pin = strict_json_loads(payload_json)
             except (ValueError, TypeError):  # silent-ok: unparseable pin judged by MAC verification
                 continue
             if isinstance(pin, dict) and pin.get(
@@ -856,7 +856,7 @@ def _nonce_anchor_conflict_conn(conn, execute=None):
     anchored_count = None
     anchored_digest = None
     try:
-        anchor = json.loads(anchor_rows[0][0])
+        anchor = strict_json_loads(anchor_rows[0][0])
         if isinstance(anchor, dict):
             if isinstance(anchor.get("count"), int):
                 anchored_count = anchor["count"]
@@ -1012,7 +1012,7 @@ def _nonce_anchor_absent_conn(conn: Any) -> bool:
                 "SELECT payload_json FROM kernel_config "
                 "WHERE id='state_classification'"):
             try:
-                pin = json.loads(payload_json)
+                pin = strict_json_loads(payload_json)
             except (ValueError, TypeError):  # silent-ok: unparseable pin judged by MAC verification
                 continue
             if isinstance(pin, dict) and pin.get(
@@ -1025,7 +1025,7 @@ def _nonce_anchor_absent_conn(conn: Any) -> bool:
         for (payload_json,) in conn.execute(
                 "SELECT payload_json FROM principals"):
             try:
-                record = json.loads(payload_json)
+                record = strict_json_loads(payload_json)
             except (ValueError, TypeError):  # silent-ok: unparseable row judged by MAC verification, not here
                 continue
             if isinstance(record, dict) \
@@ -1208,7 +1208,7 @@ def _parse_datetime(value: str | None) -> datetime | None:
 
 def _loads(payload_json: str, *, what: str) -> dict[str, Any]:
     try:
-        value = json.loads(payload_json)
+        value = strict_json_loads(payload_json)
     except (TypeError, ValueError) as exc:
         raise StorageError(f"corrupt {what} payload in state store") from exc
     if not isinstance(value, dict):
@@ -1902,7 +1902,7 @@ class SQLiteStore:
                     "SELECT payload_json FROM principals"):
                 principal_count += 1
                 try:
-                    row = json.loads(payload_json)
+                    row = strict_json_loads(payload_json)
                 except (ValueError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                     continue
                 if not isinstance(row, dict) or row.get(
@@ -1927,7 +1927,7 @@ class SQLiteStore:
                     "SELECT payload_json FROM audit_events"):
                 audit_events += 1
                 try:
-                    event_type = str(json.loads(payload_json).get(
+                    event_type = str(strict_json_loads(payload_json).get(
                         "event_type", ""))
                 except (ValueError, TypeError, AttributeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                     continue
@@ -2036,7 +2036,7 @@ class SQLiteStore:
             raise StorageError(
                 "kernel key unavailable; principal keys cannot be loaded")
         try:
-            data = json.loads(wrapped)
+            data = strict_json_loads(wrapped)
             nonce = bytes.fromhex(str(data["nonce"]))
             ciphertext = bytes.fromhex(str(data["ciphertext"]))
             tag = str(data["tag"])
@@ -2249,7 +2249,7 @@ class SQLiteStore:
             raw = self._anchor_file.read_bytes()
             if len(raw) > 1024 * 1024:
                 raise ValueError("anchor file implausibly large")
-            anchor = json.loads(raw.decode("utf-8"))
+            anchor = strict_json_loads(raw.decode("utf-8"))
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise StorageError(
                 f"default audit anchor is corrupt; refusing writable "
@@ -4445,7 +4445,7 @@ class SQLiteStore:
                 key = raw_key
             if len(key) < 32:
                 return mismatch
-            anchor = json.loads(anchor_file.read_bytes().decode("utf-8"))
+            anchor = strict_json_loads(anchor_file.read_bytes().decode("utf-8"))
             audit = anchor.get("audit") if isinstance(anchor, dict) else None
             if (not isinstance(anchor, dict)
                     or anchor.get("kind") != ANCHOR_KIND
@@ -4486,7 +4486,7 @@ class SQLiteStore:
         for (payload_json,) in self._execute(
                 "SELECT payload_json FROM principals"):
             try:
-                record = json.loads(payload_json)
+                record = strict_json_loads(payload_json)
             except ValueError:  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             if (record.get("status", "active") == "active"
@@ -4504,7 +4504,7 @@ class SQLiteStore:
         for (payload_json,) in self._execute(
                 "SELECT payload_json FROM plan_approvals"):
             try:
-                record = json.loads(payload_json)
+                record = strict_json_loads(payload_json)
                 expires = datetime.fromisoformat(
                     str(record["expires_at"]).replace("Z", "+00:00"))
             except (ValueError, KeyError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
@@ -4565,7 +4565,7 @@ class SQLiteStore:
         for (payload_json,) in self._execute(
                 "SELECT payload_json FROM audit_events"):
             try:
-                event_type = str(json.loads(payload_json).get(
+                event_type = str(strict_json_loads(payload_json).get(
                     "event_type", ""))
             except (ValueError, TypeError, AttributeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
@@ -4580,7 +4580,7 @@ class SQLiteStore:
         for (payload_json,) in self._execute(
                 "SELECT payload_json FROM principals"):
             try:
-                row = json.loads(payload_json)
+                row = strict_json_loads(payload_json)
             except (ValueError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
             if isinstance(row, dict):
@@ -4603,7 +4603,7 @@ class SQLiteStore:
                     "SELECT payload_json FROM kernel_config "
                     "WHERE id='deployment'"):
                 try:
-                    row = json.loads(payload_json)
+                    row = strict_json_loads(payload_json)
                 except (ValueError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                     continue
                 if row.get("mode") in {"quorum", "multi_admin"}:
@@ -4666,7 +4666,7 @@ class SQLiteStore:
             for (payload_json,) in self._execute(
                     "SELECT payload_json FROM identities"):
                 try:
-                    row = json.loads(payload_json)
+                    row = strict_json_loads(payload_json)
                 except (ValueError, TypeError):  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                     continue
                 if isinstance(row, dict) \
@@ -4755,7 +4755,7 @@ class SQLiteStore:
             # declaration is an audit event, so it survives the
             # process that declared it.
             "owner_key_in_process": any(
-                str(json.loads(payload_json).get("event_type", ""))
+                str(strict_json_loads(payload_json).get("event_type", ""))
                 == "external.owner_key_delegation"
                 for (payload_json,) in self._execute(
                     "SELECT payload_json FROM audit_events")

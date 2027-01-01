@@ -54,14 +54,13 @@ document is rejected.  Credentials are referenced, never embedded.
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from .canonical import contains_secret_field, digest
+from .canonical import contains_secret_field, digest, strict_json_loads
 from .errors import ValidationError
 from .models import SideEffect
 from .schema_validation import check_schema_document, schema_errors
@@ -558,7 +557,7 @@ def load_pack(data: Mapping[str, Any]) -> DomainPack:
 def load_pack_file(path: str | Path) -> DomainPack:
     path = Path(path)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = strict_json_loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ValidationError(f"cannot load domain pack {path}: {exc}") from exc
     if not isinstance(data, dict) or "digest" not in data:

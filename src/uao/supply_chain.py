@@ -25,7 +25,7 @@ from typing import Any, Iterable
 from urllib.parse import quote
 
 from .audit_anchor import key_fingerprint, load_hmac_key
-from .canonical import canonical_json, digest, scrub_text
+from .canonical import canonical_json, digest, scrub_text, strict_json_loads
 from .errors import UAOError
 
 MANIFEST_KIND = "uao-file-manifest"
@@ -883,7 +883,7 @@ def load_file_manifest(
         if path.stat().st_size > MAX_MANIFEST_BYTES:
             raise SupplyChainError("manifest file is implausibly large; refusing")
         try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest = strict_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise SupplyChainError(f"manifest is not valid JSON: {exc}") from exc
     if not isinstance(manifest, dict) or manifest.get("kind") != MANIFEST_KIND:
@@ -1118,7 +1118,7 @@ def load_vulnerabilities(
         if path.stat().st_size > MAX_VULN_FILE_BYTES:
             raise SupplyChainError("vulnerability file is implausibly large; refusing")
         try:
-            source = json.loads(path.read_text(encoding="utf-8"))
+            source = strict_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise SupplyChainError(f"vulnerability file is not valid JSON: {exc}") from exc
     if isinstance(source, dict):

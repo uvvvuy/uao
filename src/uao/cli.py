@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .benchmark import DEFAULT_ITERATIONS, format_benchmark_ar, run_benchmark
-from .canonical import scrub_text, scrub_value
+from .canonical import scrub_text, scrub_value, strict_json_loads
 from .chaos import write_report_json
 from .models import Identity
 from .demo import run_demo
@@ -66,7 +66,7 @@ def _checks_all_pass(report: Any) -> bool:
 
 def _load_json_or_manifest(path: Path) -> Any:
     if path.suffix.lower() == ".json":
-        return json.loads(path.read_text(encoding="utf-8"))
+        return strict_json_loads(path.read_text(encoding="utf-8"))
     return load_manifest(path)
 
 
@@ -1220,7 +1220,7 @@ def main(argv: list[str] | None = None) -> int:
             # the file type when a registry/declared alg exists.
             from .human_signer import (
                 ED25519_ALG, registered_key_alg, sign as _hsign)
-            payload = json.loads(Path(args.payload).read_text(
+            payload = strict_json_loads(Path(args.payload).read_text(
                 encoding="utf-8"))
             if not isinstance(payload, dict):
                 raise UAOError(
@@ -1264,11 +1264,11 @@ def main(argv: list[str] | None = None) -> int:
                 plan_definition_digest)
 
             if args.plan_command == "show":
-                document = json.loads(Path(args.path).read_text(
+                document = strict_json_loads(Path(args.path).read_text(
                     encoding="utf-8"))
                 print(_format_plan_show_ar(document))
                 return 0
-            plan = json.loads(Path(args.plan).read_text(
+            plan = strict_json_loads(Path(args.plan).read_text(
                 encoding="utf-8"))
             if isinstance(plan, dict) and isinstance(
                     plan.get("plan"), dict):
@@ -1441,7 +1441,7 @@ def main(argv: list[str] | None = None) -> int:
             if proc.returncode != 0:
                 raise UAOError(
                     f"kernel init failed: {(proc.stderr or proc.stdout)[-1000:]}")
-            report = json.loads(proc.stdout.strip().splitlines()[-1])
+            report = strict_json_loads(proc.stdout.strip().splitlines()[-1])
             report["message_ar"] = (
                 "أُنشئ أول مدير مرة واحدة؛ احفظ بصمته وبصمة مفتاح "
                 "النواة خارج الجهاز للتحقق لاحقًا"
@@ -1851,7 +1851,7 @@ def main(argv: list[str] | None = None) -> int:
                     "resolution": args.resolution}
                 confirmed = None
                 if args.result_json:
-                    confirmed = json.loads(args.result_json)
+                    confirmed = strict_json_loads(args.result_json)
                     payload["result_digest"] = _digest(confirmed)
                 envelope = _human_envelope(
                     args.state, actor, args.key_file,
@@ -2331,7 +2331,7 @@ def main(argv: list[str] | None = None) -> int:
                     "catalog it reviews against lives in that "
                     "state, there is no stateless catalog")
             from .catalog import catalog_view, registry_replica
-            data = json.loads(Path(args.path).read_text(encoding="utf-8"))
+            data = strict_json_loads(Path(args.path).read_text(encoding="utf-8"))
             kernel_process = _kernel_for(args.state, "universal-service", principal_id=args.principal, key_file=args.principal_key)
             try:
                 client = kernel_process.client
@@ -2348,7 +2348,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "conformance":
             from .domain_packs import builtin_packs, load_pack, validate_pack
             if args.pack:
-                data = json.loads(Path(args.pack).read_text(encoding="utf-8"))
+                data = strict_json_loads(Path(args.pack).read_text(encoding="utf-8"))
                 errors = validate_pack(data)
                 if errors:
                     _print({"valid": False, "errors": errors})
@@ -2557,7 +2557,7 @@ def main(argv: list[str] | None = None) -> int:
                 write_json_document,
             )
 
-            components = json.loads(
+            components = strict_json_loads(
                 Path(args.components).expanduser().read_text(encoding="utf-8"))
             if isinstance(components, dict):
                 components = components.get("components", [])
@@ -2729,7 +2729,7 @@ def main(argv: list[str] | None = None) -> int:
                         "choose one payload source: --payload-json, "
                         "--payload-file, or --payload-stdin")
                 if args.payload_stdin:
-                    payload = json.loads(sys.stdin.read())
+                    payload = strict_json_loads(sys.stdin.read())
                 elif args.payload_file:
                     payload_path = Path(args.payload_file).expanduser()
                     if payload_path.is_symlink() or not payload_path.is_file():
@@ -2737,7 +2737,7 @@ def main(argv: list[str] | None = None) -> int:
                     if stat.S_IMODE(payload_path.stat().st_mode) & 0o077:
                         raise ValueError(
                             "payload file must have 0600 permissions")
-                    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+                    payload = strict_json_loads(payload_path.read_text(encoding="utf-8"))
                 elif args.payload_json:
                     print(
                         "تحذير: --payload-json يظهر في shell history وقائمة "
@@ -2745,7 +2745,7 @@ def main(argv: list[str] | None = None) -> int:
                         "بصلاحيات 0600 لأي حمولة حساسة",
                         file=sys.stderr,
                     )
-                    payload = json.loads(args.payload_json)
+                    payload = strict_json_loads(args.payload_json)
                 else:
                     payload = {"numbers": [40, 2]}
                 if not isinstance(payload, dict):

@@ -89,7 +89,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .canonical import canonical_json, digest
+from .canonical import canonical_json, digest, strict_json_loads
 from .errors import UAOError
 from .ed25519_verify import (
     SignatureError, parse_ssh_public_key, validate_public_key,
@@ -238,7 +238,7 @@ def _raw_rows(state_path: str) -> dict[str, list[dict[str, Any]]]:
 
 def _payload(row: dict[str, Any]) -> dict[str, Any]:
     try:
-        data = json.loads(str(row.get("payload_json") or ""))
+        data = strict_json_loads(str(row.get("payload_json") or ""))
     except ValueError:
         return {"_corrupt_payload_json": True, "id": row.get("id")}
     return data if isinstance(data, dict) else {
@@ -385,7 +385,7 @@ def export_audit(state_path: str, out_path: str) -> dict[str, Any]:
             if event.get("stage") != "approve":
                 continue
             try:
-                envelope = json.loads(
+                envelope = strict_json_loads(
                     str(event.get("envelope_json") or ""))
             except ValueError:  # silent-ok: unparseable row skipped here; MAC/chain verification judges it
                 continue
@@ -454,7 +454,7 @@ def export_audit(state_path: str, out_path: str) -> dict[str, Any]:
     bootstrap_path = Path(str(state_path) + ".bootstrap.json")
     if bootstrap_path.is_file():
         try:
-            document = json.loads(bootstrap_path.read_text(
+            document = strict_json_loads(bootstrap_path.read_text(
                 encoding="utf-8"))
         except ValueError:
             document = {"_corrupt_bootstrap_json": True}
@@ -934,9 +934,10 @@ def verify_external(allowed_signers_path: str, export_path: str,
         if not line.strip():
             continue
         try:
-            row = json.loads(line)
-        except ValueError:
-            failures.append(f"line {line_number}: not JSON")
+            row = strict_json_loads(line)
+        except ValueError as exc:
+            failures.append(
+                f"line {line_number}: not strict JSON: {exc}")
             continue
         if not isinstance(row, dict):
             failures.append(f"line {line_number}: row is not an object")
@@ -2981,7 +2982,7 @@ def verify_external(allowed_signers_path: str, export_path: str,
     anchors_ok = True
     for anchor_path in anchor_paths or ():
         try:
-            anchor = json.loads(Path(anchor_path).read_text(
+            anchor = strict_json_loads(Path(anchor_path).read_text(
                 encoding="utf-8"))
         except (OSError, ValueError) as exc:
             anchors_ok = False

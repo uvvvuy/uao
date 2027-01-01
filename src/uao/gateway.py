@@ -506,8 +506,10 @@ class ToolGateway:
             return handler(arguments)
 
         # Preserve the handler identity bound into action digests
-        # and the table fingerprint; deliberately no __wrapped__
-        # (functools.wraps would hand back the raw handler).
+        # and the table fingerprint; deliberately no __wrapped__.
+        # That is not a boundary: closure introspection in this
+        # process reaches the raw handler, as declared -- the
+        # boundary is the separate kernel process.
         guarded.__module__ = getattr(
             handler, "__module__", type(handler).__module__)
         guarded.__qualname__ = getattr(

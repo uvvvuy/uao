@@ -56,7 +56,7 @@ from ..errors import (
     StorageError, UAOError, UnknownOutcomeBlocked, UnknownOutcomeError,
     ValidationError,
 )
-from ..canonical import digest as _canonical_digest
+from ..canonical import digest as _canonical_digest, strict_json_loads
 from ..models import (
     Identity, context_pack_fields, context_pack_fields_digest,
     root_grant_fields, root_grant_fields_digest)
@@ -153,7 +153,7 @@ class KernelClient:
                 raw += chunk
         if len(raw) > _MAX_FRAME:
             raise IdentityError("kernel reply frame too large")
-        reply = json.loads(raw.decode("utf-8") or "{}")
+        reply = strict_json_loads(raw.decode("utf-8") or "{}")
         if not reply.get("ok"):
             error_type = str(reply.get("error_type", ""))
             message_text = str(reply.get("error", "kernel refused"))

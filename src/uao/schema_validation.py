@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from .canonical import canonical_json
+from .canonical import canonical_json, strict_json_loads
 from .linear_pattern import PatternError, linear_search, pattern_is_supported
 from .errors import ValidationError
 
@@ -929,7 +929,7 @@ def load_contract_schemas(
     schemas: dict[str, dict[str, Any]] = {}
     for path in sorted(directory.glob("*.schema.json")):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = strict_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ValidationError(f"cannot load contract schema {path}: {exc}") from exc
         if not isinstance(data, dict):

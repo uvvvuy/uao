@@ -61,6 +61,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .canonical import (
+    strict_json_loads,
     canonical_json, digest, human_phrase_key, redact, scrub_text,
     scrub_value, weak_key_marker,
 )
@@ -414,7 +415,7 @@ class ClusterCoordinator:
         for row in rows:
             body = {
                 "event": row["event"], "actor": row["actor"],
-                "payload": json.loads(row["payload_json"]), "prev": prev,
+                "payload": strict_json_loads(row["payload_json"]), "prev": prev,
             }
             if row["prev_hash"] != prev or digest(body) != row["hash"]:
                 return {"valid": False, "events": len(rows), "broken_at": row["seq"]}
@@ -475,7 +476,7 @@ class ClusterCoordinator:
             row = self._node_row(node_id)
             if row is None:
                 raise ClusterError(f"unknown node {node_id!r}", code="unknown_node")
-            merged = {**json.loads(row["resources_json"]), **(resources or {})}
+            merged = {**strict_json_loads(row["resources_json"]), **(resources or {})}
             merged["health"] = health
             self._conn.execute(
                 "UPDATE nodes SET status='alive', last_heartbeat=?,"
@@ -510,8 +511,8 @@ class ClusterCoordinator:
             return {
                 "node_id": node_id,
                 "status": row["status"],
-                "capabilities": json.loads(row["capabilities_json"]),
-                "resources": json.loads(row["resources_json"]),
+                "capabilities": strict_json_loads(row["capabilities_json"]),
+                "resources": strict_json_loads(row["resources_json"]),
                 "version": row["version"],
                 "last_heartbeat_age_seconds": round(
                     time.time() - row["last_heartbeat"], 3
@@ -728,7 +729,7 @@ class ClusterCoordinator:
             raise ValidationError("quota scope is required")
         if scope.startswith("v2:"):
             try:
-                parts = json.loads(scope[3:])
+                parts = strict_json_loads(scope[3:])
             except ValueError as exc:
                 raise ValidationError("invalid quota scope") from exc
             if not isinstance(parts, list) or not all(isinstance(x, str) for x in parts):
@@ -777,7 +778,7 @@ class ClusterCoordinator:
     def _pending_locked(self, scope: str) -> tuple[int, int, int]:
         """Estimated commitments of queued (not yet reserved) tasks."""
         try:
-            parts = json.loads(scope[3:]) if scope.startswith("v2:") else []
+            parts = strict_json_loads(scope[3:]) if scope.startswith("v2:") else []
         except ValueError:
             parts = []
         if parts[:1] == ["tenant-provider"] and len(parts) == 3:
@@ -852,7 +853,7 @@ class ClusterCoordinator:
         self, task: sqlite3.Row, *, actual_cost_micro: int,
         actual_calls: int, actual_seconds_milli: int,
     ) -> None:
-        for scope in json.loads(task["quota_scopes_json"]):
+        for scope in strict_json_loads(task["quota_scopes_json"]):
             self._conn.execute(
                 "UPDATE usage SET"
                 " reserved_cost_micro=MAX(0, reserved_cost_micro-?),"
@@ -924,14 +925,14 @@ class ClusterCoordinator:
             "attempts": row["attempts"],
             "max_attempts": row["max_attempts"],
             "est_cost_micro": row["est_cost_micro"],
-            "result": json.loads(row["result_json"]) if row["result_json"] else None,
-            "evidence": json.loads(row["evidence_json"]) if row["evidence_json"] else None,
+            "result": strict_json_loads(row["result_json"]) if row["result_json"] else None,
+            "evidence": strict_json_loads(row["evidence_json"]) if row["evidence_json"] else None,
             "error": row["error"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
         if include_payload:
-            record["payload"] = json.loads(row["payload_json"])
+            record["payload"] = strict_json_loads(row["payload_json"])
         return redact(record)
 
     def _task_row(self, task_id: str) -> sqlite3.Row:
@@ -1156,7 +1157,7 @@ class ClusterCoordinator:
                         f"node {node_id!r} is not alive; register/heartbeat first",
                         code="node_not_alive",
                     )
-                capabilities = sorted(set(json.loads(node["capabilities_json"])))
+                capabilities = sorted(set(strict_json_loads(node["capabilities_json"])))
                 placeholders = ",".join("?" for _ in capabilities)
                 rows = self._conn.execute(
                     "SELECT t.*, p.owner_node, p.epoch AS partition_epoch,"
@@ -1181,7 +1182,7 @@ class ClusterCoordinator:
                         continue
                     if task["owner_node"] != node_id:
                         continue  # single state owner per partition
-                    scopes = json.loads(task["quota_scopes_json"])
+                    scopes = strict_json_loads(task["quota_scopes_json"])
                     reason = self._quota_check_locked(
                         scopes, cost_micro=task["est_cost_micro"], calls=1,
                         seconds_milli=task["est_seconds_milli"],
@@ -1325,8 +1326,8 @@ class ClusterCoordinator:
                 if existing is not None:
                     out = {
                         "task_id": task_id, "recorded": False, "replayed": True,
-                        "result": json.loads(existing["result_json"]),
-                        "evidence": json.loads(existing["evidence_json"]),
+                        "result": strict_json_loads(existing["result_json"]),
+                        "evidence": strict_json_loads(existing["evidence_json"]),
                     }
                     self._conn.execute("COMMIT")
                     return out
@@ -1386,8 +1387,8 @@ class ClusterCoordinator:
                 else:
                     # The recorded effect is the truth; a divergent late
                     # result cannot overwrite it.
-                    final_result = json.loads(effect["result_json"])
-                    final_evidence = json.loads(effect["evidence_json"])
+                    final_result = strict_json_loads(effect["result_json"])
+                    final_evidence = strict_json_loads(effect["evidence_json"])
                 cost, seconds_milli = self._actuals_locked(
                     task, actual_cost_micro, actual_seconds,
                     default_seconds=task["est_seconds_milli"] / 1000,
@@ -1606,7 +1607,7 @@ def make_cluster_server(
                     raise ClusterAuthError(
                         "operator identity required", code="wrong_principal"
                     )
-                payload = json.loads(body.decode("utf-8")) if body else {}
+                payload = strict_json_loads(body.decode("utf-8")) if body else {}
                 if not isinstance(payload, dict):
                     raise ValidationError("JSON object body required")
                 result = self._dispatch(path, principal, payload)
@@ -1793,11 +1794,11 @@ class ClusterClient:
                 raw_response = response.read(2_000_001)
                 if len(raw_response) > 2_000_000:
                     raise ClusterError("cluster response too large", code="response_too_large")
-                data = json.loads(raw_response.decode("utf-8"))
+                data = strict_json_loads(raw_response.decode("utf-8"))
         except urllib.error.HTTPError as exc:
             raw = exc.read(2_000_001).decode("utf-8", errors="replace")
             try:
-                data = json.loads(raw)
+                data = strict_json_loads(raw)
             except json.JSONDecodeError:
                 data = {"ok": False, "error": scrub_text(raw[:500])}
             raise ClusterError(
@@ -2059,7 +2060,7 @@ def _read_json_lines(path: Path) -> list[dict[str, Any]]:
         if not line.strip():
             continue
         try:
-            value = json.loads(line)
+            value = strict_json_loads(line)
         except ValueError:
             records.append({"key": line})
             continue

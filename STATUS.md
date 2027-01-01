@@ -123,12 +123,12 @@ SQLite المشترك الذي جعل أخضر 0.10.3 غير حتمي)
 <!-- GENERATED:BEGIN -->
 ## أرقام فعلية (مولّدة من release.json فقط — لا تُحرَّر يدويًا)
 
-- إصدار الحزمة: 0.10.38
+- إصدار الحزمة: 0.10.39
 - نتيجة release-check: pass (ok=true)
 - runtime: CPython 3.12.3 / Linux-7.0.0-58-generic-x86_64-with-glibc2.39 (الحكم مقيد ببيئة إنتاجه؛ لا يُعمَّم على مفسّر أو منصة أخرى دون إعادة تشغيل)
-- توليد التقرير: 2027-01-01T04:55:29.277663+00:00
-- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 1085
-- بوابة الطفرات: mutations=324, survived=0 (قائمة طفرات مختارة؛ كل طفرة ضد اختبارها القاتل المسمّى فقط، لا الحزمة كاملة ولا طفرات خارج القائمة)
+- توليد التقرير: 2027-01-01T13:28:22.164369+00:00
+- عدد الاختبارات (من تشغيل فعلي Ran N في release-check): 1091
+- بوابة الطفرات: mutations=327, survived=0 (قائمة طفرات مختارة؛ كل طفرة ضد اختبارها القاتل المسمّى فقط، لا الحزمة كاملة ولا طفرات خارج القائمة)
 - نطاق الفحص: local-single-host
 - trust_model: kernel_fully_trusted_hmac
 - approval_independence: simulated
@@ -141,6 +141,6 @@ SQLite المشترك الذي جعل أخضر 0.10.3 غير حتمي)
 - authority_fields_unattacked: 0
 - gate_state_classification: simulated — بوابة release-check على حالة محاكاة موسومة؛ لا تثبت مسار الموافقات البشرية الحقيقي
 - human_path_proven: false
-- tree_fingerprint: sha256:27239984f90a6b46f66379945f7dd0edaa9d53bec1cd06642d41317bbc204885 (275 ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)
-- release_digest: sha256:c5ccbd89501b526803565a825eb3848c00ef383dad9e5f2458ec85ea1f067a8b (بصمة ذاتية على محتوى release.json القانوني باستثناء digest وgenerated_at وحقول القياس المتقلبة؛ يتحقق منها gen-status وcheck-status-truth، والعبث اليدوي يفشل بالاسم؛ ليست توقيعًا)
+- tree_fingerprint: sha256:427b73c1ff59291c72b8d0a25df300e9869cec7f901f232c33d742af2d643a32 (276 ملفًا؛ باستثناء release.json وكتلة STATUS المولدة)
+- release_digest: sha256:df4bbf7a2f850010510d27ded652d43bc3b16d279c8c122d27d58cefe86beaf8 (بصمة ذاتية على محتوى release.json القانوني باستثناء digest وgenerated_at وحقول القياس المتقلبة؛ يتحقق منها gen-status وcheck-status-truth، والعبث اليدوي يفشل بالاسم؛ ليست توقيعًا)
 <!-- GENERATED:END -->

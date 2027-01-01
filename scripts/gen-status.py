@@ -31,7 +31,6 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import importlib.util
 import sys
@@ -69,7 +68,8 @@ def load_release(release_path: Path, root: Path) -> dict:
             "(python3 -m uao release-check --out release.json). "
             "Nothing written.")
     try:
-        data = json.loads(release_path.read_text(encoding="utf-8"))
+        data = _checker_module()._strict_json_loads(
+            release_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise SystemExit(
             f"gen-status: release.json unreadable ({exc}); "

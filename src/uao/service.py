@@ -60,6 +60,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .canonical import (
+    strict_json_loads,
     human_phrase_key, redact, scrub_text, weak_key_marker,
 )
 from .errors import UAOError, ValidationError
@@ -899,7 +900,7 @@ class UaoService:
                     raise _ApiError(503, "nonce store is a symlink",
                                     "مخزن منع الإعادة غير آمن؛ رُفض الطلب")
                 try:
-                    raw = json.loads(nonce_path.read_text(encoding="utf-8"))
+                    raw = strict_json_loads(nonce_path.read_text(encoding="utf-8"))
                     if not isinstance(raw, dict):
                         raise ValueError
                     records = {
@@ -1139,7 +1140,7 @@ class UaoService:
     def _plan_approval_document(self) -> dict[str, Any] | None:
         if not self.config.plan_approval_file:
             return None
-        return json.loads(Path(
+        return strict_json_loads(Path(
             self.config.plan_approval_file).read_text(
                 encoding="utf-8"))
 
@@ -1633,7 +1634,7 @@ def make_server(service: UaoService) -> ThreadingHTTPServer:
             if not body:
                 return {}
             try:
-                data = json.loads(body.decode("utf-8"))
+                data = strict_json_loads(body.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 raise _ApiError(400, "body must be JSON", "المحتوى يجب أن يكون JSON")
             if not isinstance(data, dict):
@@ -1921,7 +1922,7 @@ def config_from_env(
                 f"identities file {path} must be owner-only (chmod 600)"
             )
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = strict_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise ValidationError(f"identities file {path} is not valid JSON") from None
         if not isinstance(raw, dict):

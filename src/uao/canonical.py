@@ -1791,6 +1791,46 @@ def jsonable(value: Any) -> Any:
     return _normalise(value)
 
 
+class StrictJSONError(json.JSONDecodeError):
+    """Non-standard JSON refused instead of silently reinterpreted.
+
+    A JSONDecodeError (hence ValueError) so existing fail-closed
+    handlers for malformed JSON keep catching it by name.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, "", 0)
+
+
+def strict_json_loads(value: Any) -> Any:
+    """Parse JSON with no duplicate keys and no NaN/Infinity.
+
+    Plain ``json.loads`` is last-value-wins: a stored or exported
+    row could carry a first ``"actor": "EVIL"`` that no reader
+    here sees while another reader sees exactly that, so chain
+    validity did not cover the stored text itself (proactive
+    attack on 0.10.38).  Duplicate keys at any depth, including
+    spellings that decode to the same key, and the non-standard
+    constants Python otherwise accepts, are refused.  Every JSON
+    reader in src/ and scripts/ goes through here; a scanner
+    test keeps it that way.
+    """
+    def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in obj:
+                raise StrictJSONError(f"duplicate JSON key: {key}")
+            obj[key] = item
+        return obj
+
+    def _no_constant(name: str) -> Any:
+        raise StrictJSONError(f"non-standard JSON constant: {name}")
+
+    return json.loads(
+        value, object_pairs_hook=_no_duplicates,
+        parse_constant=_no_constant)
+
+
 def canonical_json(value: Any) -> str:
     """Return deterministic JSON suitable for digesting."""
     return json.dumps(

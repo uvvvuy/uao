@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from .canonical import strict_json_loads
 from .adapters import (
     AdapterCatalog,
     AdapterSpec,
@@ -98,7 +99,7 @@ def _start_local_http(shared: dict[str, Any]) -> tuple[ThreadingHTTPServer, str]
                 raw = self.rfile.read(length)
                 if len(raw) != length:
                     raise ValueError("truncated body")
-                payload = json.loads(raw or b"{}")
+                payload = strict_json_loads(raw or b"{}")
             except Exception:
                 body = b'{"error":"bad request"}'
                 self.send_response(400); self.send_header("Content-Type", "application/json")
@@ -306,7 +307,13 @@ def build_universal_system(
                         operation_id="run_check", capability="code.check",
                         resource_template="none"),
             [sys.executable, "-c",
-             "import json,sys; d=json.load(sys.stdin); "
+             "import json,sys; "
+             "d=json.loads(sys.stdin.read(), "
+             "object_pairs_hook=lambda p: (_ for _ in ()).throw("
+             "ValueError('duplicate')) if len(p)!=len(dict(p)) "
+             "else dict(p), "
+             "parse_constant=lambda c: (_ for _ in ()).throw("
+             "ValueError('non-standard constant'))); "
              "print(json.dumps({'checked': True, 'lines': len(str(d.get('code','')).splitlines())}))"],
             allowed_executables=frozenset({sys.executable}),
             timeout_seconds=10,

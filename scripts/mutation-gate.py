@@ -28,7 +28,6 @@ Standard library only.  Never modifies the working tree.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
@@ -37,6 +36,16 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+def _strict_json_loads(text):
+    """canonical.strict_json_loads, loaded by path (no package import)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "uao_canonical", ROOT / "src" / "uao" / "canonical.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.strict_json_loads(text)
+
 IGNORE = shutil.ignore_patterns(
     ".git", "__pycache__", "*.pyc", "*.db", "*.db-*", "*.nonces.json",
     "*.nonces.lock", ".pytest_cache",
@@ -44,7 +53,7 @@ IGNORE = shutil.ignore_patterns(
 
 
 def load_mutations() -> list[dict]:
-    data = json.loads((ROOT / "tests" / "mutations.json").read_text(encoding="utf-8"))
+    data = _strict_json_loads((ROOT / "tests" / "mutations.json").read_text(encoding="utf-8"))
     mutations = data["mutations"]
     ids = [m["id"] for m in mutations]
     if len(ids) != len(set(ids)):

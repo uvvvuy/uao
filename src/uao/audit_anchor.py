@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .canonical import canonical_json, digest
+from .canonical import canonical_json, digest, strict_json_loads
 from .errors import UAOError
 from .storage import _foreign_schema_objects_conn
 
@@ -402,7 +402,7 @@ def _inspect_database(db_path: Path) -> dict[str, Any]:
     digests_by_sequence: dict[int, str] = {}
     for expected, (row_sequence, row_digest, payload_json) in enumerate(rows, start=1):
         try:
-            data = json.loads(payload_json)
+            data = strict_json_loads(payload_json)
             if not isinstance(data, dict):
                 raise ValueError("payload is not an object")
             sequence = int(data["sequence"])
@@ -648,7 +648,7 @@ def load_anchor(source: str | Path | dict[str, Any]) -> dict[str, Any]:
         if path.stat().st_size > MAX_ANCHOR_BYTES:
             raise AnchorError("anchor file is implausibly large; refusing")
         try:
-            anchor = json.loads(path.read_text(encoding="utf-8"))
+            anchor = strict_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise AnchorError(f"anchor file is not valid JSON: {exc}") from exc
     _validate_anchor_shape(anchor)
@@ -989,7 +989,7 @@ class AnchorStore:
         if path.is_symlink() or not path.is_file():
             raise AnchorError("archive manifest is not a regular file")
         try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest = strict_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise AnchorError(f"archive manifest is corrupt: {exc}") from exc
         if not isinstance(manifest, dict) or not _signature_valid(manifest, self._key):
@@ -1012,7 +1012,7 @@ class AnchorStore:
             with gzip.open(archive, "rt", encoding="utf-8") as handle:
                 for line in handle:
                     if line.strip():
-                        anchors.append(load_anchor(json.loads(line)))
+                        anchors.append(load_anchor(strict_json_loads(line)))
         except (OSError, ValueError, AnchorError) as exc:
             raise AnchorError(f"anchor archive is corrupt: {exc}") from exc
         if len(anchors) != int(manifest.get("archived_count") or -1):

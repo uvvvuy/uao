@@ -23,13 +23,12 @@ real owner revokes it.
 
 from __future__ import annotations
 
-import json
 import os
 import secrets
 from pathlib import Path
 from typing import Any
 
-from ..canonical import canonical_json, digest
+from ..canonical import canonical_json, digest, strict_json_loads
 from ..errors import IdentityError, NoOwnerEnrolled, RegistryError
 from ..models import Identity, LifecycleState
 
@@ -46,7 +45,7 @@ _CHAIN = [
 def load_bootstrap_document(path: str | Path | None = None) -> dict[str, Any]:
     doc_path = Path(path) if path is not None else BOOTSTRAP_PATH
     try:
-        document = json.loads(doc_path.read_text(encoding="utf-8"))
+        document = strict_json_loads(doc_path.read_text(encoding="utf-8"))
     except Exception as exc:
         raise IdentityError(f"bootstrap document unreadable: {exc}") from None
     if not isinstance(document, dict) or not isinstance(

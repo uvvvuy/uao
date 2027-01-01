@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .benchmark import run_benchmark
-from .canonical import scrub_text
+from .canonical import scrub_text, strict_json_loads
 from .chaos import write_report_json
 from .evaluation import run_evaluation
 from .ops import gate_report
@@ -624,7 +624,7 @@ def _hardening_gates() -> dict[str, Any]:
             problems.append(f"expectedFailure remains in {path.name}")
     lock_path = PROJECT_ROOT / "src" / "uao" / "kernel" / "kernel.lock"
     try:
-        lock = json.loads(lock_path.read_text())
+        lock = strict_json_loads(lock_path.read_text())
         for rel, expected in lock.get("files", {}).items():
             actual = hashlib.sha256((PROJECT_ROOT / rel).read_bytes()).hexdigest()
             if actual != expected:
@@ -633,7 +633,7 @@ def _hardening_gates() -> dict[str, Any]:
         problems.append(f"kernel.lock unreadable: {type(exc).__name__}")
     claims_path = PROJECT_ROOT / "docs" / "claims.json"
     try:
-        claims = json.loads(claims_path.read_text())
+        claims = strict_json_loads(claims_path.read_text())
         items = claims.get("claims", claims) if isinstance(claims, dict) else claims
         for claim in items:
             if not claim.get("evidence_tests"):
@@ -662,7 +662,7 @@ def _hardening_gates() -> dict[str, Any]:
     # mutation, only that a new named-type raise cannot land
     # unaccounted.
     try:
-        mutation_data = json.loads(
+        mutation_data = strict_json_loads(
             (PROJECT_ROOT / "tests" / "mutations.json").read_text(
                 encoding="utf-8"))
         entries = mutation_data.get("mutations", [])
