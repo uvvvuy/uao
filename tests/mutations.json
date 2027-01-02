@@ -2615,6 +2615,30 @@
    "mutant": "    _cands = _embedded_candidates(lowered.split(\".\"))\n    return bool(_cands) and _ip_is_private(str(_cands[0]))",
    "killer_test": "tests.test_audit_fixes_01039.Audit01039.test_embedded_private_every_spelling_and_any_position",
    "why_ar": "الحكم بأول مضمّن فقط يعيد حجب خاص بعد عام في الاسم نفسه"
+  },
+  {
+   "id": "m315-numeric-run-whole-only",
+   "file": "src/uao/isolation.py",
+   "original": "    if len(values) == 3 and 1900 <= values[0] <= 2999 \\\n            and 1 <= values[1] <= 12 and 1 <= values[2] <= 31:\n        return []",
+   "mutant": "    if len(values) <= 4:\n        candidate = _embedded_ipv4(values)\n        return [candidate] if candidate is not None else []",
+   "killer_test": "tests.test_audit_fixes_01040.Audit01040.test_short_numeric_run_windows_scanned",
+   "why_ar": "الحكم على السلسلة الرقمية القصيرة كاملة يعيد إخفاء خاص بعد رأس عام أو غير صالح كأوكتيت"
+  },
+  {
+   "id": "m316-json-exponent-overflow-off",
+   "file": "src/uao/canonical.py",
+   "original": "        if not math.isfinite(number):",
+   "mutant": "        if False:",
+   "killer_test": "tests.test_audit_fixes_01040.Audit01040.test_strict_parser_rejects_exponent_overflow",
+   "why_ar": "تعطيل فحص انتهاء العدد يعيد قبول فيض الأسّ إلى Infinity دون parse_constant"
+  },
+  {
+   "id": "m317-yaml-quoted-key-unstripped",
+   "file": "src/uao/inbox.py",
+   "original": "                rest = text[i + 1:].strip()\n                if rest.startswith(\":\"):\n                    return \"\".join(chars).strip(), rest[1:]",
+   "mutant": "                rest = text[i + 1:].strip()\n                if rest.startswith(\":\"):\n                    return quote + \"\".join(chars) + quote, rest[1:]",
+   "killer_test": "tests.test_audit_fixes_01040.Audit01040.test_yaml_quoted_duplicate_keys_rejected_everywhere",
+   "why_ar": "إبقاء اقتباس مفتاح عنصر القائمة يعيد إخفاء مفتاح YAML مكرر عن مقارنة التكرار"
   }
  ],
  "note_ar": "كل طفرة تُطبَّق على نسخة مؤقتة من الشجرة ويُشغَّل اختبارها القاتل فقط (لا الحزمة كاملة) لسرعة معقولة؛ هذا أضعف من تشغيل الحزمة كاملة لكل طفرة، لكنه يثبت أن الاختبار المسمّى يقتل الطفرة فعلًا. original يجب أن يوجد حرفيًا مرة واحدة بالضبط في الملف.",

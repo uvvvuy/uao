@@ -409,19 +409,22 @@ def _numeric_run_candidates(values: list[int]) -> list[Any]:
     A single small number is an ordinary numeric subdomain
     (123.example.com), not an address: only a full 32-bit
     integer/hex/octal label with a non-zero first octet counts.
-    A run of 2-4 is judged whole (so a date-like 2027-01-01,
-    whose head cannot be an octet, is not re-read as a shorter
-    shorthand); a longer run is scanned at every window so a
-    public embedded address cannot hide a private one after it.
+    Every window of a run of 2+ is scanned, so a public or
+    non-octet head cannot hide a private shorthand after it
+    (2027.127.0.1, 8.127.0.1).  The one explicit exception is
+    a date-like year-month-day run (2027-01-01, 2027.10.01):
+    it is a date, not re-read as a shorter shorthand, and the
+    promise in _host_is_private names that exception instead
+    of claiming every embedded form without qualification.
     """
     if len(values) == 1:
         value = values[0]
         if 0x01000000 <= value <= 0xFFFFFFFF:
             return [ipaddress.IPv4Address(value)]
         return []
-    if len(values) <= 4:
-        candidate = _embedded_ipv4(values)
-        return [candidate] if candidate is not None else []
+    if len(values) == 3 and 1900 <= values[0] <= 2999 \
+            and 1 <= values[1] <= 12 and 1 <= values[2] <= 31:
+        return []
     out = []
     for size in (4, 3, 2):
         for i in range(len(values) - size + 1):
@@ -523,9 +526,11 @@ def _host_is_private(host: str) -> bool:
     address it carries, in dotted, dashed, underscored, integer,
     hex, octal, shorthand, IPv6-dashed and non-ASCII-digit
     spellings: any private embedded address makes the name
-    private, so a public one first cannot hide it, while an
-    ordinary small numeric subdomain (123.example.com) is not
-    an embedded address at all.  This name layer is advisory
+    private, so a public or non-octet head cannot hide it,
+    while an ordinary small numeric subdomain
+    (123.example.com) is not an embedded address at all and
+    a date-like year-month-day run is a date, not a shorthand.
+    This name layer is advisory
     defense-in-depth; the final word is resolve_host_checked,
     which resolves once and pins the checked address for the
     connection (no DNS-rebinding gap between check and connect).

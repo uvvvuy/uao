@@ -108,6 +108,12 @@ class ManifestReport:
 
 def _parse_scalar(text: str) -> Any:
     text = text.strip()
+    if text.startswith("{"):
+        # A flow mapping is a mapping another YAML reader would
+        # interpret (duplicate keys included); this subset does
+        # not, so refuse it instead of carrying opaque text.
+        raise ValidationError(
+            "YAML flow mappings are not accepted in manifests")
     if text in {"", "~", "null", "None"}:
         return None
     if text in {"true", "True"}:
@@ -129,6 +135,49 @@ def _parse_scalar(text: str) -> Any:
         return float(text)
     except ValueError:
         return text
+
+
+def _split_yaml_key(content: str) -> tuple[str, str] | None:
+    """Split ``key: value`` honouring a quoted key.
+
+    One key reader for mapping lines and list-item first keys
+    alike: ``"actor"``, ``'actor'`` and ``actor`` are the same
+    key, so a quoted spelling cannot hide a duplicate from the
+    comparison (the YAML sibling of duplicate JSON keys), and a
+    colon inside quotes belongs to the key.  Returns None when
+    the line carries no mapping key.
+    """
+    text = content.strip()
+    if text[:1] in ("\"", "'"):
+        quote = text[0]
+        chars: list[str] = []
+        i = 1
+        while i < len(text):
+            ch = text[i]
+            if quote == "\"" and ch == "\\" and i + 1 < len(text):
+                chars.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                if quote == "'" and text[i + 1:i + 2] == "'":
+                    chars.append("'")
+                    i += 2
+                    continue
+                rest = text[i + 1:].strip()
+                if rest.startswith(":"):
+                    return "".join(chars).strip(), rest[1:]
+                return None
+            chars.append(ch)
+            i += 1
+        return None
+    if ":" not in text:
+        return None
+    key, _, value = text.partition(":")
+    key = key.strip().strip("\"").strip("'")
+    if key == "<<":
+        raise ValidationError(
+            "YAML merge keys are not accepted in manifests")
+    return key, value
 
 
 def parse_simple_yaml(text: str) -> dict[str, Any]:
@@ -163,15 +212,24 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
             while pos < len(lines) and lines[pos][0] == indent and lines[pos][1].startswith("- "):
                 first = lines[pos][1][2:].strip()
                 pos += 1
-                if ":" in first and not first.startswith(("http:", "https:")):
-                    key, _, value = first.partition(":")
+                split = None if first.startswith(
+                    ("http:", "https:")) else _split_yaml_key(first)
+                if split is not None:
+                    key, value = split
+                    if not key:
+                        raise ValidationError(
+                            "YAML mapping key must not be empty")
                     item: dict[str, Any] = {}
                     if value.strip():
-                        item[key.strip()] = _parse_scalar(value)
+                        if value.strip()[0] in "&*!|>":
+                            raise ValidationError(
+                                "YAML anchors/tags/block scalars "
+                                "are not accepted")
+                        item[key] = _parse_scalar(value)
                     elif pos < len(lines) and lines[pos][0] > indent:
-                        item[key.strip()] = parse_block(lines[pos][0])
+                        item[key] = parse_block(lines[pos][0])
                     else:
-                        item[key.strip()] = None
+                        item[key] = None
                     # Remaining keys of this list item are indented deeper.
                     while pos < len(lines) and lines[pos][0] > indent:
                         sub = parse_block(lines[pos][0])
@@ -191,10 +249,10 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
         mapping: dict[str, Any] = {}
         while pos < len(lines) and lines[pos][0] == indent and not lines[pos][1].startswith("- "):
             content = lines[pos][1]
-            if ":" not in content:
+            split = _split_yaml_key(content)
+            if split is None:
                 raise ValidationError(f"unsupported YAML line: {content}")
-            key, _, value = content.partition(":")
-            key = key.strip().strip('"').strip("'")
+            key, value = split
             if not key:
                 raise ValidationError("YAML mapping key must not be empty")
             if key in mapping:

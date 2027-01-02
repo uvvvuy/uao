@@ -1811,9 +1811,12 @@ def strict_json_loads(value: Any) -> Any:
     validity did not cover the stored text itself (proactive
     attack on 0.10.38).  Duplicate keys at any depth, including
     spellings that decode to the same key, and the non-standard
-    constants Python otherwise accepts, are refused.  Every JSON
+    constants Python otherwise accepts, are refused -- including
+    exponent overflow (1e999), which Python's parser turns into
+    Infinity without ever calling parse_constant.  Every JSON
     reader in src/ and scripts/ goes through here; a scanner
-    test keeps it that way.
+    test keeps it that way in every spelling (aliased and
+    from-imports, JSONDecoder, getattr, embedded code strings).
     """
     def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         obj: dict[str, Any] = {}
@@ -1826,9 +1829,16 @@ def strict_json_loads(value: Any) -> Any:
     def _no_constant(name: str) -> Any:
         raise StrictJSONError(f"non-standard JSON constant: {name}")
 
+    def _finite_float(text: str) -> float:
+        number = float(text)
+        if not math.isfinite(number):
+            raise StrictJSONError(
+                f"non-finite JSON number: {text}")
+        return number
+
     return json.loads(
         value, object_pairs_hook=_no_duplicates,
-        parse_constant=_no_constant)
+        parse_constant=_no_constant, parse_float=_finite_float)
 
 
 def canonical_json(value: Any) -> str:

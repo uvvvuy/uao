@@ -313,7 +313,10 @@ def build_universal_system(
              "ValueError('duplicate')) if len(p)!=len(dict(p)) "
              "else dict(p), "
              "parse_constant=lambda c: (_ for _ in ()).throw("
-             "ValueError('non-standard constant'))); "
+             "ValueError('non-standard constant')), "
+             "parse_float=lambda t: (_ for _ in ()).throw("
+             "ValueError('non-finite number')) "
+             "if abs(float(t)) == float('inf') else float(t)); "
              "print(json.dumps({'checked': True, 'lines': len(str(d.get('code','')).splitlines())}))"],
             allowed_executables=frozenset({sys.executable}),
             timeout_seconds=10,
